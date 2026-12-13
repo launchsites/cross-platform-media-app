@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "reviewedDate": "2026-12-03",
+  "licenses": [
+    {
+      "name": "HaishinKit",
+      "version": "2.3.3",
+      "licenseText": "third_party/licenses/HaishinKit-2.3.3.txt",
+      "upstream": "https://raw.githubusercontent.com/HaishinKit/HaishinKit.swift/2.3.3/LICENSE.md",
+      "sha256": "cfd57328e746680cae9a74c495913b84397058c533c0ab1045574960e2128b09"
+    },
+    {
+      "name": "Logboard",
+      "version": "2.6.0",
+      "licenseText": "third_party/licenses/Logboard-2.6.0.txt",
+      "upstream": "https://raw.githubusercontent.com/shogo4405/Logboard/2.6.0/LICENSE.md",
+      "sha256": "e3ed1e7902df0ede39d153b8f76c7ea3c95a79d56df1ca5653443523a0f00c4c"
+    },
+    {
+      "name": "GNU GPL",
+      "version": "3.0",
+      "licenseText": "third_party/licenses/GPL-3.0.txt",
+      "upstream": "https://www.gnu.org/licenses/gpl-3.0.txt",
+      "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+    }
+  ],
+  "nativeBuildVerified": false
+}

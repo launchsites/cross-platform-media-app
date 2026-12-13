@@ -1,0 +1,130 @@
+name: Source and native build qualification
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shared-tests:
+    # Linux is a shared-code/media test host, not an application release target.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install native fixture tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y ffmpeg build-essential liblua5.4-0
+          ffmpeg -version
+      - name: Install pinned Flutter source
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_dir="$RUNNER_TEMP/flutter-sdk"
+          sdk_revision="$(python3 -c 'import json; print(json.load(open("scripts/toolchain.json"))["flutterRevision"])')"
+          sdk_version="$(python3 -c 'import json; print(json.load(open("scripts/toolchain.json"))["flutterVersion"])')"
+          git init "$sdk_dir"
+          git -C "$sdk_dir" remote add origin https://github.com/flutter/flutter.git
+          git -C "$sdk_dir" fetch --depth 1 origin "refs/tags/$sdk_version:refs/tags/$sdk_version"
+          test "$(git -C "$sdk_dir" rev-parse "refs/tags/$sdk_version^{commit}")" = "$sdk_revision"
+          git -C "$sdk_dir" checkout --detach FETCH_HEAD
+          test "$(git -C "$sdk_dir" rev-parse HEAD)" = "$sdk_revision"
+          echo "$sdk_dir/bin" >> "$GITHUB_PATH"
+      - name: Disable optional SDK telemetry
+        run: flutter config --no-analytics
+      - name: Qualify shared code, widgets and real media fixtures
+        run: bash scripts/check.sh
+
+  windows-source-build:
+    # Compilation and tests only. A release distribution requires independently
+    # reviewed FFmpeg binaries/source manifest via scripts/build-windows.ps1.
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install pinned Flutter source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $toolchain = Get-Content -Raw scripts/toolchain.json | ConvertFrom-Json
+          $revision = $toolchain.flutterRevision
+          $version = $toolchain.flutterVersion
+          $sdk = Join-Path $env:RUNNER_TEMP 'flutter-sdk'
+          git init $sdk
+          if ($LASTEXITCODE -ne 0) { throw 'SDK initialization failed.' }
+          git -C $sdk remote add origin https://github.com/flutter/flutter.git
+          git -C $sdk fetch --depth 1 origin "refs/tags/${version}:refs/tags/${version}"
+          if ((git -C $sdk rev-parse "refs/tags/${version}^{commit}") -ne $revision) { throw 'SDK tag revision mismatch.' }
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned SDK fetch failed.' }
+          git -C $sdk checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0 -or (git -C $sdk rev-parse HEAD) -ne $revision) { throw 'SDK revision mismatch.' }
+          (Join-Path $sdk 'bin') | Out-File -Append -FilePath $env:GITHUB_PATH
+      - name: Resolve locked dependencies
+        shell: pwsh
+        run: |
+          flutter config --no-analytics
+          flutter pub get --enforce-lockfile
+          if ($LASTEXITCODE -ne 0) { throw 'Dependency resolution failed.' }
+      - name: Qualify shared native assets and OBS protocol
+        shell: pwsh
+        run: |
+          foreach ($package in @('packages/core','packages/database','packages/storage','packages/telegram','packages/stream_services','engines/windows')) {
+            Push-Location $package
+            try {
+              dart test --compiler=source --concurrency=1 test
+              if ($LASTEXITCODE -ne 0) { throw "Tests failed in $package" }
+            } finally { Pop-Location }
+          }
+      - name: Smoke-test and compile Windows application source
+        working-directory: apps/studio
+        shell: pwsh
+        run: |
+          # Full real-media ingestion coverage runs in the shared Linux job.
+          # This native smoke suite requires no unprovisioned FFmpeg executables.
+          flutter test --no-pub test/widget_test.dart test/apple_bridge_test.dart test/workspace_destination_test.dart
+          if ($LASTEXITCODE -ne 0) { throw 'Native smoke tests failed.' }
+          flutter build windows --debug --no-pub
+          if ($LASTEXITCODE -ne 0) { throw 'Windows compilation failed.' }
+
+  ipados-source-build:
+    # Unsigned physical-device compilation cannot establish capture compatibility.
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install pinned Flutter source
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_dir="$RUNNER_TEMP/flutter-sdk"
+          sdk_revision="$(python3 -c 'import json; print(json.load(open("scripts/toolchain.json"))["flutterRevision"])')"
+          sdk_version="$(python3 -c 'import json; print(json.load(open("scripts/toolchain.json"))["flutterVersion"])')"
+          git init "$sdk_dir"
+          git -C "$sdk_dir" remote add origin https://github.com/flutter/flutter.git
+          git -C "$sdk_dir" fetch --depth 1 origin "refs/tags/$sdk_version:refs/tags/$sdk_version"
+          test "$(git -C "$sdk_dir" rev-parse "refs/tags/$sdk_version^{commit}")" = "$sdk_revision"
+          git -C "$sdk_dir" checkout --detach FETCH_HEAD
+          test "$(git -C "$sdk_dir" rev-parse HEAD)" = "$sdk_revision"
+          echo "$sdk_dir/bin" >> "$GITHUB_PATH"
+      - name: Disable optional SDK telemetry
+        run: flutter config --no-analytics
+      - name: Install host-only media fixture tools
+        # Homebrew verifies its distribution; record actual host tool versions.
+        # No Homebrew binary is redistributed in the iPad application.
+        run: |
+          brew install ffmpeg
+          ffmpeg -version
+          ffprobe -version
+      - name: Qualify and compile unsigned iPadOS source
+        run: bash scripts/build-ipados.sh

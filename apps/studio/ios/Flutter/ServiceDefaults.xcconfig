@@ -1,0 +1,2 @@
+// An unconfigured local-recording build still has a valid URL-scheme manifest.
+GOOGLE_REVERSED_CLIENT_ID = com.mediaworkspace.google.unconfigured

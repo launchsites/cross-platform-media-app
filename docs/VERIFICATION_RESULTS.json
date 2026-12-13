@@ -1,0 +1,109 @@
+{
+  "schemaVersion": 4,
+  "recordedUtc": "2026-12-03T04:51:47.910566+00:00",
+  "sourceVersion": "0.3.1+4",
+  "host": "Linux x86_64 (shared-code/media/controlled-protocol test host only)",
+  "command": "PATH=<pinned-flutter-sdk>/bin:$PATH bash scripts/check.sh",
+  "exitCode": 0,
+  "flutter": "3.50.1",
+  "flutterRevision": "ae9b586f34a8443573f82ef57c3bf914a908cbf7",
+  "dart": "3.14.0",
+  "lockedDependencies": "passed --enforce-lockfile",
+  "format": "passed; 156 Dart files unchanged",
+  "analyzer": "no issues",
+  "tests": {
+    "core": 26,
+    "database": 51,
+    "storage": 96,
+    "media": 49,
+    "telegram": 32,
+    "streamServices": 17,
+    "windowsProtocolAndRecovery": 83,
+    "app": 171
+  },
+  "testTotal": 525,
+  "testSkipped": 1,
+  "skippedTests": [
+    {
+      "suite": "media",
+      "test": "Windows native bindings lower and read back a live owned media child",
+      "reason": "Requires Windows; current host is Linux."
+    }
+  ],
+  "retainedLog": "SHARED_CHECK.log",
+  "retainedLogSha256": "dc0590b7f3c56d33c4d8a4fd5bae17bb09e33f919a23b8a9fb6ae378b9a2f136",
+  "additionalChecks": {
+    "buildConfigurationPythonTests": 31,
+    "portableDistributionPolicyChecks": 49,
+    "powershellAstFiles": 14,
+    "powershellAstErrors": 0,
+    "bashSyntaxFiles": 6,
+    "pythonAstFiles": 13,
+    "applePropertyListsParsed": 7,
+    "embeddedWindowsProbeCSharp": "two embedded C# blocks compiled on host only; Windows native DLLs were not loaded",
+    "syntheticMediaBaseline": "passed; see MEDIA_FIXTURE_RESULTS.json",
+    "obsLuaWatchdogPolicyJournalAndSeparateView": "passed with host Lua and explicitly test-only OBS/FFI boundaries; actual bundled LuaJIT/Windows ABI remains unverified",
+    "distributionLog": "DISTRIBUTION_CHECK.log",
+    "distributionLogSha256": "bef3b939d65ec0b0d4aab07a7c4da845334ef6d94a7cc4e2903a94152ca599b6",
+    "xcodeXmlDocumentsParsed": 3,
+    "nativeSwiftSourceReview": "31 Swift files inspected/grammar-checked; not Swift/Apple SDK compilation. Nine core test source files and two hosted Runner assertions remain unexecuted.",
+    "localMarkdownLinksValidated": 93,
+    "localMarkdownDocuments": 27
+  },
+  "featureEvidence": {
+    "telegram": "Production TDLib JSON FFI/account/provider code; actual-file/SQLite/protocol/ABI-fixture tests. Real TDLib target library and genuine account not executed.",
+    "serviceAccounts": "Production public-client PKCE/official REST/read-only chat code tested with real local HTTP/WebSocket transports and clearly test-only endpoint routing; no genuine accounts contacted.",
+    "overlays": "Bounded active-output preview, clean separate OBS stream view, ordered/dynamic overlay contracts and UI tested on host. Actual OBS FFI/GPU and native Apple renderers unverified.",
+    "clockCorrection": "Measured correction and preserved timeline anchor; see CLOCK_CORRECTION_RESULTS.json. Native Apple equivalent remains SDK-uncompiled.",
+    "editingRecovery": "Real worker SIGKILL, private checkpoint leases, validated published receipts, safe stale cleanup and SQLite request restart tests passed.",
+    "finishedSharingRecovery": "Real FFmpeg/folder/SQLite tests preserve input and part hashes/mtimes across restart before enqueue, keep stable collection/job IDs, and reject changed inputs/destinations.",
+    "browserOverlayPrivacy": "Protected credential references instead of URL/token contents in SQLite; native-render failure preserves saved configuration. Native Keychain/DPAPI execution is a separate target check.",
+    "preCompilationAudit": "Targeted real-media source mutation/checkpoint regressions, same-batch Telegram download and cancellation tests, OBS cold-start retry, app streaming intent/foreground/playback regressions passed.",
+    "nativeBuildPreparation": "Authored Apple config-only/resolution-before-fingerprint, core/hosted simulator tests and exact unsigned app/config/native/Swift-lock receipts; Windows child-process runtime and static launcher corrections. Native build commands have not executed."
+  },
+  "mediaEvidence": {
+    "baselineDescription": "Intentionally naive AAC copy-concat comparison; not the editing exporter.",
+    "videoFramesExpected": 240,
+    "videoFramesMatched": 240,
+    "baselineExtraAudioSamples": 1024,
+    "audioSampleRate": 48000,
+    "applicationPcmTimelineSampleFrames": {
+      "eightSeconds": 384000,
+      "eightSecondsWithHalfSecondPrefix": 408000
+    },
+    "applicationAudioPolicy": "Canonical video PTS and exact PCM timeline; AAC deliberately encoded; eligible measured drift retimes both audio and video, preserving originals.",
+    "nativeCaptureBoundaryContinuityVerified": false
+  },
+  "dependencySourceArtifact": {
+    "file": "studio-dependency-sources-0.3.1.zip",
+    "sha256": "2ec6a458a0ba02890cab44221f047582b252154f6e05c71899eba98dd7183eec",
+    "sourcePackages": 122,
+    "sourceFiles": 14048,
+    "validatedHashes": 14048,
+    "resolvedNoticeGroups": 134,
+    "scope": "Resolved hosted Dart and installed Flutter/SDK package source copies plus resolved package/native notices. No project ZIP, native binary, native corresponding-source or release qualification claimed."
+  },
+  "notVerified": [
+    "Windows Flutter/native launcher/probe/installer compilation and native window lifecycle",
+    "Swift/Xcode compilation, exact transitive Swift resolution, IPA signing or SideStore refresh",
+    "Actual Windows TDLib DLL or Apple XCFramework build and application linking",
+    "Genuine Telegram personal-account login, private-channel delivery/playback, rate limits and secure session lifetime",
+    "Actual registered Twitch/Google native OAuth redirects, consent, token renewal, live chat/title/ingest API behavior",
+    "Real OBS bundled LuaJIT/libobs FFI, firewall/UAC, clean independent stream output, GPU/game/window capture or hardware encoders",
+    "Physical iPad UVC/HDMI audio, A16 USB 2.0 behavior, native AAC segment continuity and advanced overlay performance",
+    "Two-hour capture/upload/stream sessions, thermal/drop/memory measurements or long-session physical clock drift",
+    "Real-service RTMP connectivity, CapCut/Premiere compatibility and ordinary two-user acceptance",
+    "Clean-machine signed installation/update/rollback and footage retention across signing renewal"
+  ],
+  "requiredDistributionConfiguration": [
+    "Registered application Telegram API ID/hash, with native TDLib payload",
+    "Registered public Twitch client and exact callbacks",
+    "Separate registered Google desktop/iOS clients and configured native callback scheme"
+  ],
+  "excludedByUser": [
+    "Additional storage services such as S3/R2"
+  ],
+  "nativeCiExecuted": false,
+  "consumerDefinitionOfDoneSatisfied": false,
+  "nativeCompilationIsNextTargetHostStep": true
+}

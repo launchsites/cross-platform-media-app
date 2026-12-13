@@ -1,0 +1,22 @@
+name: recording_workspace
+publish_to: none
+environment:
+  sdk: '>=3.12.0 <4.0.0'
+workspace:
+  - apps/studio
+  - packages/core
+  - packages/database
+  - packages/storage
+  - packages/telegram
+  - packages/stream_services
+  - packages/media
+  - packages/platform_bridge
+  - packages/design_system
+  - engines/windows
+  - engines/ipados
+hooks:
+  user_defines:
+    cnativeapi:
+      # Window lifecycle integration is Windows-only; do not build this library
+      # on iPadOS or host-test platforms. Calls there remain platform guarded.
+      skip_platforms: [android, ios, linux, macos]

@@ -1,0 +1,40 @@
+Passed 14 portable distribution policy checks. Windows signatures/processes/installer/native launcher/Xcode remain unverified.
+Passed 21 TDLib build/payload policy checks; skipped 0. Actual Windows DLL execution/signing/clean-machine dependencies remain unverified.
+Passed 14 managed OBS ownership/path policy checks. Native ACL/UAC and OBS execution remain target-host checks.
+Parsed packaging/windows/install-guard.ps1: 0 errors
+Parsed packaging/windows/tdlib-payload.ps1: 0 errors
+Parsed packaging/windows/test-engine-policy.ps1: 0 errors
+Parsed packaging/windows/test-policy.ps1: 0 errors
+Parsed packaging/windows/test-tdlib-policy.ps1: 0 errors
+Parsed packaging/windows/update-common.ps1: 0 errors
+Parsed scripts/build-tdlib.ps1: 0 errors
+Parsed scripts/build-windows.ps1: 0 errors
+Parsed scripts/package-windows.ps1: 0 errors
+Parsed scripts/update-apply.ps1: 0 errors
+Parsed scripts/update-rollback.ps1: 0 errors
+Parsed scripts/windows-engine-policy.ps1: 0 errors
+Parsed scripts/windows-engine.ps1: 0 errors
+Parsed scripts/windows-firewall.ps1: 0 errors
+PASS: PowerShell AST 14 files; embedded C# source 2 blocks compiled on host. Native Windows calls were not executed.
+
+Bash syntax: scripts/archive-ipados.sh passed
+Bash syntax: scripts/build-ipados.sh passed
+Bash syntax: scripts/build-tdlib-apple.sh passed
+Bash syntax: scripts/check.sh passed
+Bash syntax: scripts/package-sidestore.sh passed
+Bash syntax: scripts/test-ipados.sh passed
+Python AST: scripts/apple_build_receipt.py passed
+Python AST: scripts/apple_test_destination.py passed
+Python AST: scripts/apply_branding.py passed
+Python AST: scripts/distribution_sources.py passed
+Python AST: scripts/prepare_account_config.py passed
+Python AST: scripts/prepare_tdlib_apple.py passed
+Python AST: scripts/tests/test_account_build_config.py passed
+Python AST: scripts/tests/test_account_input_location.py passed
+Python AST: scripts/tests/test_apple_build_receipt.py passed
+Python AST: scripts/tests/test_apple_test_destination.py passed
+Python AST: scripts/tests/test_application_version.py passed
+Python AST: scripts/verify_media.py passed
+Python AST: scripts/verify_obs_watchdog.py passed
+PASS: 6 Bash recipes, 13 Python sources, 7 Apple plists/privacy/settings, 3 Xcode XML documents.
+Source syntax only. No Windows native binary, Apple compiler, signing or capture hardware was executed.

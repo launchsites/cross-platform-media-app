@@ -1,0 +1,300 @@
+{
+  "obsVersion": "33.0.3",
+  "archiveSha256": "18a68c325adbda6f6082d5281021a8d1e35a6432842800618e8690b71925c107",
+  "bundledVisualCRuntimeFiles": [],
+  "requiredVisualCRuntimeDlls": [
+    "msvcp140.dll",
+    "msvcp140_1.dll",
+    "msvcp140_2.dll",
+    "vcruntime140.dll",
+    "vcruntime140_1.dll"
+  ],
+  "peImporters": {
+    "bin/64bit/avcodec-62.dll": [
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/avdevice-62.dll": [
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/avfilter-11.dll": [
+      "msvcp140.dll",
+      "vcruntime140.dll",
+      "vcruntime140_1.dll"
+    ],
+    "bin/64bit/avformat-62.dll": [
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/avutil-60.dll": [
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/datachannel.dll": [
+      "msvcp140.dll",
+      "vcruntime140.dll",
+      "vcruntime140_1.dll"
+    ],
+    "bin/64bit/iconengines/qsvgicon.dll": [
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/imageformats/qgif.dll": [
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/imageformats/qicns.dll": [
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/imageformats/qico.dll": [
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/imageformats/qjpeg.dll": [
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/imageformats/qsvg.dll": [
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/imageformats/qtga.dll": [
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/imageformats/qtiff.dll": [
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/imageformats/qwbmp.dll": [
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/imageformats/qwebp.dll": [
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/libcurl.dll": [
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/libobs-d3d11.dll": [
+      "msvcp140.dll",
+      "vcruntime140_1.dll",
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/libobs-opengl.dll": [
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/libobs-winrt.dll": [
+      "msvcp140.dll",
+      "vcruntime140_1.dll",
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/librist.dll": [
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/lua51.dll": [
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/obs-amf-test.exe": [
+      "msvcp140.dll",
+      "vcruntime140_1.dll",
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/obs-ffmpeg-mux.exe": [
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/obs-frontend-api.dll": [
+      "msvcp140.dll",
+      "vcruntime140_1.dll",
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/obs-nvenc-test.exe": [
+      "msvcp140.dll",
+      "vcruntime140_1.dll",
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/obs-qsv-test.exe": [
+      "msvcp140.dll",
+      "vcruntime140_1.dll",
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/obs-scripting.dll": [
+      "msvcp140.dll",
+      "vcruntime140.dll",
+      "vcruntime140_1.dll"
+    ],
+    "bin/64bit/obs.dll": [
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/obs64.exe": [
+      "msvcp140.dll",
+      "vcruntime140_1.dll",
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/platforms/qminimal.dll": [
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/platforms/qwindows.dll": [
+      "msvcp140.dll",
+      "vcruntime140_1.dll",
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/Qt6Core.dll": [
+      "msvcp140.dll",
+      "msvcp140_1.dll",
+      "vcruntime140.dll",
+      "vcruntime140_1.dll"
+    ],
+    "bin/64bit/Qt6Gui.dll": [
+      "msvcp140.dll",
+      "msvcp140_1.dll",
+      "msvcp140_2.dll",
+      "vcruntime140.dll",
+      "vcruntime140_1.dll"
+    ],
+    "bin/64bit/Qt6Network.dll": [
+      "msvcp140.dll",
+      "msvcp140_1.dll",
+      "vcruntime140.dll",
+      "vcruntime140_1.dll"
+    ],
+    "bin/64bit/Qt6Svg.dll": [
+      "msvcp140.dll",
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/Qt6Widgets.dll": [
+      "msvcp140.dll",
+      "msvcp140_1.dll",
+      "vcruntime140.dll",
+      "vcruntime140_1.dll"
+    ],
+    "bin/64bit/Qt6Xml.dll": [
+      "msvcp140.dll",
+      "msvcp140_1.dll",
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/srt.dll": [
+      "msvcp140.dll",
+      "vcruntime140.dll",
+      "vcruntime140_1.dll"
+    ],
+    "bin/64bit/styles/qmodernwindowsstyle.dll": [
+      "msvcp140.dll",
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/swresample-6.dll": [
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/swscale-9.dll": [
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/w32-pthreads.dll": [
+      "vcruntime140.dll"
+    ],
+    "bin/64bit/zlib.dll": [
+      "vcruntime140.dll"
+    ],
+    "core/aja/aja.dll": [
+      "msvcp140.dll",
+      "vcruntime140_1.dll",
+      "vcruntime140.dll"
+    ],
+    "core/aja-output-ui/aja-output-ui.dll": [
+      "msvcp140.dll",
+      "vcruntime140_1.dll",
+      "vcruntime140.dll"
+    ],
+    "core/coreaudio-encoder/coreaudio-encoder.dll": [
+      "msvcp140.dll",
+      "vcruntime140_1.dll",
+      "vcruntime140.dll"
+    ],
+    "core/decklink/decklink.dll": [
+      "msvcp140.dll",
+      "vcruntime140_1.dll",
+      "vcruntime140.dll"
+    ],
+    "core/decklink-captions/decklink-captions.dll": [
+      "msvcp140.dll",
+      "vcruntime140_1.dll",
+      "vcruntime140.dll"
+    ],
+    "core/decklink-output-ui/decklink-output-ui.dll": [
+      "msvcp140.dll",
+      "vcruntime140_1.dll",
+      "vcruntime140.dll"
+    ],
+    "core/frontend-tools/frontend-tools.dll": [
+      "msvcp140.dll",
+      "vcruntime140_1.dll",
+      "vcruntime140.dll"
+    ],
+    "core/image-source/image-source.dll": [
+      "vcruntime140.dll"
+    ],
+    "core/nv-filters/nv-filters.dll": [
+      "vcruntime140.dll"
+    ],
+    "core/obs-ffmpeg/obs-ffmpeg.dll": [
+      "msvcp140.dll",
+      "vcruntime140.dll",
+      "vcruntime140_1.dll"
+    ],
+    "core/obs-filters/obs-filters.dll": [
+      "vcruntime140.dll"
+    ],
+    "core/obs-nvenc/obs-nvenc.dll": [
+      "vcruntime140.dll"
+    ],
+    "core/obs-outputs/obs-outputs.dll": [
+      "vcruntime140.dll"
+    ],
+    "core/obs-qsv11/obs-qsv11.dll": [
+      "msvcp140.dll",
+      "vcruntime140_1.dll",
+      "vcruntime140.dll"
+    ],
+    "core/obs-text/obs-text.dll": [
+      "msvcp140.dll",
+      "vcruntime140_1.dll",
+      "vcruntime140.dll"
+    ],
+    "core/obs-transitions/obs-transitions.dll": [
+      "vcruntime140.dll"
+    ],
+    "core/obs-vst/obs-vst.dll": [
+      "msvcp140.dll",
+      "vcruntime140_1.dll",
+      "vcruntime140.dll"
+    ],
+    "core/obs-webrtc/obs-webrtc.dll": [
+      "msvcp140.dll",
+      "vcruntime140_1.dll",
+      "vcruntime140.dll"
+    ],
+    "core/obs-websocket/obs-websocket.dll": [
+      "msvcp140.dll",
+      "vcruntime140_1.dll",
+      "vcruntime140.dll"
+    ],
+    "core/obs-x264/obs-x264.dll": [
+      "vcruntime140.dll"
+    ],
+    "core/rtmp-services/rtmp-services.dll": [
+      "vcruntime140.dll"
+    ],
+    "core/text-freetype2/text-freetype2.dll": [
+      "vcruntime140.dll"
+    ],
+    "core/vlc-video/vlc-video.dll": [
+      "vcruntime140.dll"
+    ],
+    "core/win-capture/win-capture.dll": [
+      "vcruntime140.dll"
+    ],
+    "core/win-dshow/win-dshow.dll": [
+      "msvcp140.dll",
+      "vcruntime140_1.dll",
+      "vcruntime140.dll"
+    ],
+    "core/win-wasapi/win-wasapi.dll": [
+      "msvcp140.dll",
+      "vcruntime140_1.dll",
+      "vcruntime140.dll"
+    ],
+    "data/obs-scripting/64bit/obslua.dll": [
+      "vcruntime140_1.dll",
+      "vcruntime140.dll"
+    ]
+  },
+  "verification": "Static PE import-table inspection of the checksum-verified archive; not Windows loader execution."
+}

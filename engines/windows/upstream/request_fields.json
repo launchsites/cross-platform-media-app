@@ -1,0 +1,1156 @@
+{
+  "GetCanvasList": {
+    "required": [],
+    "allowed": []
+  },
+  "GetPersistentData": {
+    "required": [
+      "realm",
+      "slotName"
+    ],
+    "allowed": [
+      "realm",
+      "slotName"
+    ]
+  },
+  "SetPersistentData": {
+    "required": [
+      "realm",
+      "slotName",
+      "slotValue"
+    ],
+    "allowed": [
+      "realm",
+      "slotName",
+      "slotValue"
+    ]
+  },
+  "GetSceneCollectionList": {
+    "required": [],
+    "allowed": []
+  },
+  "SetCurrentSceneCollection": {
+    "required": [
+      "sceneCollectionName"
+    ],
+    "allowed": [
+      "sceneCollectionName"
+    ]
+  },
+  "CreateSceneCollection": {
+    "required": [
+      "sceneCollectionName"
+    ],
+    "allowed": [
+      "sceneCollectionName"
+    ]
+  },
+  "GetProfileList": {
+    "required": [],
+    "allowed": []
+  },
+  "SetCurrentProfile": {
+    "required": [
+      "profileName"
+    ],
+    "allowed": [
+      "profileName"
+    ]
+  },
+  "CreateProfile": {
+    "required": [
+      "profileName"
+    ],
+    "allowed": [
+      "profileName"
+    ]
+  },
+  "RemoveProfile": {
+    "required": [
+      "profileName"
+    ],
+    "allowed": [
+      "profileName"
+    ]
+  },
+  "GetProfileParameter": {
+    "required": [
+      "parameterCategory",
+      "parameterName"
+    ],
+    "allowed": [
+      "parameterCategory",
+      "parameterName"
+    ]
+  },
+  "SetProfileParameter": {
+    "required": [
+      "parameterCategory",
+      "parameterName",
+      "parameterValue"
+    ],
+    "allowed": [
+      "parameterCategory",
+      "parameterName",
+      "parameterValue"
+    ]
+  },
+  "GetVideoSettings": {
+    "required": [],
+    "allowed": []
+  },
+  "SetVideoSettings": {
+    "required": [],
+    "allowed": [
+      "fpsNumerator",
+      "fpsDenominator",
+      "baseWidth",
+      "baseHeight",
+      "outputWidth",
+      "outputHeight"
+    ]
+  },
+  "GetStreamServiceSettings": {
+    "required": [],
+    "allowed": []
+  },
+  "SetStreamServiceSettings": {
+    "required": [
+      "streamServiceType",
+      "streamServiceSettings"
+    ],
+    "allowed": [
+      "streamServiceType",
+      "streamServiceSettings"
+    ]
+  },
+  "GetRecordDirectory": {
+    "required": [],
+    "allowed": []
+  },
+  "SetRecordDirectory": {
+    "required": [
+      "recordDirectory"
+    ],
+    "allowed": [
+      "recordDirectory"
+    ]
+  },
+  "GetSourceFilterKindList": {
+    "required": [],
+    "allowed": []
+  },
+  "GetSourceFilterList": {
+    "required": [],
+    "allowed": [
+      "canvasUuid",
+      "sourceName",
+      "sourceUuid"
+    ]
+  },
+  "GetSourceFilterDefaultSettings": {
+    "required": [
+      "filterKind"
+    ],
+    "allowed": [
+      "filterKind"
+    ]
+  },
+  "CreateSourceFilter": {
+    "required": [
+      "filterName",
+      "filterKind"
+    ],
+    "allowed": [
+      "canvasUuid",
+      "sourceName",
+      "sourceUuid",
+      "filterName",
+      "filterKind",
+      "filterSettings"
+    ]
+  },
+  "RemoveSourceFilter": {
+    "required": [
+      "filterName"
+    ],
+    "allowed": [
+      "canvasUuid",
+      "sourceName",
+      "sourceUuid",
+      "filterName"
+    ]
+  },
+  "SetSourceFilterName": {
+    "required": [
+      "filterName",
+      "newFilterName"
+    ],
+    "allowed": [
+      "canvasUuid",
+      "sourceName",
+      "sourceUuid",
+      "filterName",
+      "newFilterName"
+    ]
+  },
+  "GetSourceFilter": {
+    "required": [
+      "filterName"
+    ],
+    "allowed": [
+      "canvasUuid",
+      "sourceName",
+      "sourceUuid",
+      "filterName"
+    ]
+  },
+  "SetSourceFilterIndex": {
+    "required": [
+      "filterName",
+      "filterIndex"
+    ],
+    "allowed": [
+      "canvasUuid",
+      "sourceName",
+      "sourceUuid",
+      "filterName",
+      "filterIndex"
+    ]
+  },
+  "SetSourceFilterSettings": {
+    "required": [
+      "filterName",
+      "filterSettings"
+    ],
+    "allowed": [
+      "canvasUuid",
+      "sourceName",
+      "sourceUuid",
+      "filterName",
+      "filterSettings",
+      "overlay"
+    ]
+  },
+  "SetSourceFilterEnabled": {
+    "required": [
+      "filterName",
+      "filterEnabled"
+    ],
+    "allowed": [
+      "canvasUuid",
+      "sourceName",
+      "sourceUuid",
+      "filterName",
+      "filterEnabled"
+    ]
+  },
+  "GetVersion": {
+    "required": [],
+    "allowed": []
+  },
+  "GetStats": {
+    "required": [],
+    "allowed": []
+  },
+  "BroadcastCustomEvent": {
+    "required": [
+      "eventData"
+    ],
+    "allowed": [
+      "eventData"
+    ]
+  },
+  "CallVendorRequest": {
+    "required": [
+      "vendorName",
+      "requestType"
+    ],
+    "allowed": [
+      "vendorName",
+      "requestType",
+      "requestData"
+    ]
+  },
+  "GetHotkeyList": {
+    "required": [],
+    "allowed": []
+  },
+  "TriggerHotkeyByName": {
+    "required": [
+      "hotkeyName"
+    ],
+    "allowed": [
+      "hotkeyName",
+      "contextName"
+    ]
+  },
+  "TriggerHotkeyByKeySequence": {
+    "required": [],
+    "allowed": [
+      "keyId",
+      "keyModifiers",
+      "keyModifiers.shift",
+      "keyModifiers.control",
+      "keyModifiers.alt",
+      "keyModifiers.command"
+    ]
+  },
+  "Sleep": {
+    "required": [],
+    "allowed": [
+      "sleepMillis",
+      "sleepFrames"
+    ]
+  },
+  "GetInputList": {
+    "required": [],
+    "allowed": [
+      "inputKind"
+    ]
+  },
+  "GetInputKindList": {
+    "required": [],
+    "allowed": [
+      "unversioned"
+    ]
+  },
+  "GetSpecialInputs": {
+    "required": [],
+    "allowed": []
+  },
+  "CreateInput": {
+    "required": [
+      "inputName",
+      "inputKind"
+    ],
+    "allowed": [
+      "canvasUuid",
+      "sceneName",
+      "sceneUuid",
+      "inputName",
+      "inputKind",
+      "inputSettings",
+      "sceneItemEnabled"
+    ]
+  },
+  "RemoveInput": {
+    "required": [],
+    "allowed": [
+      "inputName",
+      "inputUuid"
+    ]
+  },
+  "SetInputName": {
+    "required": [
+      "newInputName"
+    ],
+    "allowed": [
+      "inputName",
+      "inputUuid",
+      "newInputName"
+    ]
+  },
+  "GetInputDefaultSettings": {
+    "required": [
+      "inputKind"
+    ],
+    "allowed": [
+      "inputKind"
+    ]
+  },
+  "GetInputSettings": {
+    "required": [],
+    "allowed": [
+      "inputName",
+      "inputUuid"
+    ]
+  },
+  "SetInputSettings": {
+    "required": [
+      "inputSettings"
+    ],
+    "allowed": [
+      "inputName",
+      "inputUuid",
+      "inputSettings",
+      "overlay"
+    ]
+  },
+  "GetInputMute": {
+    "required": [],
+    "allowed": [
+      "inputName",
+      "inputUuid"
+    ]
+  },
+  "SetInputMute": {
+    "required": [
+      "inputMuted"
+    ],
+    "allowed": [
+      "inputName",
+      "inputUuid",
+      "inputMuted"
+    ]
+  },
+  "ToggleInputMute": {
+    "required": [],
+    "allowed": [
+      "inputName",
+      "inputUuid"
+    ]
+  },
+  "GetInputVolume": {
+    "required": [],
+    "allowed": [
+      "inputName",
+      "inputUuid"
+    ]
+  },
+  "SetInputVolume": {
+    "required": [],
+    "allowed": [
+      "inputName",
+      "inputUuid",
+      "inputVolumeMul",
+      "inputVolumeDb"
+    ]
+  },
+  "GetInputAudioBalance": {
+    "required": [],
+    "allowed": [
+      "inputName",
+      "inputUuid"
+    ]
+  },
+  "SetInputAudioBalance": {
+    "required": [
+      "inputAudioBalance"
+    ],
+    "allowed": [
+      "inputName",
+      "inputUuid",
+      "inputAudioBalance"
+    ]
+  },
+  "GetInputAudioSyncOffset": {
+    "required": [],
+    "allowed": [
+      "inputName",
+      "inputUuid"
+    ]
+  },
+  "SetInputAudioSyncOffset": {
+    "required": [
+      "inputAudioSyncOffset"
+    ],
+    "allowed": [
+      "inputName",
+      "inputUuid",
+      "inputAudioSyncOffset"
+    ]
+  },
+  "GetInputAudioMonitorType": {
+    "required": [],
+    "allowed": [
+      "inputName",
+      "inputUuid"
+    ]
+  },
+  "SetInputAudioMonitorType": {
+    "required": [
+      "monitorType"
+    ],
+    "allowed": [
+      "inputName",
+      "inputUuid",
+      "monitorType"
+    ]
+  },
+  "GetInputAudioTracks": {
+    "required": [],
+    "allowed": [
+      "inputName",
+      "inputUuid"
+    ]
+  },
+  "SetInputAudioTracks": {
+    "required": [
+      "inputAudioTracks"
+    ],
+    "allowed": [
+      "inputName",
+      "inputUuid",
+      "inputAudioTracks"
+    ]
+  },
+  "GetInputDeinterlaceMode": {
+    "required": [],
+    "allowed": [
+      "inputName",
+      "inputUuid"
+    ]
+  },
+  "SetInputDeinterlaceMode": {
+    "required": [
+      "inputDeinterlaceMode"
+    ],
+    "allowed": [
+      "inputName",
+      "inputUuid",
+      "inputDeinterlaceMode"
+    ]
+  },
+  "GetInputDeinterlaceFieldOrder": {
+    "required": [],
+    "allowed": [
+      "inputName",
+      "inputUuid"
+    ]
+  },
+  "SetInputDeinterlaceFieldOrder": {
+    "required": [
+      "inputDeinterlaceFieldOrder"
+    ],
+    "allowed": [
+      "inputName",
+      "inputUuid",
+      "inputDeinterlaceFieldOrder"
+    ]
+  },
+  "GetInputPropertiesListPropertyItems": {
+    "required": [
+      "propertyName"
+    ],
+    "allowed": [
+      "inputName",
+      "inputUuid",
+      "propertyName"
+    ]
+  },
+  "PressInputPropertiesButton": {
+    "required": [
+      "propertyName"
+    ],
+    "allowed": [
+      "inputName",
+      "inputUuid",
+      "propertyName"
+    ]
+  },
+  "GetMediaInputStatus": {
+    "required": [],
+    "allowed": [
+      "inputName",
+      "inputUuid"
+    ]
+  },
+  "SetMediaInputCursor": {
+    "required": [
+      "mediaCursor"
+    ],
+    "allowed": [
+      "inputName",
+      "inputUuid",
+      "mediaCursor"
+    ]
+  },
+  "OffsetMediaInputCursor": {
+    "required": [
+      "mediaCursorOffset"
+    ],
+    "allowed": [
+      "inputName",
+      "inputUuid",
+      "mediaCursorOffset"
+    ]
+  },
+  "TriggerMediaInputAction": {
+    "required": [
+      "mediaAction"
+    ],
+    "allowed": [
+      "inputName",
+      "inputUuid",
+      "mediaAction"
+    ]
+  },
+  "GetVirtualCamStatus": {
+    "required": [],
+    "allowed": []
+  },
+  "ToggleVirtualCam": {
+    "required": [],
+    "allowed": []
+  },
+  "StartVirtualCam": {
+    "required": [],
+    "allowed": []
+  },
+  "StopVirtualCam": {
+    "required": [],
+    "allowed": []
+  },
+  "GetReplayBufferStatus": {
+    "required": [],
+    "allowed": []
+  },
+  "ToggleReplayBuffer": {
+    "required": [],
+    "allowed": []
+  },
+  "StartReplayBuffer": {
+    "required": [],
+    "allowed": []
+  },
+  "StopReplayBuffer": {
+    "required": [],
+    "allowed": []
+  },
+  "SaveReplayBuffer": {
+    "required": [],
+    "allowed": []
+  },
+  "GetLastReplayBufferReplay": {
+    "required": [],
+    "allowed": []
+  },
+  "GetOutputList": {
+    "required": [],
+    "allowed": []
+  },
+  "GetOutputStatus": {
+    "required": [
+      "outputName"
+    ],
+    "allowed": [
+      "outputName"
+    ]
+  },
+  "ToggleOutput": {
+    "required": [
+      "outputName"
+    ],
+    "allowed": [
+      "outputName"
+    ]
+  },
+  "StartOutput": {
+    "required": [
+      "outputName"
+    ],
+    "allowed": [
+      "outputName"
+    ]
+  },
+  "StopOutput": {
+    "required": [
+      "outputName"
+    ],
+    "allowed": [
+      "outputName"
+    ]
+  },
+  "GetOutputSettings": {
+    "required": [
+      "outputName"
+    ],
+    "allowed": [
+      "outputName"
+    ]
+  },
+  "SetOutputSettings": {
+    "required": [
+      "outputName",
+      "outputSettings"
+    ],
+    "allowed": [
+      "outputName",
+      "outputSettings"
+    ]
+  },
+  "GetRecordStatus": {
+    "required": [],
+    "allowed": []
+  },
+  "ToggleRecord": {
+    "required": [],
+    "allowed": []
+  },
+  "StartRecord": {
+    "required": [],
+    "allowed": []
+  },
+  "StopRecord": {
+    "required": [],
+    "allowed": []
+  },
+  "ToggleRecordPause": {
+    "required": [],
+    "allowed": []
+  },
+  "PauseRecord": {
+    "required": [],
+    "allowed": []
+  },
+  "ResumeRecord": {
+    "required": [],
+    "allowed": []
+  },
+  "SplitRecordFile": {
+    "required": [],
+    "allowed": []
+  },
+  "CreateRecordChapter": {
+    "required": [],
+    "allowed": [
+      "chapterName"
+    ]
+  },
+  "GetSceneItemList": {
+    "required": [],
+    "allowed": [
+      "canvasUuid",
+      "sceneName",
+      "sceneUuid"
+    ]
+  },
+  "GetGroupSceneItemList": {
+    "required": [],
+    "allowed": [
+      "canvasUuid",
+      "sceneName",
+      "sceneUuid"
+    ]
+  },
+  "GetSceneItemId": {
+    "required": [
+      "sourceName"
+    ],
+    "allowed": [
+      "canvasUuid",
+      "sceneName",
+      "sceneUuid",
+      "sourceName",
+      "searchOffset"
+    ]
+  },
+  "GetSceneItemSource": {
+    "required": [
+      "sceneItemId"
+    ],
+    "allowed": [
+      "canvasUuid",
+      "sceneName",
+      "sceneUuid",
+      "sceneItemId"
+    ]
+  },
+  "CreateSceneItem": {
+    "required": [],
+    "allowed": [
+      "canvasUuid",
+      "sceneName",
+      "sceneUuid",
+      "sourceName",
+      "sourceUuid",
+      "sceneItemEnabled"
+    ]
+  },
+  "RemoveSceneItem": {
+    "required": [
+      "sceneItemId"
+    ],
+    "allowed": [
+      "canvasUuid",
+      "sceneName",
+      "sceneUuid",
+      "sceneItemId"
+    ]
+  },
+  "DuplicateSceneItem": {
+    "required": [
+      "sceneItemId"
+    ],
+    "allowed": [
+      "canvasUuid",
+      "sceneName",
+      "sceneUuid",
+      "sceneItemId",
+      "destinationSceneName",
+      "destinationSceneUuid"
+    ]
+  },
+  "GetSceneItemTransform": {
+    "required": [
+      "sceneItemId"
+    ],
+    "allowed": [
+      "canvasUuid",
+      "sceneName",
+      "sceneUuid",
+      "sceneItemId"
+    ]
+  },
+  "SetSceneItemTransform": {
+    "required": [
+      "sceneItemId",
+      "sceneItemTransform"
+    ],
+    "allowed": [
+      "canvasUuid",
+      "sceneName",
+      "sceneUuid",
+      "sceneItemId",
+      "sceneItemTransform"
+    ]
+  },
+  "GetSceneItemEnabled": {
+    "required": [
+      "sceneItemId"
+    ],
+    "allowed": [
+      "canvasUuid",
+      "sceneName",
+      "sceneUuid",
+      "sceneItemId"
+    ]
+  },
+  "SetSceneItemEnabled": {
+    "required": [
+      "sceneItemId",
+      "sceneItemEnabled"
+    ],
+    "allowed": [
+      "canvasUuid",
+      "sceneName",
+      "sceneUuid",
+      "sceneItemId",
+      "sceneItemEnabled"
+    ]
+  },
+  "GetSceneItemLocked": {
+    "required": [
+      "sceneItemId"
+    ],
+    "allowed": [
+      "canvasUuid",
+      "sceneName",
+      "sceneUuid",
+      "sceneItemId"
+    ]
+  },
+  "SetSceneItemLocked": {
+    "required": [
+      "sceneItemId",
+      "sceneItemLocked"
+    ],
+    "allowed": [
+      "canvasUuid",
+      "sceneName",
+      "sceneUuid",
+      "sceneItemId",
+      "sceneItemLocked"
+    ]
+  },
+  "GetSceneItemIndex": {
+    "required": [
+      "sceneItemId"
+    ],
+    "allowed": [
+      "canvasUuid",
+      "sceneName",
+      "sceneUuid",
+      "sceneItemId"
+    ]
+  },
+  "SetSceneItemIndex": {
+    "required": [
+      "sceneItemId",
+      "sceneItemIndex"
+    ],
+    "allowed": [
+      "canvasUuid",
+      "sceneName",
+      "sceneUuid",
+      "sceneItemId",
+      "sceneItemIndex"
+    ]
+  },
+  "GetSceneItemBlendMode": {
+    "required": [
+      "sceneItemId"
+    ],
+    "allowed": [
+      "canvasUuid",
+      "sceneName",
+      "sceneUuid",
+      "sceneItemId"
+    ]
+  },
+  "SetSceneItemBlendMode": {
+    "required": [
+      "sceneItemId",
+      "sceneItemBlendMode"
+    ],
+    "allowed": [
+      "canvasUuid",
+      "sceneName",
+      "sceneUuid",
+      "sceneItemId",
+      "sceneItemBlendMode"
+    ]
+  },
+  "GetSceneList": {
+    "required": [],
+    "allowed": [
+      "canvasUuid"
+    ]
+  },
+  "GetGroupList": {
+    "required": [],
+    "allowed": []
+  },
+  "GetCurrentProgramScene": {
+    "required": [],
+    "allowed": []
+  },
+  "SetCurrentProgramScene": {
+    "required": [],
+    "allowed": [
+      "sceneName",
+      "sceneUuid"
+    ]
+  },
+  "GetCurrentPreviewScene": {
+    "required": [],
+    "allowed": []
+  },
+  "SetCurrentPreviewScene": {
+    "required": [],
+    "allowed": [
+      "sceneName",
+      "sceneUuid"
+    ]
+  },
+  "CreateScene": {
+    "required": [
+      "sceneName"
+    ],
+    "allowed": [
+      "canvasUuid",
+      "sceneName"
+    ]
+  },
+  "RemoveScene": {
+    "required": [],
+    "allowed": [
+      "canvasUuid",
+      "sceneName",
+      "sceneUuid"
+    ]
+  },
+  "SetSceneName": {
+    "required": [
+      "newSceneName"
+    ],
+    "allowed": [
+      "canvasUuid",
+      "sceneName",
+      "sceneUuid",
+      "newSceneName"
+    ]
+  },
+  "GetSceneSceneTransitionOverride": {
+    "required": [],
+    "allowed": [
+      "canvasUuid",
+      "sceneName",
+      "sceneUuid"
+    ]
+  },
+  "SetSceneSceneTransitionOverride": {
+    "required": [],
+    "allowed": [
+      "canvasUuid",
+      "sceneName",
+      "sceneUuid",
+      "transitionName",
+      "transitionDuration"
+    ]
+  },
+  "GetSourceActive": {
+    "required": [],
+    "allowed": [
+      "canvasUuid",
+      "sourceName",
+      "sourceUuid"
+    ]
+  },
+  "GetSourceScreenshot": {
+    "required": [
+      "imageFormat"
+    ],
+    "allowed": [
+      "canvasUuid",
+      "sourceName",
+      "sourceUuid",
+      "imageFormat",
+      "imageWidth",
+      "imageHeight",
+      "imageCompressionQuality"
+    ]
+  },
+  "SaveSourceScreenshot": {
+    "required": [
+      "imageFormat",
+      "imageFilePath"
+    ],
+    "allowed": [
+      "canvasUuid",
+      "sourceName",
+      "sourceUuid",
+      "imageFormat",
+      "imageFilePath",
+      "imageWidth",
+      "imageHeight",
+      "imageCompressionQuality"
+    ]
+  },
+  "GetStreamStatus": {
+    "required": [],
+    "allowed": []
+  },
+  "ToggleStream": {
+    "required": [],
+    "allowed": []
+  },
+  "StartStream": {
+    "required": [],
+    "allowed": []
+  },
+  "StopStream": {
+    "required": [],
+    "allowed": []
+  },
+  "SendStreamCaption": {
+    "required": [
+      "captionText"
+    ],
+    "allowed": [
+      "captionText"
+    ]
+  },
+  "GetTransitionKindList": {
+    "required": [],
+    "allowed": []
+  },
+  "GetSceneTransitionList": {
+    "required": [],
+    "allowed": []
+  },
+  "GetCurrentSceneTransition": {
+    "required": [],
+    "allowed": []
+  },
+  "SetCurrentSceneTransition": {
+    "required": [
+      "transitionName"
+    ],
+    "allowed": [
+      "transitionName"
+    ]
+  },
+  "SetCurrentSceneTransitionDuration": {
+    "required": [
+      "transitionDuration"
+    ],
+    "allowed": [
+      "transitionDuration"
+    ]
+  },
+  "SetCurrentSceneTransitionSettings": {
+    "required": [
+      "transitionSettings"
+    ],
+    "allowed": [
+      "transitionSettings",
+      "overlay"
+    ]
+  },
+  "GetCurrentSceneTransitionCursor": {
+    "required": [],
+    "allowed": []
+  },
+  "TriggerStudioModeTransition": {
+    "required": [],
+    "allowed": []
+  },
+  "SetTBarPosition": {
+    "required": [
+      "position"
+    ],
+    "allowed": [
+      "position",
+      "release"
+    ]
+  },
+  "GetStudioModeEnabled": {
+    "required": [],
+    "allowed": []
+  },
+  "SetStudioModeEnabled": {
+    "required": [
+      "studioModeEnabled"
+    ],
+    "allowed": [
+      "studioModeEnabled"
+    ]
+  },
+  "OpenInputPropertiesDialog": {
+    "required": [],
+    "allowed": [
+      "inputName",
+      "inputUuid"
+    ]
+  },
+  "OpenInputFiltersDialog": {
+    "required": [],
+    "allowed": [
+      "inputName",
+      "inputUuid"
+    ]
+  },
+  "OpenInputInteractDialog": {
+    "required": [],
+    "allowed": [
+      "inputName",
+      "inputUuid"
+    ]
+  },
+  "GetMonitorList": {
+    "required": [],
+    "allowed": []
+  },
+  "OpenVideoMixProjector": {
+    "required": [
+      "videoMixType"
+    ],
+    "allowed": [
+      "videoMixType",
+      "monitorIndex",
+      "projectorGeometry"
+    ]
+  },
+  "OpenSourceProjector": {
+    "required": [],
+    "allowed": [
+      "canvasUuid",
+      "sourceName",
+      "sourceUuid",
+      "monitorIndex",
+      "projectorGeometry"
+    ]
+  }
+}

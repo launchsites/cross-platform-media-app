@@ -1,0 +1,367 @@
+{
+  "schemaVersion": 1,
+  "upstreamRevision": "d18edaa2992e9caf2968d44b5fb8bec52ebd1e66",
+  "upstreamVersion": "1.8.71",
+  "schemaSha256": "8b85d802172c82bcfce5c15630de0cd757aacd03f1b1f2f7aaca28f79589b4bc",
+  "definitions": {
+    "acceptTermsOfService": {
+      "fields": {
+        "terms_of_service_id": "string"
+      },
+      "returnType": "Ok"
+    },
+    "cancelDownloadFile": {
+      "fields": {
+        "file_id": "int32",
+        "only_if_pending": "Bool"
+      },
+      "returnType": "Ok"
+    },
+    "cancelPreliminaryUploadFile": {
+      "fields": {
+        "file_id": "int32"
+      },
+      "returnType": "Ok"
+    },
+    "chatListMain": {
+      "fields": {},
+      "returnType": "ChatList"
+    },
+    "checkAuthenticationCode": {
+      "fields": {
+        "code": "string"
+      },
+      "returnType": "Ok"
+    },
+    "checkAuthenticationEmailCode": {
+      "fields": {
+        "code": "EmailAddressAuthentication"
+      },
+      "returnType": "Ok"
+    },
+    "checkAuthenticationPassword": {
+      "fields": {
+        "password": "string"
+      },
+      "returnType": "Ok"
+    },
+    "clickChatSponsoredMessage": {
+      "fields": {
+        "chat_id": "int53",
+        "message_id": "int53",
+        "is_media_click": "Bool",
+        "from_fullscreen": "Bool"
+      },
+      "returnType": "Ok"
+    },
+    "close": {
+      "fields": {},
+      "returnType": "Ok"
+    },
+    "downloadFile": {
+      "fields": {
+        "file_id": "int32",
+        "priority": "int32",
+        "offset": "int53",
+        "limit": "int53",
+        "synchronous": "Bool"
+      },
+      "returnType": "File"
+    },
+    "emailAddressAuthenticationCode": {
+      "fields": {
+        "code": "string"
+      },
+      "returnType": "EmailAddressAuthentication"
+    },
+    "error": {
+      "fields": {
+        "code": "int32",
+        "message": "string"
+      },
+      "returnType": "Error"
+    },
+    "fileTypeDocument": {
+      "fields": {},
+      "returnType": "FileType"
+    },
+    "finishFileGeneration": {
+      "fields": {
+        "generation_id": "int64",
+        "error": "error"
+      },
+      "returnType": "Ok"
+    },
+    "formattedText": {
+      "fields": {
+        "text": "string",
+        "entities": "vector<textEntity>"
+      },
+      "returnType": "FormattedText"
+    },
+    "getAuthorizationState": {
+      "fields": {},
+      "returnType": "AuthorizationState"
+    },
+    "getChat": {
+      "fields": {
+        "chat_id": "int53"
+      },
+      "returnType": "Chat"
+    },
+    "getChatHistory": {
+      "fields": {
+        "chat_id": "int53",
+        "from_message_id": "int53",
+        "offset": "int32",
+        "limit": "int32",
+        "only_local": "Bool"
+      },
+      "returnType": "Messages"
+    },
+    "getChatSponsoredMessages": {
+      "fields": {
+        "chat_id": "int53"
+      },
+      "returnType": "SponsoredMessages"
+    },
+    "getChats": {
+      "fields": {
+        "chat_list": "ChatList",
+        "limit": "int32"
+      },
+      "returnType": "Chats"
+    },
+    "getFile": {
+      "fields": {
+        "file_id": "int32"
+      },
+      "returnType": "File"
+    },
+    "getMessage": {
+      "fields": {
+        "chat_id": "int53",
+        "message_id": "int53"
+      },
+      "returnType": "Message"
+    },
+    "getOption": {
+      "fields": {
+        "name": "string"
+      },
+      "returnType": "OptionValue"
+    },
+    "getSupergroup": {
+      "fields": {
+        "supergroup_id": "int53"
+      },
+      "returnType": "Supergroup"
+    },
+    "inputDocument": {
+      "fields": {
+        "document": "InputFile",
+        "thumbnail": "inputThumbnail",
+        "disable_content_type_detection": "Bool"
+      },
+      "returnType": "InputDocument"
+    },
+    "inputFileGenerated": {
+      "fields": {
+        "original_path": "string",
+        "conversion": "string",
+        "expected_size": "int53"
+      },
+      "returnType": "InputFile"
+    },
+    "inputFileId": {
+      "fields": {
+        "id": "int32"
+      },
+      "returnType": "InputFile"
+    },
+    "inputMessageDocument": {
+      "fields": {
+        "document": "inputDocument",
+        "caption": "formattedText"
+      },
+      "returnType": "InputMessageContent"
+    },
+    "inputMessageText": {
+      "fields": {
+        "text": "formattedText",
+        "link_preview_options": "linkPreviewOptions",
+        "clear_draft": "Bool"
+      },
+      "returnType": "InputMessageContent"
+    },
+    "loadChats": {
+      "fields": {
+        "chat_list": "ChatList",
+        "limit": "int32"
+      },
+      "returnType": "Ok"
+    },
+    "logOut": {
+      "fields": {},
+      "returnType": "Ok"
+    },
+    "logStreamEmpty": {
+      "fields": {},
+      "returnType": "LogStream"
+    },
+    "messageSendOptions": {
+      "fields": {
+        "suggested_post_info": "inputSuggestedPostInfo",
+        "disable_notification": "Bool",
+        "from_background": "Bool",
+        "protect_content": "Bool",
+        "allow_paid_broadcast": "Bool",
+        "paid_message_star_count": "int53",
+        "update_order_of_installed_sticker_sets": "Bool",
+        "scheduling_state": "MessageSchedulingState",
+        "effect_id": "int64",
+        "sending_id": "int32",
+        "only_preview": "Bool"
+      },
+      "returnType": "MessageSendOptions"
+    },
+    "messageSourceChatHistory": {
+      "fields": {},
+      "returnType": "MessageSource"
+    },
+    "optionValueBoolean": {
+      "fields": {
+        "value": "Bool"
+      },
+      "returnType": "OptionValue"
+    },
+    "preliminaryUploadFile": {
+      "fields": {
+        "file": "InputFile",
+        "file_type": "FileType",
+        "priority": "int32"
+      },
+      "returnType": "File"
+    },
+    "recoverAuthenticationPassword": {
+      "fields": {
+        "recovery_code": "string",
+        "new_password": "string",
+        "new_hint": "string"
+      },
+      "returnType": "Ok"
+    },
+    "registerUser": {
+      "fields": {
+        "first_name": "string",
+        "last_name": "string",
+        "disable_notification": "Bool"
+      },
+      "returnType": "Ok"
+    },
+    "requestAuthenticationPasswordRecovery": {
+      "fields": {},
+      "returnType": "Ok"
+    },
+    "requestQrCodeAuthentication": {
+      "fields": {
+        "other_user_ids": "vector<int53>"
+      },
+      "returnType": "Ok"
+    },
+    "resendAuthenticationCode": {
+      "fields": {
+        "reason": "ResendCodeReason"
+      },
+      "returnType": "Ok"
+    },
+    "resendMessages": {
+      "fields": {
+        "chat_id": "int53",
+        "message_ids": "vector<int53>",
+        "quote": "inputTextQuote",
+        "paid_message_star_count": "int53"
+      },
+      "returnType": "Messages"
+    },
+    "sendMessage": {
+      "fields": {
+        "chat_id": "int53",
+        "topic_id": "MessageTopic",
+        "reply_to": "InputMessageReplyTo",
+        "options": "messageSendOptions",
+        "reply_markup": "ReplyMarkup",
+        "input_message_content": "InputMessageContent"
+      },
+      "returnType": "Message"
+    },
+    "setAuthenticationEmailAddress": {
+      "fields": {
+        "email_address": "string"
+      },
+      "returnType": "Ok"
+    },
+    "setAuthenticationPhoneNumber": {
+      "fields": {
+        "phone_number": "string",
+        "settings": "phoneNumberAuthenticationSettings"
+      },
+      "returnType": "Ok"
+    },
+    "setFileGenerationProgress": {
+      "fields": {
+        "generation_id": "int64",
+        "expected_size": "int53",
+        "local_prefix_size": "int53"
+      },
+      "returnType": "Ok"
+    },
+    "setLogStream": {
+      "fields": {
+        "log_stream": "LogStream"
+      },
+      "returnType": "Ok"
+    },
+    "setLogVerbosityLevel": {
+      "fields": {
+        "new_verbosity_level": "int32"
+      },
+      "returnType": "Ok"
+    },
+    "setOption": {
+      "fields": {
+        "name": "string",
+        "value": "OptionValue"
+      },
+      "returnType": "Ok"
+    },
+    "setTdlibParameters": {
+      "fields": {
+        "use_test_dc": "Bool",
+        "database_directory": "string",
+        "files_directory": "string",
+        "database_encryption_key": "bytes",
+        "use_file_database": "Bool",
+        "use_chat_info_database": "Bool",
+        "use_message_database": "Bool",
+        "use_secret_chats": "Bool",
+        "api_id": "int32",
+        "api_hash": "string",
+        "system_language_code": "string",
+        "device_model": "string",
+        "system_version": "string",
+        "application_version": "string"
+      },
+      "returnType": "Ok"
+    },
+    "viewMessages": {
+      "fields": {
+        "chat_id": "int53",
+        "message_ids": "vector<int53>",
+        "source": "MessageSource",
+        "force_read": "Bool"
+      },
+      "returnType": "Ok"
+    }
+  }
+}

@@ -1,0 +1,14 @@
+name: studio_platform_bridge
+publish_to: none
+resolution: workspace
+environment:
+  sdk: '>=3.12.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  studio_core:
+    path: ../core
+  studio_windows:
+    path: ../../engines/windows
+  studio_apple:
+    path: ../../engines/ipados

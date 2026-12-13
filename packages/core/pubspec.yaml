@@ -1,0 +1,9 @@
+name: studio_core
+publish_to: none
+resolution: workspace
+environment:
+  sdk: '>=3.12.0 <4.0.0'
+dependencies:
+  timezone: 0.11.2
+dev_dependencies:
+  test: 1.32.0

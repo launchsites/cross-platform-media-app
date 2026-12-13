@@ -1,0 +1,23 @@
+{
+  "fixture": "8s 320x180p30 H264 / 48kHz AAC; 4 keyframe-aligned parts",
+  "ffmpeg": "ffmpeg version 7.1.5-0+deb13u1 Copyright (c) 2000-2026 the FFmpeg developers",
+  "segments": 4,
+  "referenceFrames": 240,
+  "reconstructedFrames": 240,
+  "decodedVideoFramesIdentical": true,
+  "referenceAudioSamples": 384000,
+  "reconstructedAudioSamples": 385024,
+  "audioSampleDelta": 1024,
+  "packetTiming": {
+    "1": {
+      "largestGapMs": 0.0010000000010279564,
+      "largestOverlapMs": 1.7763568394002505e-12
+    },
+    "0": {
+      "largestGapMs": 0.0010000000010279564,
+      "largestOverlapMs": 2.220446049250313e-13
+    }
+  },
+  "independentPartDecodePassed": true,
+  "claim": "Synthetic fixture only. AAC container duration and packet-grid effects are measured; physical capture, sample-exact joining, 2h stability and editor compatibility remain unverified."
+}

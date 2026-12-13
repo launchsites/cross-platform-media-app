@@ -1,0 +1,670 @@
+Application version matches its package metadata.
+Validated Flutter 3.50.1 ae9b586f34a8443573f82ef57c3bf914a908cbf7
+Resolving dependencies...
+Downloading packages...
+  cross_file 0.3.5+5 (0.4.0 available)
+  material_color_utilities 0.13.0 (0.13.1 available)
+  test 1.32.0 (1.33.0 available)
+  test_api 0.7.14 (0.7.15 available)
+  test_core 0.6.20 (0.6.21 available)
+Got dependencies!
+5 packages have newer versions incompatible with dependency constraints.
+Try `flutter pub outdated` for more information.
+Formatted 156 files (0 changed) in 0.84 seconds.
+Analyzing studio...                                             
+No issues found! (ran in 2.4s)
+00:00 +0: [VM, Source] loading test/media_metadata_test.dart
+00:00 +0: [VM, Source] test/media_metadata_test.dart: unidentified received audio tracks keep an explicit unknown role
+00:00 +1: [VM, Source] test/media_metadata_test.dart: rational capture timestamps survive JSON without decimal rounding
+00:00 +2: [VM, Source] test/media_metadata_test.dart: actual audio tracks keep codec channel count and role
+00:00 +3: [VM, Source] test/media_metadata_test.dart: provider confirmation and independent integrity remain distinct
+00:00 +4: [VM, Source] test/media_metadata_test.dart: untrusted timing cannot claim unknown zero uncertainty or nonfinite drift
+00:00 +5: [VM, Source] loading test/state_test.dart
+00:01 +5: [VM, Source] test/state_test.dart: source is required and recovery preserves an existing recording
+00:01 +6: [VM, Source] test/state_test.dart: double click cannot dispatch a second start
+00:01 +7: [VM, Source] test/state_test.dart: a recording that becomes active before start is recovered without a new UUID start
+00:02 +8: [VM, Source] test/state_test.dart: ambiguous failure is reconciled without replay
+00:02 +9: [VM, Source] test/state_test.dart: workspace date respects timezone and start date across midnight
+00:02 +10: [VM, Source] test/state_test.dart: clock alignment preserves uncertainty
+00:02 +11: [VM, Source] loading test/network_clock_test.dart
+00:03 +11: [VM, Source] test/network_clock_test.dart: loopback exchange measures a known clock offset with four timestamps
+00:03 +12: [VM, Source] test/network_clock_test.dart: rejects invalid origin responses without accepting invented clock progress
+00:03 +13: [VM, Source] test/network_clock_test.dart: rejects invalid mode responses without accepting invented clock progress
+00:03 +14: [VM, Source] test/network_clock_test.dart: rejects invalid leap responses without accepting invented clock progress
+00:03 +15: [VM, Source] test/network_clock_test.dart: rejects invalid stratum responses without accepting invented clock progress
+00:03 +16: [VM, Source] test/network_clock_test.dart: rejects invalid timestamp responses without accepting invented clock progress
+00:03 +17: [VM, Source] test/network_clock_test.dart: rejects invalid short responses without accepting invented clock progress
+00:03 +18: [VM, Source] test/network_clock_test.dart: rejects invalid version responses without accepting invented clock progress
+00:03 +19: [VM, Source] test/network_clock_test.dart: timeout closes an unanswered request and never polls again
+00:03 +20: [VM, Source] test/network_clock_test.dart: user cancellation terminates a pending socket observation
+00:03 +21: [VM, Source] test/network_clock_test.dart: pre-cancelled or invalid configuration performs no network request
+00:03 +22: [VM, Source] loading test/diagnostic_redaction_test.dart
+00:05 +22: [VM, Source] test/diagnostic_redaction_test.dart: nested credential and personal fields are removed while useful metrics remain
+00:05 +23: [VM, Source] test/diagnostic_redaction_test.dart: text strips bearer headers login codes stream destinations and private paths
+00:05 +24: [VM, Source] test/diagnostic_redaction_test.dart: explicit secrets and private sandbox paths are removed from arbitrary text
+00:05 +25: [VM, Source] test/diagnostic_redaction_test.dart: cyclic or excessive diagnostic input is bounded without leaking long prefixes
+00:05 +26: All tests passed!
+Running build hooks...
+00:00 +0: [VM, Source] loading test/recoverable_database_test.dart
+00:00 +0: [VM, Source] test/recoverable_database_test.dart: actual corrupt bytes are quarantined intact and a fresh usable database is returned
+00:00 +1: [VM, Source] test/recoverable_database_test.dart: healthy metadata reopens normally without quarantine or retained transient copies
+00:00 +2: [VM, Source] test/recoverable_database_test.dart: normal migrations do not count as corruption recovery
+00:00 +3: [VM, Source] test/recoverable_database_test.dart: future schema is preserved without quarantine or replacement
+00:00 +4: [VM, Source] test/recoverable_database_test.dart: a SQLite busy lock never authorizes quarantine
+00:05 +5: [VM, Source] test/recoverable_database_test.dart: read-only files never authorize quarantine
+00:05 +6: [VM, Source] test/recoverable_database_test.dart: new metadata and in-memory databases need no corruption replacement
+00:05 +7: [VM, Source] loading test/database_test.dart
+00:07 +7: [VM, Source] test/database_test.dart: initial migration enables version three and survives reopening
+00:07 +8: [VM, Source] test/database_test.dart: version one migrates without discarding recordings or preferences
+00:07 +9: [VM, Source] test/database_test.dart: future database versions fail without overwriting existing data
+00:07 +10: [VM, Source] test/database_test.dart: workspace sharing is explicit and persists independently
+00:07 +11: [VM, Source] test/database_test.dart: foreign keys reject recordings without a workspace
+00:07 +12: [VM, Source] test/database_test.dart: first captured sample replaces pending UI timing and then freezes
+00:07 +13: [VM, Source] test/database_test.dart: finishing without usable media is never success
+00:07 +14: [VM, Source] test/database_test.dart: ready segment publication is integrity checked and idempotent
+00:07 +15: [VM, Source] test/database_test.dart: late media reconciliation keeps active capture active
+00:07 +16: [VM, Source] test/database_test.dart: late final segments extend completed recordings idempotently
+00:07 +17: [VM, Source] test/database_test.dart: recovered failed footage is usable while incident remains visible
+00:07 +18: [VM, Source] test/database_test.dart: reconciliation never turns empty interrupted recordings into success
+00:07 +19: [VM, Source] test/database_test.dart: corrupt input fails before metadata publication
+00:07 +20: [VM, Source] test/database_test.dart: missing media fails before metadata publication
+00:07 +21: [VM, Source] test/database_test.dart: overlapping and duplicate sequence segments roll back cleanly
+00:07 +22: [VM, Source] test/database_test.dart: crash recovery preserves completed media and original files
+00:07 +23: [VM, Source] test/database_test.dart: search treats SQL punctuation and wildcards as literal input
+00:07 +24: [VM, Source] test/database_test.dart: midnight recording remains one logical recording with UTC start
+00:07 +25: [VM, Source] test/database_test.dart: versioned manifests omit absolute private paths and never overwrite
+00:07 +26: [VM, Source] test/database_test.dart: missing local footage can be restored to verified downloaded bytes
+00:07 +27: [VM, Source] test/database_test.dart: restoration refuses existing originals, corrupt bytes and symbolic links
+00:07 +28: [VM, Source] test/database_test.dart: corrupt local footage can be repaired while retaining both files
+00:07 +29: [VM, Source] test/database_test.dart: repair permission never relocates a valid existing local copy
+00:07 +30: [VM, Source] test/database_test.dart: segment replay preserves stronger remote confirmation metadata
+00:07 +31: [VM, Source] test/database_test.dart: final validated media end supersedes a delayed provisional UI stop
+00:07 +32: [VM, Source] test/database_test.dart: pending expected parts retain provisional end until media is complete
+00:07 +33: [VM, Source] test/database_test.dart: recovery preserves the confirmed active UUID and interrupts only stale rows
+00:07 +34: [VM, Source] test/database_test.dart: unknown active UUID cannot change recording state across workspaces
+00:07 +35: [VM, Source] test/database_test.dart: confirmed surviving native capture resumes a saved prefix without changing media
+00:07 +36: [VM, Source] test/database_test.dart: confirmed interrupted prefix can resume but strong final metadata cannot reopen
+00:07 +37: [VM, Source] test/database_test.dart: failed unknown or expected-count prefixes are never reopened
+00:07 +38: [VM, Source] test/database_test.dart: invalid metadata is rejected before any SQL mutation
+00:07 +39: [VM, Source] loading test/metadata_recovery_test.dart
+00:09 +39: [VM, Source] test/metadata_recovery_test.dart: native folder references persist sharing without a fabricated local path
+00:09 +40: [VM, Source] test/metadata_recovery_test.dart: participant and device UUIDs survive reopening and display-name changes
+00:09 +41: [VM, Source] test/metadata_recovery_test.dart: actual media clocks codecs tracks and confidence persist losslessly
+00:09 +42: [VM, Source] test/metadata_recovery_test.dart: declared final part count distinguishes preparing from complete footage
+00:09 +43: [VM, Source] test/metadata_recovery_test.dart: manifest v2 round-trip rebuilds metadata without enabling sharing
+00:09 +44: [VM, Source] test/metadata_recovery_test.dart: stale manifest order cannot restore provisional UI finalization delay
+00:09 +45: [VM, Source] test/metadata_recovery_test.dart: legacy manifest v1 imports unknown identity and completion honestly
+00:09 +46: [VM, Source] test/metadata_recovery_test.dart: safe scan isolates corrupt manifests and rejects traversal without changing footage
+00:09 +47: [VM, Source] test/metadata_recovery_test.dart: manifest import is atomic when any referenced segment is corrupt
+00:09 +48: [VM, Source] test/metadata_recovery_test.dart: version two migration preserves metadata and gives unknown facts safe defaults
+00:09 +49: [VM, Source] test/metadata_recovery_test.dart: manifest timestamps require real calendar dates and explicit zones
+00:09 +50: [VM, Source] test/metadata_recovery_test.dart: bounded metadata rejects false certainty excessive tracks and final counts
+00:10 +51: All tests passed!
+Running build hooks...
+00:00 +0: [VM, Source] loading test/local_folder_provider_test.dart
+00:00 +0: [VM, Source] test/local_folder_provider_test.dart: publishes validated data, lists metadata and downloads without changing source
+00:00 +1: [VM, Source] test/local_folder_provider_test.dart: cancelled upload stays private and resumes from confirmed local partial bytes
+00:00 +2: [VM, Source] test/local_folder_provider_test.dart: concurrent clients cannot mutate the same publication partial
+00:00 +3: [VM, Source] test/local_folder_provider_test.dart: ambiguous successful delivery is reconciled without duplicate files
+00:00 +4: [VM, Source] test/local_folder_provider_test.dart: recovers data publication interrupted before sidecar publication
+00:00 +5: [VM, Source] test/local_folder_provider_test.dart: concurrent downloads to one local path have a single owner
+00:00 +6: [VM, Source] test/local_folder_provider_test.dart: never replaces an unrelated local download
+00:00 +7: [VM, Source] test/local_folder_provider_test.dart: reuses only independently validated local files
+00:00 +8: [VM, Source] test/local_folder_provider_test.dart: rejects traversal and cross-platform reserved names
+00:00 +9: [VM, Source] test/local_folder_provider_test.dart: rejects symlink destination directories and sidecars
+00:00 +10: [VM, Source] test/local_folder_provider_test.dart: detects corrupt shared media instead of reporting successful download
+00:00 +11: [VM, Source] test/local_folder_provider_test.dart: rejects corrupt sidecars and future schemas
+00:00 +12: [VM, Source] loading test/native_folder_provider_test.dart
+00:03 +12: [VM, Source] test/native_folder_provider_test.dart: native channel publishes normal data plus index and downloads verified bytes
+00:03 +13: [VM, Source] test/native_folder_provider_test.dart: sidecar interruption stays unindexed and stable native operation identity retries safely
+00:03 +14: [VM, Source] test/native_folder_provider_test.dart: passes actual native byte budget and cancellation without publishing unfinished file
+00:03 +15: [VM, Source] test/native_folder_provider_test.dart: independent local provider identities can read the same native destination
+00:03 +16: [VM, Source] test/native_folder_provider_test.dart: unsafe logical keys never reach native copy methods
+00:03 +17: [VM, Source] test/native_folder_provider_test.dart: missing bookmark is reported unavailable without claiming files deleted
+00:03 +18: [VM, Source] loading test/shared_file_index_test.dart
+00:05 +18: [VM, Source] test/shared_file_index_test.dart: ordinary project files are discoverable and downloadable without being mistaken for recordings
+00:05 +19: [VM, Source] test/shared_file_index_test.dart: legacy shared-files prefix discovers previously uploaded files without new metadata
+00:05 +20: [VM, Source] test/shared_file_index_test.dart: recording segments and final manifests remain separate even under a legacy shared-files prefix
+00:05 +21: [VM, Source] test/shared_file_index_test.dart: generic files survive offline cache restore as immutable last-known references
+00:05 +22: [VM, Source] test/shared_file_index_test.dart: malicious remote keys are rejected by live parsing and cached generic file validation
+00:05 +23: [VM, Source] test/shared_file_index_test.dart: unsupported shared-file schemas, unsafe display names and invalid stable creator IDs stay out of the library
+00:05 +24: [VM, Source] test/shared_file_index_test.dart: empty ordinary files remain byte-exact artifacts without inventing playable media
+00:05 +25: [VM, Source] loading test/remote_index_snapshot_test.dart
+00:06 +25: [VM, Source] test/remote_index_snapshot_test.dart: restores original final completion evidence as historical metadata without accessing unavailable storage
+00:07 +26: [VM, Source] test/remote_index_snapshot_test.dart: contiguous cached prefix cannot forge completion without a final manifest
+00:07 +27: [VM, Source] test/remote_index_snapshot_test.dart: missing referenced parts remain explicitly missing after restart
+00:07 +28: [VM, Source] test/remote_index_snapshot_test.dart: cross-participant IDs are remapped only by the explicit successful provider scan
+00:07 +29: [VM, Source] test/remote_index_snapshot_test.dart: unavailable destinations cannot replace a prior cache with a fresh empty observation
+00:07 +30: [VM, Source] test/remote_index_snapshot_test.dart: rejects traversal, absolute paths and corrupted immutable file digests
+00:07 +31: [VM, Source] test/remote_index_snapshot_test.dart: corrupt schema, unsupported recording metadata and inconsistent final proofs invalidate the cache
+00:07 +32: [VM, Source] test/remote_index_snapshot_test.dart: rejects excessive entries, encoded bytes and nested metadata before rebuilding recordings
+00:07 +33: [VM, Source] test/remote_index_snapshot_test.dart: observation timestamps need UTC and valid calendar dates
+00:07 +34: [VM, Source] test/remote_index_snapshot_test.dart: owned serialization and immutable file metadata prevent caller changes from rewriting cached evidence
+00:07 +35: [VM, Source] test/remote_index_snapshot_test.dart: a destination lost during listing cannot overwrite the cache as an empty successful observation
+00:07 +36: [VM, Source] loading test/recording_manifest_test.dart
+00:09 +36: [VM, Source] test/recording_manifest_test.dart: contiguous prefix is not declared complete without an authoritative final manifest
+00:09 +37: [VM, Source] test/recording_manifest_test.dart: final manifest confirms all expected parts and preserves participant device identities across midnight
+00:09 +38: [VM, Source] test/recording_manifest_test.dart: deleted final part is detected rather than treating remaining prefix as complete
+00:09 +39: [VM, Source] test/recording_manifest_test.dart: manifest-only recording still reports all unavailable expected files
+00:09 +40: [VM, Source] test/recording_manifest_test.dart: removing final manifest returns completion to unknown
+00:09 +41: [VM, Source] test/recording_manifest_test.dart: an unavailable destination is not interpreted as deleted footage
+00:09 +42: [VM, Source] test/recording_manifest_test.dart: inconsistent final offset and duplicate sequences cannot publish completion
+00:09 +43: [VM, Source] test/recording_manifest_test.dart: manifest writer never replaces original media or unrelated project metadata
+00:09 +44: [VM, Source] test/recording_manifest_test.dart: final manifests reject malformed stable participant and device identities
+00:09 +45: [VM, Source] loading test/transfer_controls_test.dart
+00:10 +45: [VM, Source] test/transfer_controls_test.dart: waits for selected stable jobs and ignores unrelated paused work
+00:11 +46: [VM, Source] test/transfer_controls_test.dart: wait cancellation can cancel only selected jobs without deleting source
+00:11 +47: [VM, Source] test/transfer_controls_test.dart: failed or cancelled required transfers fail immediately and timeout leaves work recoverable
+00:11 +48: [VM, Source] test/transfer_controls_test.dart: foreground lifecycle suspends publication and automatically resumes pending work
+00:11 +49: [VM, Source] test/transfer_controls_test.dart: network loss retains jobs and connection restoration resumes them
+00:11 +50: [VM, Source] test/transfer_controls_test.dart: stream priority and congestion pause transfers until a real budget is allowed
+00:11 +51: [VM, Source] test/transfer_controls_test.dart: configured byte pacing constrains actual copy rather than fabricating progress
+00:11 +52: [VM, Source] test/transfer_controls_test.dart: pending job count is bounded and duplicate identity remains idempotent
+00:11 +53: [VM, Source] test/transfer_controls_test.dart: shared limiter budgets concurrent reservations and cancels long waits promptly
+00:11 +54: [VM, Source] test/transfer_controls_test.dart: awaiting close twice waits for the same actual shutdown
+00:11 +55: [VM, Source] test/transfer_controls_test.dart: resource-pressure suspension preserves a racing user paused choice
+00:11 +56: [VM, Source] test/transfer_controls_test.dart: resource-pressure suspension preserves a racing user cancelled choice
+00:11 +57: [VM, Source] loading test/remote_recording_index_test.dart
+00:13 +57: [VM, Source] test/remote_recording_index_test.dart: rebuilds logical recordings from versioned sidecars without trusting workspace IDs
+00:13 +58: [VM, Source] test/remote_recording_index_test.dart: another participant can index and download files with a different local provider ID
+00:13 +59: [VM, Source] test/remote_recording_index_test.dart: single-file parser repeats schema and hash validation during ingestion
+00:13 +60: [VM, Source] test/remote_recording_index_test.dart: ordinary imported files are not mistaken for recordings
+00:13 +61: [VM, Source] test/remote_recording_index_test.dart: rejects incompatible metadata schemas and invalid hashes or sizes
+00:13 +62: [VM, Source] test/remote_recording_index_test.dart: rejects untrusted paths and timestamps without explicit timezones
+00:13 +63: [VM, Source] test/remote_recording_index_test.dart: quarantines conflicting recording identities instead of combining footage
+00:13 +64: [VM, Source] test/remote_recording_index_test.dart: deduplicates identical published segments under different remote keys
+00:13 +65: [VM, Source] test/remote_recording_index_test.dart: flags missing segments and offset gaps instead of calling them continuous
+00:13 +66: [VM, Source] test/remote_recording_index_test.dart: rejects overlapping capture offsets
+00:13 +67: [VM, Source] test/remote_recording_index_test.dart: scan limit is explicit and bounded
+00:13 +68: [VM, Source] test/remote_recording_index_test.dart: one corrupt sidecar is reported without hiding later valid recordings
+00:13 +69: [VM, Source] test/remote_recording_index_test.dart: invalid stable identities are isolated without hiding another valid recording
+00:13 +70: [VM, Source] loading test/transfer_database_recovery_test.dart
+00:14 +70: [VM, Source] test/transfer_database_recovery_test.dart: healthy queue preserves jobs and holds ordinary ownership until close
+00:15 +71: [VM, Source] test/transfer_database_recovery_test.dart: NOTADB preserves exact pre-open journals and never touches media
+00:15 +72: [VM, Source] test/transfer_database_recovery_test.dart: damaged SQLite btree produces CORRUPT and retains original bytes
+00:15 +73: [VM, Source] test/transfer_database_recovery_test.dart: new queue and memory queue need no quarantine
+00:15 +74: [VM, Source] test/transfer_database_recovery_test.dart: future schema fails before mutation and releases owner lock
+00:15 +75: [VM, Source] test/transfer_database_recovery_test.dart: SQLite busy never authorizes resetting metadata
+00:15 +76: [VM, Source] test/transfer_database_recovery_test.dart: read-only metadata propagates permission failure without replacement
+00:15 +77: [VM, Source] test/transfer_database_recovery_test.dart: held process owner rejects recovery before any snapshot or mutation
+00:15 +78: [VM, Source] test/transfer_database_recovery_test.dart: missing database with remaining journals refuses fresh replacement
+00:15 +79: [VM, Source] test/transfer_database_recovery_test.dart: symbolic database, sidecars and owner markers are never followed
+00:15 +80: [VM, Source] loading test/transfer_queue_test.dart
+00:17 +80: [VM, Source] test/transfer_queue_test.dart: does not share until explicitly started and confirms completion with integrity evidence
+00:17 +81: [VM, Source] test/transfer_queue_test.dart: transfer identities are idempotent but cannot change destination
+00:17 +82: [VM, Source] test/transfer_queue_test.dart: queue and interrupted state survive reopening SQLite
+00:17 +83: [VM, Source] test/transfer_queue_test.dart: pause is durable; cancel does not remove original recording
+00:17 +84: [VM, Source] test/transfer_queue_test.dart: retries ambiguous successful publication and reconciles one remote file
+00:17 +85: [VM, Source] test/transfer_queue_test.dart: honors provider retry interval then allows a manual retry
+00:17 +86: [VM, Source] test/transfer_queue_test.dart: download goes through same persistent lifecycle
+00:17 +87: [VM, Source] test/transfer_queue_test.dart: selected download identity persists and ignores JSON object key order
+00:18 +88: [VM, Source] test/transfer_queue_test.dart: changed remote selection fails before downloading replacement content
+00:18 +89: [VM, Source] test/transfer_queue_test.dart: a provider changing metadata during download cannot confirm completion
+00:18 +90: [VM, Source] test/transfer_queue_test.dart: database refuses a second queue owner and releases ownership on close
+00:18 +91: [VM, Source] test/transfer_queue_test.dart: migration version protects databases written by future application
+00:18 +92: [VM, Source] test/transfer_queue_test.dart: bounded concurrency and suspend keep queued recordings private
+00:18 +93: [VM, Source] loading test/authentication_wait_test.dart
+00:19 +93: [VM, Source] test/authentication_wait_test.dart: authentication wait survives SQLite restart without retry exhaustion and only actual provider event resumes consented work
+00:20 +94: [VM, Source] test/authentication_wait_test.dart: provider-ready does not shorten ordinary provider backoff or reset its attempts
+00:20 +95: [VM, Source] test/authentication_wait_test.dart: a provider-ready event racing a late auth error is retained instead of stranding the job
+00:20 +96: All tests passed!
+00:00 +0: [VM, Source] loading test/process_priority_test.dart
+00:00 +0: [VM, Source] test/process_priority_test.dart: only the spawned child PID is opened with minimal noninherited rights; readback and close are observed
+00:00 +1: [VM, Source] test/process_priority_test.dart: permission denial never attempts priority changes or closes a null handle
+00:00 +2: [VM, Source] test/process_priority_test.dart: set failure and thrown binding errors still close the acquired handle
+00:00 +3: [VM, Source] test/process_priority_test.dart: an exited child is not modified and an unexpected readback is not called verified
+00:00 +4: [VM, Source] test/process_priority_test.dart: priority limitations do not fail real media commands and diagnostic reflects actual platform
+00:00 +5: [VM, Source] test/process_priority_test.dart: Windows native bindings lower and read back a live owned media child
+00:00 +5 ~1: [VM, Source] loading test/export_test.dart
+00:02 +5 ~1: [VM, Source] test/export_test.dart: reconstructs every decoded video frame, extracts only real audio and retains originals
+00:04 +6 ~1: [VM, Source] test/export_test.dart: aligns an overlapping recording using measured frame-rounded black prefix
+00:09 +7 ~1: [VM, Source] test/export_test.dart: refuses incomplete or missing parts and never publishes partial exports
+00:09 +8 ~1: [VM, Source] test/export_test.dart: does not concatenate unrelated recordings or overwrite an export
+00:10 +9 ~1: [VM, Source] test/export_test.dart: B-frame segments preserve every decoded video frame after PTS normalization
+00:13 +10 ~1: [VM, Source] test/export_test.dart: cancellation terminates an active native media process
+00:14 +11 ~1: [VM, Source] test/export_test.dart: rejects corruption and handles already-cancelled work without publication
+00:14 +12 ~1: [VM, Source] loading test/export_recovery_test.dart
+00:16 +12 ~1: [VM, Source] test/export_recovery_test.dart: a same-size original replacement during processing prevents publication and retains checkpoints
+00:19 +13 ~1: [VM, Source] test/export_recovery_test.dart: resumes validated recording checkpoints and reuses a published receipt without overwriting files
+00:23 +14 ~1: [VM, Source] test/export_recovery_test.dart: actual process death releases the lease and a new process reuses the flushed checkpoint
+00:27 +15 ~1: [VM, Source] test/export_recovery_test.dart: an incomplete checkpoint file inventory is rebuilt from original media
+00:32 +16 ~1: [VM, Source] test/export_recovery_test.dart: a checkpoint cannot impersonate another recording index
+00:36 +17 ~1: [VM, Source] test/export_recovery_test.dart: published manifests must retain their validated recording and file bindings
+00:39 +18 ~1: [VM, Source] test/export_recovery_test.dart: corrupted checkpoint rebuilds from originals; changed settings cannot silently reuse a request
+00:44 +19 ~1: [VM, Source] test/export_recovery_test.dart: cleanup of an older owned stage never removes a newer export at the same destination
+00:48 +20 ~1: [VM, Source] test/export_recovery_test.dart: a cancelled recovery scan never starts stale cleanup
+00:50 +21 ~1: [VM, Source] test/export_recovery_test.dart: stale cleanup refuses unknown files, symlinks and missing originals
+00:52 +22 ~1: [VM, Source] loading test/media_utilities_test.dart
+00:53 +22 ~1: [VM, Source] test/media_utilities_test.dart: (setUpAll)
+00:53 +22 ~1: [VM, Source] test/media_utilities_test.dart: decodes actual thumbnail pixels and preserves an existing destination
+00:54 +23 ~1: [VM, Source] test/media_utilities_test.dart: finds a real decoded common-audio offset despite gain differences
+00:54 +24 ~1: [VM, Source] test/media_utilities_test.dart: silent, periodic and unrelated audio retain manual timing
+00:54 +25 ~1: [VM, Source] test/media_utilities_test.dart: windowed PCM alignment accounts for pre-trimmed native audio
+00:54 +26 ~1: [VM, Source] test/media_utilities_test.dart: creates independently playable bounded-size parts with identical video frames
+01:00 +27 ~1: [VM, Source] test/media_utilities_test.dart: small finished media remains byte-for-byte original
+01:00 +28 ~1: [VM, Source] test/media_utilities_test.dart: oversized keyframe groups fail without publishing invalid fragments
+01:01 +29 ~1: [VM, Source] test/media_utilities_test.dart: cancelled utility work never publishes output
+01:01 +30 ~1: [VM, Source] test/media_utilities_test.dart: (tearDownAll)
+01:01 +30 ~1: [VM, Source] loading test/demux_security_test.dart
+01:02 +30 ~1: [VM, Source] test/demux_security_test.dart: (setUpAll)
+01:03 +30 ~1: [VM, Source] test/demux_security_test.dart: recording probe rejects local-reference playlists renamed MP4
+01:03 +31 ~1: [VM, Source] test/demux_security_test.dart: automatic helpers reject disguised playlists without publishing private content
+01:03 +32 ~1: [VM, Source] test/demux_security_test.dart: Linux syscall evidence: demux denial precedes opening referenced private media
+01:04 +33 ~1: [VM, Source] test/demux_security_test.dart: (tearDownAll)
+01:04 +33 ~1: [VM, Source] loading test/container_identity_test.dart
+01:05 +33 ~1: [VM, Source] test/container_identity_test.dart: reports actual MP4 versus Matroska containers independently of their names
+01:06 +34 ~1: [VM, Source] test/container_identity_test.dart: manually constructed media retains unknown container and video timing
+01:06 +35 ~1: [VM, Source] loading test/drift_estimate_test.dart
+01:07 +35 ~1: [VM, Source] test/drift_estimate_test.dart: measures a 300ppm delay slope eligible for bounded correction
+01:07 +36 ~1: [VM, Source] test/drift_estimate_test.dart: refuses short, ambiguous or excessive-drift measurements
+01:07 +37 ~1: [VM, Source] test/drift_estimate_test.dart: reports a supplied measurement bound separately from quantization
+01:07 +38 ~1: [VM, Source] loading test/audio_timeline_test.dart
+01:08 +38 ~1: [VM, Source] test/audio_timeline_test.dart: (setUpAll)
+01:09 +38 ~1: [VM, Source] test/audio_timeline_test.dart: direct AAC decode produces exact video timeline samples and carries packet tails across boundaries
+01:10 +39 ~1: [VM, Source] test/audio_timeline_test.dart: container copy concat has AAC tail but exact PCM timeline clips the logical end
+01:11 +40 ~1: [VM, Source] test/audio_timeline_test.dart: explicit initial audio PTS offset becomes actual silence without time stretching
+01:11 +41 ~1: [VM, Source] test/audio_timeline_test.dart: existing output, cancellation and absent track never damage sources
+01:11 +42 ~1: [VM, Source] test/audio_timeline_test.dart: (tearDownAll)
+01:11 +42 ~1: [VM, Source] loading test/finished_media_resume_test.dart
+01:13 +42 ~1: [VM, Source] test/finished_media_resume_test.dart: (setUpAll)
+01:13 +42 ~1: [VM, Source] test/finished_media_resume_test.dart: a completed preparation is reused after a crash-before-enqueue without rewriting any part
+01:21 +43 ~1: [VM, Source] test/finished_media_resume_test.dart: changed configuration, source path or source bytes cannot reuse a completed plan
+01:26 +44 ~1: [VM, Source] test/finished_media_resume_test.dart: bad manifests and corrupted completed parts are preserved instead of silently replaced
+01:31 +45 ~1: [VM, Source] test/finished_media_resume_test.dart: interrupted unpublished owned work restarts safely and refuses unowned files before cleanup
+01:38 +46 ~1: [VM, Source] test/finished_media_resume_test.dart: (tearDownAll)
+01:38 +46 ~1: [VM, Source] loading test/clock_correction_test.dart
+01:39 +46 ~1: [VM, Source] test/clock_correction_test.dart: clock mapping preserves the measured anchor and manual epoch while correcting both slope signs
+01:39 +47 ~1: [VM, Source] test/clock_correction_test.dart: native resampling-rate planning preserves bandwidth and reports bounded ratio quantization
+01:39 +48 ~1: [VM, Source] test/clock_correction_test.dart: known 500ppm media clock is actually retimed in video and PCM around a preserved anchor
+Measured audio before=91.95 after=92.0 videoBefore=91.966667 videoAfter=92.0
+{"fixture":"96s/30fps,48kHz known pulses; candidate clock -500ppm","videoEventBeforeSeconds":91.966667,"videoEventAfterSeconds":92.0,"audioEventBeforeSeconds":91.95,"audioEventAfterSeconds":92.0,"targetEventSeconds":92,"correctedPcmFrames":4608704}
+01:45 +49 ~1: All tests passed!
+Running build hooks...
+00:00 +0: [VM, Source] loading test/provider_test.dart
+00:00 +0: [VM, Source] test/provider_test.dart: confirmed ordinary documents and readable JSON survive independent peer indexing and exact download
+00:00 +1: [VM, Source] test/provider_test.dart: partial publication retries reconcile acknowledged media without a duplicate document
+00:00 +2: [VM, Source] test/provider_test.dart: native file updates preceding stale download responses retain completed and range state
+00:00 +3: [VM, Source] test/provider_test.dart: a cancelled queued cache reader never cancels another reader native download
+00:00 +4: [VM, Source] test/provider_test.dart: generation byte pacing cancels before publication and leaves original intact
+00:00 +5: [VM, Source] test/provider_test.dart: normal native generation-stop before finish acknowledgement is not a failure
+00:01 +6: [VM, Source] test/provider_test.dart: full preliminary payload confirmation precedes dispatch without requiring completed-message flag
+00:01 +7: [VM, Source] test/provider_test.dart: a fully cached generated file can retry without another generation-start update
+00:01 +8: [VM, Source] test/provider_test.dart: persistent SQLite transfer queue recovers a paused Telegram upload with confirmed real byte progress
+00:01 +9: [VM, Source] test/provider_test.dart: signed-out account waits for its actual ready event without spending retry attempts
+00:01 +10: [VM, Source] test/provider_test.dart: same-length source mutation during generation is rejected before send
+00:02 +11: [VM, Source] test/provider_test.dart: removed original is unavailable even when its metadata message remains
+00:02 +12: [VM, Source] test/provider_test.dart: corrupt downloaded bytes fail SHA validation and never replace another local file
+00:02 +13: [VM, Source] test/provider_test.dart: private destinations and flood waits fail honestly without unrelated account actions
+00:02 +14: [VM, Source] test/provider_test.dart: durable ambiguous-send journal refuses a second send when delivery cannot be confirmed
+00:02 +15: [VM, Source] test/provider_test.dart: malformed index field types are isolated and cannot select another channel
+00:02 +16: [VM, Source] test/provider_test.dart: a real H264 AAC MP4 remains ordinary playable original bytes after sharing
+00:03 +17: [VM, Source] loading test/account_test.dart
+00:05 +17: [VM, Source] test/account_test.dart: application API ID honors the pinned TDLib signed-int32 boundary
+00:05 +18: [VM, Source] test/account_test.dart: native parameters encrypt the session with secure-store key and never write credentials to JSON
+00:05 +19: [VM, Source] test/account_test.dart: phone code, email verification, password, QR and registration follow documented states
+00:05 +20: [VM, Source] test/account_test.dart: error messages redact credentials and retain provider flood wait
+00:05 +21: [VM, Source] test/account_test.dart: wrong native version fails explicitly and releases ownership
+00:05 +22: [VM, Source] test/account_test.dart: missing encryption key preserves an existing session instead of resetting it
+00:05 +23: [VM, Source] test/account_test.dart: destinations require private channel membership and expose actual posting rights
+00:05 +24: [VM, Source] test/account_test.dart: sponsored content is requested only by explicit channel viewing and never reports fake views
+00:05 +25: [VM, Source] test/account_test.dart: sponsor DTO preserves actual service attribution and rejects unsafe links
+00:05 +26: [VM, Source] loading test/native_transport_test.dart
+00:06 +26: [VM, Source] test/native_transport_test.dart: (setUpAll)
+00:07 +26: [VM, Source] test/native_transport_test.dart: missing native dependency fails clearly without leaking local paths
+00:07 +27: [VM, Source] test/native_transport_test.dart: real FFI preserves ordered UTF8 responses and never waits in native receive
+00:07 +28: [VM, Source] test/native_transport_test.dart: wrong native pin is rejected before creating an account client
+00:07 +29: [VM, Source] test/native_transport_test.dart: graceful close uses one completion and destroys its native handle
+00:07 +30: [VM, Source] test/native_transport_test.dart: oversized requests and malformed native objects surface sanitized failures
+00:07 +31: [VM, Source] test/native_transport_test.dart: (tearDownAll)
+00:07 +31: [VM, Source] loading test/upstream_contract_test.dart
+00:09 +31: [VM, Source] test/upstream_contract_test.dart: production authentication and file requests match the immutable upstream TDLib schema
+00:09 +32: All tests passed!
+00:00 +0: [VM, Source] loading test/service_integration_test.dart
+00:00 +0: [VM, Source] test/service_integration_test.dart: PKCE callback is single-use, verifies state and exchanges without a client secret
+00:00 +1: [VM, Source] test/service_integration_test.dart: forged, duplicate and wrong-origin callbacks are refused before any token request
+00:00 +2: [VM, Source] test/service_integration_test.dart: iOS uses a registered custom-scheme PKCE flow and Google never uses device grants
+00:00 +3: [VM, Source] test/service_integration_test.dart: concurrent 401 responses serialize refresh and durably replace rotating credentials
+00:00 +4: [VM, Source] test/service_integration_test.dart: restoring a Twitch session validates provider ownership before exposing an account
+00:00 +5: [VM, Source] test/service_integration_test.dart: read-modify-write YouTube title preserves editable metadata and verifies channel ownership
+00:00 +6: [VM, Source] test/service_integration_test.dart: official title, ingest and counter APIs preserve hidden/rounded counter meaning
+00:00 +7: [VM, Source] test/service_integration_test.dart: eligibility and rate-limit failures stay explicit and never expose provider error bodies
+00:00 +8: [VM, Source] test/service_integration_test.dart: YouTube polling carries cursors, enforces server interval and emits moderation removals
+00:01 +9: [VM, Source] test/service_integration_test.dart: real Twitch chat socket reads messages and moderation, answers PING, and never sends chat
+00:01 +10: [VM, Source] test/service_integration_test.dart: IO requests enforce cancellation, timeout, bounded parsing and safe errors
+00:01 +11: [VM, Source] test/service_integration_test.dart: redirects are not followed and logout clears local credentials even if revocation fails
+00:01 +12: [VM, Source] test/service_integration_test.dart: scope-denied and secure-storage failures never turn into working-looking features
+00:01 +13: [VM, Source] test/service_integration_test.dart: logout racing a secure token write cannot recreate a connected session
+00:01 +14: [VM, Source] test/service_integration_test.dart: a revoked refresh token ends the session and preserves safe error text
+00:01 +15: [VM, Source] test/service_integration_test.dart: cancelling a pending chat connection closes any socket that arrives late
+00:01 +16: [VM, Source] test/service_integration_test.dart: malformed token fields return safe errors without persisting a session
+00:01 +17: All tests passed!
+00:00 +0: [VM, Source] loading test/recording_files_test.dart
+00:00 +0: [VM, Source] test/recording_files_test.dart: rotated file waits for exclusive close probe; new active file stays private
+00:01 +1: [VM, Source] test/recording_files_test.dart: unacknowledged completed file is redelivered after observer restart
+00:01 +2: [VM, Source] test/recording_files_test.dart: completed state reconciles a journaled active file when STOPPED event was missed
+00:01 +3: [VM, Source] test/recording_files_test.dart: outside-root output paths never become candidates
+00:01 +4: [VM, Source] test/recording_files_test.dart: final count waits for all durable ingest acknowledgements
+00:01 +5: [VM, Source] test/recording_files_test.dart: restart recovery never invents a complete remote segment count
+00:01 +6: [VM, Source] test/recording_files_test.dart: new recording folder retains old unacknowledged footage and active identity safely
+00:01 +7: [VM, Source] test/recording_files_test.dart: failed start never adopts the last path from a previous recording
+00:01 +8: [VM, Source] test/recording_files_test.dart: production close probe refuses non-Windows execution
+00:01 +9: [VM, Source] loading test/selected_source_recovery_test.dart
+00:03 +9: [VM, Source] test/selected_source_recovery_test.dart: active OBS recovers actual selected source without setup or mutations
+00:03 +10: [VM, Source] test/selected_source_recovery_test.dart: unowned scene, ambiguous feeds and foreign enabled captures are refused
+00:03 +11: [VM, Source] test/selected_source_recovery_test.dart: wrong native class, fullscreen capture mode and nonstrict matching are refused
+00:03 +12: [VM, Source] test/selected_source_recovery_test.dart: versioned capture class and disabled disappeared property keep exact selected ID
+00:03 +13: [VM, Source] test/selected_source_recovery_test.dart: capture device and display recover actual native IDs
+00:03 +14: [VM, Source] test/selected_source_recovery_test.dart: scene changes during observation and control characters never become a selection
+00:03 +15: [VM, Source] test/selected_source_recovery_test.dart: source identity changing during observation is never restored
+00:03 +16: [VM, Source] loading test/managed_launch_response_test.dart
+00:05 +16: [VM, Source] test/managed_launch_response_test.dart: valid envelope creates a literal-loopback client without connecting or exposing credentials
+00:05 +17: [VM, Source] test/managed_launch_response_test.dart: BOM and ordinary JSON whitespace do not expose or alter credentials
+00:05 +18: [VM, Source] test/managed_launch_response_test.dart: malformed JSON is replaced with one generic secret-free error
+00:05 +19: [VM, Source] test/managed_launch_response_test.dart: non-object missing and extra fields cannot enter the control connection
+00:05 +20: [VM, Source] test/managed_launch_response_test.dart: invalid port types and non-local port ranges remain private
+00:05 +21: [VM, Source] test/managed_launch_response_test.dart: invalid password types lengths whitespace and control characters remain private
+00:05 +22: [VM, Source] test/managed_launch_response_test.dart: oversized output is bounded before parsing and never copied into diagnostics
+00:05 +23: [VM, Source] loading test/obs_client_test.dart
+00:06 +23: [VM, Source] test/obs_client_test.dart: authentication matches independently computed SHA256 vector
+00:06 +24: [VM, Source] test/obs_client_test.dart: rejects network endpoints and empty credentials
+00:06 +25: [VM, Source] test/obs_client_test.dart: handshake authenticates, discovers capabilities and recovers active state
+00:06 +26: [VM, Source] test/obs_client_test.dart: refuses an unauthenticated server
+00:07 +27: [VM, Source] test/obs_client_test.dart: repeated start checks state and never toggles outputs
+00:07 +28: [VM, Source] test/obs_client_test.dart: unknown request is capability gated
+00:07 +29: [VM, Source] test/obs_client_test.dart: a timed out mutating request is not retried automatically
+00:07 +30: [VM, Source] test/obs_client_test.dart: disposing UI connection preserves active recording and stream
+00:07 +31: [VM, Source] test/obs_client_test.dart: audio tracks and RTMP configuration reject invalid inputs
+00:07 +32: [VM, Source] loading test/stream_composition_test.dart
+00:08 +32: [VM, Source] test/stream_composition_test.dart: stream-only overlay nests clean scene without modifying program while recording
+00:09 +33: [VM, Source] test/stream_composition_test.dart: changing recording scope creates destination reference before removing old scope
+00:09 +34: [VM, Source] test/stream_composition_test.dart: multilayer composition supports every native media kind and bounded visibility/order
+00:09 +35: [VM, Source] test/stream_composition_test.dart: typed counter and chat updates mutate native text rather than evaluate remote content
+00:09 +36: [VM, Source] test/stream_composition_test.dart: chat bursts coalesce to a bounded number of acknowledged text updates
+00:10 +37: [VM, Source] test/stream_composition_test.dart: unrecognised stream inputs are refused before recording or scene selection changes
+00:10 +38: [VM, Source] test/stream_composition_test.dart: native capability absence fails without adding overlays into the clean recording
+00:11 +39: [VM, Source] test/stream_composition_test.dart: stream controller verifies distinct-view binding and stops only failed streaming
+00:11 +40: [VM, Source] test/stream_composition_test.dart: a stale bound checkpoint cannot substitute for a new start acknowledgement
+00:12 +41: [VM, Source] test/stream_composition_test.dart: ordinary RTMP without requested overlays needs no native view service
+00:12 +42: [VM, Source] loading test/configuration_test.dart
+00:13 +42: [VM, Source] test/configuration_test.dart: record commands wait for actual output transitions after accepted dispatch
+00:14 +43: [VM, Source] test/configuration_test.dart: managed reconnect preflight recovers actual state without replaying starts
+00:14 +44: [VM, Source] test/configuration_test.dart: intentional idle shutdown can suspend automatic engine respawn
+00:15 +45: [VM, Source] test/configuration_test.dart: named audio slots route mix and isolated sources without duplicate process audio
+00:15 +46: [VM, Source] test/configuration_test.dart: speech filters, optional sidechains and extra track are real documented protocol settings
+00:15 +47: [VM, Source] test/configuration_test.dart: only selected audio tracks are encoded and HDMI/process game audio do not double
+00:15 +48: [VM, Source] test/configuration_test.dart: disabled microphones leave no isolated track when the next recording starts
+00:15 +49: [VM, Source] test/configuration_test.dart: confirmed external game input gets game gain/limiting/ducking and can be disabled
+00:15 +50: [VM, Source] test/configuration_test.dart: DirectShow modes come from dependent driver properties; probes keep hardware inactive
+00:15 +51: [VM, Source] test/configuration_test.dart: capture audio is unknown until recent matching native state; custom input is explicit
+00:15 +52: [VM, Source] test/configuration_test.dart: segment policy persists native duration and safe size profile settings while idle
+00:15 +53: [VM, Source] test/configuration_test.dart: actual meter tuple parser preserves RMS, peaks and clipping without fake loudness
+00:15 +54: [VM, Source] test/configuration_test.dart: low disk safely stops only recording; refuses another unsafe start
+00:15 +55: [VM, Source] test/configuration_test.dart: quality changes use provisioned profiles and reject changes during capture
+00:15 +56: [VM, Source] test/configuration_test.dart: RTMPS configuration persists to secret store; stop never stops recording
+00:15 +57: [VM, Source] test/configuration_test.dart: stopped stream recovery is bounded and never stops local recording
+00:17 +58: [VM, Source] test/configuration_test.dart: stop intent cancels an output that becomes active after async start acknowledgement
+00:18 +59: [VM, Source] test/configuration_test.dart: preview is rate limited rather than overlapping GPU readbacks
+00:18 +60: [VM, Source] test/configuration_test.dart: preview continues with a bounded smaller image during active outputs
+00:18 +61: [VM, Source] test/configuration_test.dart: overlays preserve clean default and require explicit recording inclusion
+00:18 +62: [VM, Source] test/configuration_test.dart: DPAPI production store refuses Linux rather than saving plaintext
+00:18 +63: [VM, Source] loading test/preview_generation_test.dart
+00:19 +63: [VM, Source] test/preview_generation_test.dart: old gated screenshot is discarded and a fresh request can return immediately
+00:19 +64: [VM, Source] test/preview_generation_test.dart: periodic preview never emits the old frame but emits the next source generation
+00:21 +65: [VM, Source] test/preview_generation_test.dart: discarding while native state is pending prevents even the stale screenshot request
+00:21 +66: [VM, Source] loading test/native_journal_test.dart
+00:23 +66: [VM, Source] test/native_journal_test.dart: native journal recovers every UI-absent split and authoritative final count
+00:23 +67: [VM, Source] test/native_journal_test.dart: native active path is retained and never emitted while recording continues
+00:23 +68: [VM, Source] test/native_journal_test.dart: wrong generation cannot import or finalise another recording
+00:23 +69: [VM, Source] test/native_journal_test.dart: unacknowledged local/native path conflict poisons completion
+00:23 +70: [VM, Source] test/native_journal_test.dart: acknowledged path identity survives restart and rejects a changed native prefix
+00:23 +71: [VM, Source] test/native_journal_test.dart: concurrent duration configuration preserves the recording generation arm
+00:23 +72: [VM, Source] test/native_journal_test.dart: native readiness requires fresh journal and callback registration proof
+00:26 +73: [VM, Source] loading test/audio_recovery_test.dart
+00:28 +73: [VM, Source] test/audio_recovery_test.dart: active recording restores exact owned microphone and application state without mutations
+00:28 +74: [VM, Source] test/audio_recovery_test.dart: muted unavailable remembered input remains disabled without selecting a replacement
+00:28 +75: [VM, Source] test/audio_recovery_test.dart: unowned names wrong native kinds and default selections are never adopted
+00:28 +76: [VM, Source] test/audio_recovery_test.dart: HDMI audio is ignored until the bridge confirms the actual native DirectShow source
+00:28 +77: [VM, Source] test/audio_recovery_test.dart: confirmed video without an audio-capable input does not invent HDMI audio
+00:28 +78: [VM, Source] test/audio_recovery_test.dart: confirmed alternate DirectShow name emits real gameplay meter values once after repeated recovery
+00:28 +79: [VM, Source] test/audio_recovery_test.dart: versioned kinds are accepted only for the matching slot and process ambiguity is reported
+00:28 +80: [VM, Source] test/audio_recovery_test.dart: native kind disagreement during recovery preserves the active engine without adoption
+00:28 +81: [VM, Source] loading test/startup_retry_test.dart
+00:30 +81: [VM, Source] test/startup_retry_test.dart: cold native startup waits for authenticated server without replaying output commands
+00:30 +82: [VM, Source] test/startup_retry_test.dart: managed parser enables bounded startup retry and rejects unreasonable retry policies
+00:30 +83: All tests passed!
+00:00 +0: loading /workspace/studio/apps/studio/test/transfers_failure_layout_test.dart
+00:00 +0: /workspace/studio/apps/studio/test/transfers_failure_layout_test.dart: populated transfers fit narrow large text and disclose folder versus cloud confirmation
+00:00 +1: /workspace/studio/apps/studio/test/transfers_failure_layout_test.dart: populated transfers fit narrow large text and disclose folder versus cloud confirmation
+00:00 +2: /workspace/studio/apps/studio/test/transfers_failure_layout_test.dart: populated transfers fit narrow large text and disclose folder versus cloud confirmation
+00:00 +3: /workspace/studio/apps/studio/test/transfers_failure_layout_test.dart: populated transfers fit narrow large text and disclose folder versus cloud confirmation
+00:00 +4: /workspace/studio/apps/studio/test/transfers_failure_layout_test.dart: populated transfers fit narrow large text and disclose folder versus cloud confirmation
+00:00 +5: /workspace/studio/apps/studio/test/transfers_failure_layout_test.dart: populated transfers fit narrow large text and disclose folder versus cloud confirmation
+00:00 +6: /workspace/studio/apps/studio/test/transfers_failure_layout_test.dart: populated transfers fit narrow large text and disclose folder versus cloud confirmation
+00:00 +7: /workspace/studio/apps/studio/test/transfers_failure_layout_test.dart: populated transfers fit narrow large text and disclose folder versus cloud confirmation
+00:00 +8: /workspace/studio/apps/studio/test/transfers_failure_layout_test.dart: populated transfers fit narrow large text and disclose folder versus cloud confirmation
+00:00 +9: /workspace/studio/apps/studio/test/transfers_failure_layout_test.dart: populated transfers fit narrow large text and disclose folder versus cloud confirmation
+00:00 +10: /workspace/studio/apps/studio/test/transfers_failure_layout_test.dart: populated transfers fit narrow large text and disclose folder versus cloud confirmation
+00:00 +11: /workspace/studio/apps/studio/test/transfers_failure_layout_test.dart: populated transfers fit narrow large text and disclose folder versus cloud confirmation
+00:00 +12: /workspace/studio/apps/studio/test/transfers_failure_layout_test.dart: populated transfers fit narrow large text and disclose folder versus cloud confirmation
+00:00 +13: /workspace/studio/apps/studio/test/transfers_failure_layout_test.dart: populated transfers fit narrow large text and disclose folder versus cloud confirmation
+00:00 +14: /workspace/studio/apps/studio/test/transfers_failure_layout_test.dart: populated transfers fit narrow large text and disclose folder versus cloud confirmation
+00:00 +15: /workspace/studio/apps/studio/test/transfers_failure_layout_test.dart: populated transfers fit narrow large text and disclose folder versus cloud confirmation
+00:00 +16: /workspace/studio/apps/studio/test/transfers_failure_layout_test.dart: populated transfers fit narrow large text and disclose folder versus cloud confirmation
+00:01 +17: /workspace/studio/apps/studio/test/transfers_failure_layout_test.dart: populated transfers fit narrow large text and disclose folder versus cloud confirmation
+00:01 +18: /workspace/studio/apps/studio/test/transfers_failure_layout_test.dart: populated transfers fit narrow large text and disclose folder versus cloud confirmation
+00:01 +19: /workspace/studio/apps/studio/test/transfers_failure_layout_test.dart: populated transfers fit narrow large text and disclose folder versus cloud confirmation
+00:01 +20: /workspace/studio/apps/studio/test/transfers_failure_layout_test.dart: populated transfers fit narrow large text and disclose folder versus cloud confirmation
+00:01 +21: /workspace/studio/apps/studio/test/transfers_failure_layout_test.dart: populated transfers fit narrow large text and disclose folder versus cloud confirmation
+00:01 +22: /workspace/studio/apps/studio/test/transfers_failure_layout_test.dart: populated transfers fit narrow large text and disclose folder versus cloud confirmation
+00:01 +23: /workspace/studio/apps/studio/test/transfers_failure_layout_test.dart: populated transfers fit narrow large text and disclose folder versus cloud confirmation
+00:01 +24: /workspace/studio/apps/studio/test/transfers_failure_layout_test.dart: populated transfers fit narrow large text and disclose folder versus cloud confirmation
+00:02 +25: /workspace/studio/apps/studio/test/telegram_sponsored_test.dart: requests nothing off-screen and marks only fully painted service text
+00:02 +26: /workspace/studio/apps/studio/test/transfers_failure_layout_test.dart: confirmed empty files finish at full progress while unknown waiting totals show no spinner
+00:02 +27: /workspace/studio/apps/studio/test/transfers_failure_layout_test.dart: confirmed empty files finish at full progress while unknown waiting totals show no spinner
+00:02 +28: /workspace/studio/apps/studio/test/transfers_failure_layout_test.dart: confirmed empty files finish at full progress while unknown waiting totals show no spinner
+00:02 +29: /workspace/studio/apps/studio/test/transfers_failure_layout_test.dart: confirmed empty files finish at full progress while unknown waiting totals show no spinner
+00:03 +30: /workspace/studio/apps/studio/test/widget_test.dart: four destinations expose real empty states without sample footage
+00:03 +31: /workspace/studio/apps/studio/test/widget_test.dart: four destinations expose real empty states without sample footage
+00:04 +32: /workspace/studio/apps/studio/test/widget_test.dart: four destinations expose real empty states without sample footage
+00:04 +33: /workspace/studio/apps/studio/test/widget_test.dart: four destinations expose real empty states without sample footage
+00:04 +34: /workspace/studio/apps/studio/test/widget_test.dart: four destinations expose real empty states without sample footage
+00:04 +35: /workspace/studio/apps/studio/test/widget_test.dart: four destinations expose real empty states without sample footage
+00:04 +36: /workspace/studio/apps/studio/test/widget_test.dart: four destinations expose real empty states without sample footage
+00:04 +37: /workspace/studio/apps/studio/test/widget_test.dart: four destinations expose real empty states without sample footage
+00:04 +38: /workspace/studio/apps/studio/test/widget_test.dart: four destinations expose real empty states without sample footage
+00:04 +39: /workspace/studio/apps/studio/test/widget_test.dart: four destinations expose real empty states without sample footage
+00:04 +40: /workspace/studio/apps/studio/test/widget_test.dart: four destinations expose real empty states without sample footage
+00:04 +41: /workspace/studio/apps/studio/test/widget_test.dart: four destinations expose real empty states without sample footage
+00:04 +42: /workspace/studio/apps/studio/test/widget_test.dart: four destinations expose real empty states without sample footage
+00:04 +43: /workspace/studio/apps/studio/test/widget_test.dart: four destinations expose real empty states without sample footage
+00:04 +44: /workspace/studio/apps/studio/test/widget_test.dart: four destinations expose real empty states without sample footage
+00:04 +45: /workspace/studio/apps/studio/test/widget_test.dart: four destinations expose real empty states without sample footage
+00:04 +46: /workspace/studio/apps/studio/test/widget_test.dart: four destinations expose real empty states without sample footage
+00:04 +47: /workspace/studio/apps/studio/test/desktop_close_test.dart: close decision exposes background and data-retention consequences
+00:04 +48: /workspace/studio/apps/studio/test/desktop_close_test.dart: close decision exposes background and data-retention consequences
+00:04 +49: /workspace/studio/apps/studio/test/desktop_close_test.dart: close decision exposes background and data-retention consequences
+00:04 +50: /workspace/studio/apps/studio/test/widget_test.dart: navigation and empty states fit 1024px at 200% text
+00:04 +51: /workspace/studio/apps/studio/test/widget_test.dart: navigation and empty states fit 1024px at 200% text
+00:04 +52: /workspace/studio/apps/studio/test/desktop_close_test.dart: focused recording controls cannot activate while close checks await
+00:04 +53: /workspace/studio/apps/studio/test/widget_test.dart: navigation and empty states fit 390px at 200% text
+00:05 +54: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: (setUpAll)
+00:05 +54: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: sharing never deletes originals and explicit local removal preserves every remote file and unindexed artifact
+00:05 +55: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: sharing never deletes originals and explicit local removal preserves every remote file and unindexed artifact
+00:05 +56: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: sharing never deletes originals and explicit local removal preserves every remote file and unindexed artifact
+00:05 +57: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: sharing never deletes originals and explicit local removal preserves every remote file and unindexed artifact
+00:05 +58: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: sharing never deletes originals and explicit local removal preserves every remote file and unindexed artifact
+00:05 +59: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: sharing never deletes originals and explicit local removal preserves every remote file and unindexed artifact
+00:05 +60: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: sharing never deletes originals and explicit local removal preserves every remote file and unindexed artifact
+00:05 +61: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: sharing never deletes originals and explicit local removal preserves every remote file and unindexed artifact
+00:05 +62: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: sharing never deletes originals and explicit local removal preserves every remote file and unindexed artifact
+00:06 +63: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: sharing never deletes originals and explicit local removal preserves every remote file and unindexed artifact
+00:06 +64: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: sharing never deletes originals and explicit local removal preserves every remote file and unindexed artifact
+00:06 +65: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: sharing never deletes originals and explicit local removal preserves every remote file and unindexed artifact
+00:06 +66: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: sharing never deletes originals and explicit local removal preserves every remote file and unindexed artifact
+00:06 +67: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: sharing never deletes originals and explicit local removal preserves every remote file and unindexed artifact
+00:06 +68: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: sharing never deletes originals and explicit local removal preserves every remote file and unindexed artifact
+00:06 +69: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: sharing never deletes originals and explicit local removal preserves every remote file and unindexed artifact
+00:06 +70: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: sharing never deletes originals and explicit local removal preserves every remote file and unindexed artifact
+00:06 +71: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: waiting paused and failed transfers refuse local deletion until explicitly cancelled
+00:07 +72: /workspace/studio/apps/studio/test/startup_recovery_integration_test.dart: (setUpAll)
+00:07 +72: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: a corrupted raw original refuses the whole request before valid prepared footage is removed
+00:07 +73: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: a corrupted raw original refuses the whole request before valid prepared footage is removed
+00:07 +74: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: a corrupted raw original refuses the whole request before valid prepared footage is removed
+00:07 +75: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: a corrupted raw original refuses the whole request before valid prepared footage is removed
+00:07 +76: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: explicitly removed local media can be restored from unchanged shared footage and clears its removal marker
+00:08 +77: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: explicitly removed local media can be restored from unchanged shared footage and clears its removal marker
+00:08 +78: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: explicitly removed local media can be restored from unchanged shared footage and clears its removal marker
+00:08 +79: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: explicitly removed local media can be restored from unchanged shared footage and clears its removal marker
+00:08 +80: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: explicitly removed local media can be restored from unchanged shared footage and clears its removal marker
+00:08 +81: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: explicitly removed local media can be restored from unchanged shared footage and clears its removal marker
+00:08 +82: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: explicitly removed local media can be restored from unchanged shared footage and clears its removal marker
+00:08 +83: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: explicitly removed local media can be restored from unchanged shared footage and clears its removal marker
+00:08 +84: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: explicitly removed local media can be restored from unchanged shared footage and clears its removal marker
+00:08 +85: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: explicitly removed local media can be restored from unchanged shared footage and clears its removal marker
+00:08 +86: /workspace/studio/apps/studio/test/local_recording_deletion_integration_test.dart: explicitly removed local media can be restored from unchanged shared footage and clears its removal marker
+00:08 +87: /workspace/studio/apps/studio/test/onboarding_library_test.dart: (setUpAll)
+00:08 +87: /workspace/studio/apps/studio/test/onboarding_library_test.dart: first-run local setup persists name and completion without claiming equipment ready
+00:09 +88: /workspace/studio/apps/studio/test/onboarding_library_test.dart: first-run local setup persists name and completion without claiming equipment ready
+00:09 +89: /workspace/studio/apps/studio/test/onboarding_library_test.dart: first-run local setup persists name and completion without claiming equipment ready
+00:09 +90: /workspace/studio/apps/studio/test/onboarding_library_test.dart: first-run local setup persists name and completion without claiming equipment ready
+00:09 +91: /workspace/studio/apps/studio/test/onboarding_library_test.dart: first-run local setup persists name and completion without claiming equipment ready
+00:09 +92: /workspace/studio/apps/studio/test/onboarding_library_test.dart: first-run local setup persists name and completion without claiming equipment ready
+00:09 +93: /workspace/studio/apps/studio/test/onboarding_library_test.dart: first-run local setup persists name and completion without claiming equipment ready
+00:09 +94: /workspace/studio/apps/studio/test/onboarding_library_test.dart: first-run local setup persists name and completion without claiming equipment ready
+00:10 +95: /workspace/studio/apps/studio/test/onboarding_library_test.dart: first-run local setup persists name and completion without claiming equipment ready
+00:10 +96: /workspace/studio/apps/studio/test/onboarding_library_test.dart: first-run local setup persists name and completion without claiming equipment ready
+00:10 +97: /workspace/studio/apps/studio/test/onboarding_library_test.dart: first-run local setup persists name and completion without claiming equipment ready
+00:10 +98: /workspace/studio/apps/studio/test/onboarding_library_test.dart: first-run local setup persists name and completion without claiming equipment ready
+00:10 +99: /workspace/studio/apps/studio/test/onboarding_library_test.dart: first-run local setup persists name and completion without claiming equipment ready
+00:11 +100: /workspace/studio/apps/studio/test/overlay_page_test.dart: text layer applies through actual controller persistence with clean default
+00:12 +101: /workspace/studio/apps/studio/test/onboarding_library_test.dart: workspace timezone uses searchable city labels and saves the selection
+00:12 +102: /workspace/studio/apps/studio/test/onboarding_library_test.dart: workspace timezone uses searchable city labels and saves the selection
+00:12 +103: /workspace/studio/apps/studio/test/onboarding_library_test.dart: workspace timezone uses searchable city labels and saves the selection
+00:12 +104: /workspace/studio/apps/studio/test/onboarding_library_test.dart: workspace timezone uses searchable city labels and saves the selection
+00:13 +105: /workspace/studio/apps/studio/test/onboarding_library_test.dart: workspace timezone uses searchable city labels and saves the selection
+00:13 +106: /workspace/studio/apps/studio/test/onboarding_library_test.dart: workspace timezone uses searchable city labels and saves the selection
+00:13 +107: /workspace/studio/apps/studio/test/onboarding_library_test.dart: workspace timezone uses searchable city labels and saves the selection
+00:13 +108: /workspace/studio/apps/studio/test/onboarding_library_test.dart: workspace timezone uses searchable city labels and saves the selection
+00:13 +109: /workspace/studio/apps/studio/test/onboarding_library_test.dart: workspace timezone uses searchable city labels and saves the selection
+00:14 +110: /workspace/studio/apps/studio/test/onboarding_library_test.dart: workspace timezone uses searchable city labels and saves the selection
+00:14 +111: /workspace/studio/apps/studio/test/onboarding_library_test.dart: workspace timezone uses searchable city labels and saves the selection
+00:14 +112: /workspace/studio/apps/studio/test/onboarding_library_test.dart: populated library fits 1024px with creator filters and shared day selection
+00:18 +113: /workspace/studio/apps/studio/test/onboarding_library_test.dart: populated library fits 1024px with creator filters and shared day selection
+00:19 +114: /workspace/studio/apps/studio/test/export_sessions_integration_test.dart: overlapping perspectives stay one export with their actual common origin
+00:21 +115: /workspace/studio/apps/studio/test/onboarding_library_test.dart: populated library fits 390px with creator filters and shared day selection
+00:24 +116: /workspace/studio/apps/studio/test/onboarding_library_test.dart: populated library fits 390px with creator filters and shared day selection
+00:24 +117: /workspace/studio/apps/studio/test/onboarding_library_test.dart: populated library fits 390px with creator filters and shared day selection
+00:24 +118: /workspace/studio/apps/studio/test/onboarding_library_test.dart: populated library fits 390px with creator filters and shared day selection
+00:25 +119: /workspace/studio/apps/studio/test/error_messages_test.dart: blank onboarding name stays on the first step with a clear explanation
+00:25 +120: /workspace/studio/apps/studio/test/error_messages_test.dart: blank onboarding name stays on the first step with a clear explanation
+00:25 +121: /workspace/studio/apps/studio/test/error_messages_test.dart: blank onboarding name stays on the first step with a clear explanation
+00:25 +122: /workspace/studio/apps/studio/test/error_messages_test.dart: blank onboarding name stays on the first step with a clear explanation
+00:25 +123: /workspace/studio/apps/studio/test/error_messages_test.dart: blank onboarding name stays on the first step with a clear explanation
+00:25 +124: /workspace/studio/apps/studio/test/error_messages_test.dart: blank onboarding name stays on the first step with a clear explanation
+00:26 +125: /workspace/studio/apps/studio/test/playback_lifecycle_test.dart: failed initialize releases the unowned player and offers a real retry
+00:27 +126: /workspace/studio/apps/studio/test/playback_lifecycle_test.dart: failed initialize releases the unowned player and offers a real retry
+00:27 +127: /workspace/studio/apps/studio/test/playback_lifecycle_test.dart: failed initialize releases the unowned player and offers a real retry
+00:27 +128: /workspace/studio/apps/studio/test/media_ingestion_test.dart: unsupported completed metadata cannot block a following valid download
+00:27 +129: /workspace/studio/apps/studio/test/media_ingestion_test.dart: unsupported completed metadata cannot block a following valid download
+00:27 +130: /workspace/studio/apps/studio/test/playback_lifecycle_test.dart: a late initialization after leaving the page is disposed without playing
+00:27 +131: /workspace/studio/apps/studio/test/media_ingestion_test.dart: redownloading missing footage repairs its local path without duplication
+00:28 +132: /workspace/studio/apps/studio/test/media_ingestion_test.dart: redownloading missing footage repairs its local path without duplication
+00:28 +133: /workspace/studio/apps/studio/test/media_ingestion_test.dart: conflicting recording identity preserves the original library entry
+00:28 +134: /workspace/studio/apps/studio/test/media_ingestion_test.dart: actual resolution frame rate and presentation duration override untrusted metadata while a valid recording still imports
+00:29 +135: /workspace/studio/apps/studio/test/shared_video_recovery_test.dart: prepared video survives restart before enqueue and resumes with stable parts and jobs
+00:29 +136: /workspace/studio/apps/studio/test/shared_video_recovery_test.dart: prepared video survives restart before enqueue and resumes with stable parts and jobs
+00:30 +137: /workspace/studio/apps/studio/test/shared_video_recovery_test.dart: prepared video survives restart before enqueue and resumes with stable parts and jobs
+00:30 +138: /workspace/studio/apps/studio/test/shared_video_recovery_test.dart: prepared video survives restart before enqueue and resumes with stable parts and jobs
+00:31 +139: /workspace/studio/apps/studio/test/shared_video_recovery_test.dart: prepared video survives restart before enqueue and resumes with stable parts and jobs
+00:31 +140: /workspace/studio/apps/studio/test/shared_video_recovery_test.dart: prepared video survives restart before enqueue and resumes with stable parts and jobs
+00:31 +141: /workspace/studio/apps/studio/test/shared_video_recovery_test.dart: prepared video survives restart before enqueue and resumes with stable parts and jobs
+00:31 +142: /workspace/studio/apps/studio/test/shared_video_recovery_test.dart: prepared video survives restart before enqueue and resumes with stable parts and jobs
+00:33 +143: /workspace/studio/apps/studio/test/workflow_test.dart: independent participants share parts then one action downloads, validates and prepares actual editing media
+00:35 +144: /workspace/studio/apps/studio/test/workflow_test.dart: independent participants share parts then one action downloads, validates and prepares actual editing media
+00:37 +145: /workspace/studio/apps/studio/test/library_selection_test.dart: Select day includes every visible remote-only recording on that date
+00:37 +146: /workspace/studio/apps/studio/test/workflow_test.dart: cancelled download attempts and later missing local files can be recovered for editing
+00:38 +147: /workspace/studio/apps/studio/test/workflow_test.dart: cancelled download attempts and later missing local files can be recovered for editing
+00:38 +148: /workspace/studio/apps/studio/test/workflow_test.dart: cancelled download attempts and later missing local files can be recovered for editing
+00:38 +149: /workspace/studio/apps/studio/test/workflow_test.dart: cancelled download attempts and later missing local files can be recovered for editing
+00:38 +150: /workspace/studio/apps/studio/test/workflow_test.dart: cancelled download attempts and later missing local files can be recovered for editing
+00:38 +151: /workspace/studio/apps/studio/test/workflow_test.dart: cancelled download attempts and later missing local files can be recovered for editing
+00:39 +152: /workspace/studio/apps/studio/test/workflow_test.dart: cancelled download attempts and later missing local files can be recovered for editing
+00:39 +153: /workspace/studio/apps/studio/test/workflow_test.dart: cancelled download attempts and later missing local files can be recovered for editing
+00:39 +154: /workspace/studio/apps/studio/test/workflow_test.dart: cancelled download attempts and later missing local files can be recovered for editing
+00:40 +155: /workspace/studio/apps/studio/test/workflow_test.dart: cancelled download attempts and later missing local files can be recovered for editing
+00:40 +156: /workspace/studio/apps/studio/test/workflow_test.dart: cancelled download attempts and later missing local files can be recovered for editing
+00:40 +157: /workspace/studio/apps/studio/test/workflow_test.dart: cancelled download attempts and later missing local files can be recovered for editing
+00:40 +158: /workspace/studio/apps/studio/test/workflow_test.dart: cancelled download attempts and later missing local files can be recovered for editing
+00:40 +159: /workspace/studio/apps/studio/test/workflow_test.dart: cancelled download attempts and later missing local files can be recovered for editing
+00:40 +160: /workspace/studio/apps/studio/test/workflow_test.dart: cancelled download attempts and later missing local files can be recovered for editing
+00:41 +161: /workspace/studio/apps/studio/test/workflow_test.dart: cancelled download attempts and later missing local files can be recovered for editing
+00:42 +162: /workspace/studio/apps/studio/test/workflow_test.dart: cancelled download attempts and later missing local files can be recovered for editing
+00:42 +163: /workspace/studio/apps/studio/test/workflow_test.dart: native expected count delays final publication until every independently validated part is ready
+00:43 +164: /workspace/studio/apps/studio/test/shared_files_test.dart: manual project sharing with automatic sharing off reaches another participant byte-for-byte without a decoder
+00:43 +165: /workspace/studio/apps/studio/test/workflow_test.dart: missing authoritative final part prevents preparation without inventing progress or empty exports
+00:43 +166: /workspace/studio/apps/studio/test/shared_files_test.dart: empty text is a completed ordinary file with confirmed zero bytes rather than an empty recording
+00:43 +167: /workspace/studio/apps/studio/test/shared_files_test.dart: empty text is a completed ordinary file with confirmed zero bytes rather than an empty recording
+00:43 +168: /workspace/studio/apps/studio/test/shared_files_test.dart: a cached descriptor reuses only independently validated local project bytes while the sharing folder is unavailable
+00:43 +169: /workspace/studio/apps/studio/test/shared_files_test.dart: portable sharing filename normalization preserves the original project and its extension
+00:43 +170: /workspace/studio/apps/studio/test/shared_files_test.dart: legacy shared-folder projects without new captions download without recording ingestion
+00:43 +171: All tests passed!
+test_registered_definitions_and_callback_reset_without_personal_tokens (test_account_build_config.AccountBuildTests.test_registered_definitions_and_callback_reset_without_personal_tokens) ... ok
+test_rejects_secret_fields_unpaired_api_credentials_and_xcconfig_injection (test_account_build_config.AccountBuildTests.test_rejects_secret_fields_unpaired_api_credentials_and_xcconfig_injection) ... ok
+test_telegram_application_id_has_signed_int32_bounds (test_account_build_config.AccountBuildTests.test_telegram_application_id_has_signed_int32_bounds) ... ok
+test_validation_failure_never_overwrites_previous_safe_outputs (test_account_build_config.AccountBuildTests.test_validation_failure_never_overwrites_previous_safe_outputs) ... ok
+test_changed_copy_fails_stage_validation_before_publication (test_account_build_config.NativeInventoryTests.test_changed_copy_fails_stage_validation_before_publication) ... ok
+test_existing_vendored_extras_and_parent_links_are_preserved_and_refused (test_account_build_config.NativeInventoryTests.test_existing_vendored_extras_and_parent_links_are_preserved_and_refused) ... ok
+test_full_inventory_detects_changed_missing_and_extra_files (test_account_build_config.NativeInventoryTests.test_full_inventory_detects_changed_missing_and_extra_files) ... ok
+test_hash_consistent_wrong_xcframework_platform_is_refused (test_account_build_config.NativeInventoryTests.test_hash_consistent_wrong_xcframework_platform_is_refused) ... ok
+test_notice_destination_link_is_refused_before_any_framework_publication (test_account_build_config.NativeInventoryTests.test_notice_destination_link_is_refused_before_any_framework_publication) ... ok
+test_receipt_cannot_authorize_traversal_or_different_revision (test_account_build_config.NativeInventoryTests.test_receipt_cannot_authorize_traversal_or_different_revision) ... ok
+test_validated_copy_is_reusable_but_tampered_existing_copy_is_preserved (test_account_build_config.NativeInventoryTests.test_validated_copy_is_reusable_but_tampered_existing_copy_is_preserved) ... ok
+test_wrong_openssl_minimum_os_and_boolean_receipt_fields_are_refused (test_account_build_config.NativeInventoryTests.test_wrong_openssl_minimum_os_and_boolean_receipt_fields_are_refused) ... ok
+test_external_link_cannot_hide_a_checked_in_registration_input (test_account_input_location.InputLocationTests.test_external_link_cannot_hide_a_checked_in_registration_input) ... ok
+test_private_registration_input_is_external_but_empty_examples_are_allowed (test_account_input_location.InputLocationTests.test_private_registration_input_is_external_but_empty_examples_are_allowed) ... ok
+test_application_links_are_refused (test_apple_build_receipt.AppleReceiptTests.test_application_links_are_refused) ... ok
+test_changed_executable_and_added_resources_refuse_packaging (test_apple_build_receipt.AppleReceiptTests.test_changed_executable_and_added_resources_refuse_packaging) ... ok
+test_exact_copy_passes_without_recording_account_values (test_apple_build_receipt.AppleReceiptTests.test_exact_copy_passes_without_recording_account_values) ... ok
+test_malformed_swift_pins_fail_validation (test_apple_build_receipt.AppleReceiptTests.test_malformed_swift_pins_fail_validation) ... ok
+test_mid_build_configuration_change_cannot_create_receipt (test_apple_build_receipt.AppleReceiptTests.test_mid_build_configuration_change_cannot_create_receipt) ... ok
+test_native_payload_added_or_modified_requires_rebuild (test_apple_build_receipt.AppleReceiptTests.test_native_payload_added_or_modified_requires_rebuild) ... ok
+test_old_receipt_cannot_qualify_unbound_bytes (test_apple_build_receipt.AppleReceiptTests.test_old_receipt_cannot_qualify_unbound_bytes) ... ok
+test_parent_directory_links_cannot_substitute_private_configuration (test_apple_build_receipt.AppleReceiptTests.test_parent_directory_links_cannot_substitute_private_configuration) ... ok
+test_registered_configuration_change_requires_rebuild (test_apple_build_receipt.AppleReceiptTests.test_registered_configuration_change_requires_rebuild) ... ok
+test_resolved_swift_closure_is_required_and_immutable (test_apple_build_receipt.AppleReceiptTests.test_resolved_swift_closure_is_required_and_immutable) ... ok
+test_chooses_compatible_ipad_and_latest_runtime (test_apple_test_destination.DestinationTests.test_chooses_compatible_ipad_and_latest_runtime) ... ok
+test_does_not_silently_skip_missing_native_test_destination (test_apple_test_destination.DestinationTests.test_does_not_silently_skip_missing_native_test_destination) ... ok
+test_renamed_ipad_uses_documented_device_type (test_apple_test_destination.DestinationTests.test_renamed_ipad_uses_documented_device_type) ... ok
+test_renamed_iphone_cannot_override_its_documented_type (test_apple_test_destination.DestinationTests.test_renamed_iphone_cannot_override_its_documented_type) ... ok
+test_requested_incompatible_unavailable_or_missing_device_is_refused (test_apple_test_destination.DestinationTests.test_requested_incompatible_unavailable_or_missing_device_is_refused) ... ok
+test_invalid_or_ambiguous_versions_do_not_generate_code (test_application_version.VersionTests.test_invalid_or_ambiguous_versions_do_not_generate_code) ... ok
+test_version_changes_cannot_leave_about_protocol_and_diagnostics_stale (test_application_version.VersionTests.test_version_changes_cannot_leave_about_protocol_and_diagnostics_stale) ... ok
+
+----------------------------------------------------------------------
+Ran 31 tests in 0.120s
+
+OK
+{
+  "fixture": "8s 320x180p30 H264 / 48kHz AAC; 4 keyframe-aligned parts",
+  "ffmpeg": "ffmpeg version 7.1.5-0+deb13u1 Copyright (c) 2000-2026 the FFmpeg developers",
+  "segments": 4,
+  "referenceFrames": 240,
+  "reconstructedFrames": 240,
+  "decodedVideoFramesIdentical": true,
+  "referenceAudioSamples": 384000,
+  "reconstructedAudioSamples": 385024,
+  "audioSampleDelta": 1024,
+  "packetTiming": {
+    "1": {
+      "largestGapMs": 0.0010000000010279564,
+      "largestOverlapMs": 1.7763568394002505e-12
+    },
+    "0": {
+      "largestGapMs": 0.0010000000010279564,
+      "largestOverlapMs": 2.220446049250313e-13
+    }
+  },
+  "independentPartDecodePassed": true,
+  "claim": "Synthetic fixture only. AAC container duration and packet-grid effects are measured; physical capture, sample-exact joining, 2h stability and editor compatibility remain unverified."
+}
+OBS watchdog policy/journal/view passed: deferred registration, nil idle output, duration, pause, native UUID/generation splits, write failure, late boundary, separate stream video binding, encoder-sharing refusal and reference cleanup.

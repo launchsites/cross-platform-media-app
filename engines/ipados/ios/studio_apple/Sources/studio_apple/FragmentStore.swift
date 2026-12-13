@@ -1,0 +1,326 @@
+import AVFoundation
+import Foundation
+
+/// AVAssetWriter emits short, keyframe-aligned fragments from ONE continuous encoder.
+/// This store only rotates closed fragments; it never restarts AVCaptureSession or encoding.
+/// Fragment sources and journals remain on disk even if standard-MP4 conversion fails.
+final class FragmentStore: NSObject, AVAssetWriterDelegate {
+    private let io = DispatchQueue(label: "media.capture.fragment-files")
+    private let directory: URL
+    private let duration: Double
+    private let event: ([String: Any]) -> Void
+    private let requiresAudio: Bool
+    private let finalizer: SegmentFinalizer
+    private var initialization: Data?
+    private var handle: FileHandle?
+    private var partialURL: URL?
+    private var sequence = 0
+    private var bytes: Int64 = 0
+    private var start: Double?
+    private var end: Double = 0
+    private var failed = false
+
+    init(directory: URL, duration: Double, requiresAudio: Bool, event: @escaping ([String: Any]) -> Void) {
+        self.directory = directory
+        self.duration = duration
+        self.requiresAudio = requiresAudio
+        self.event = event
+        self.finalizer = SegmentFinalizer.shared
+        super.init()
+    }
+
+    func assetWriter(_ writer: AVAssetWriter, didOutputSegmentData data: Data,
+                     segmentType: AVAssetSegmentType, segmentReport: AVAssetSegmentReport?) {
+        io.sync {
+            guard !failed else { return }
+            do {
+                if segmentType == .initialization {
+                    initialization = data
+                    try data.write(to: directory.appendingPathComponent("initialization.mp4"), options: .atomic)
+                    return
+                }
+                guard let initialization else { throw CaptureFailure.writer("Missing initialization segment") }
+                let reports = segmentReport?.trackReports ?? []
+                guard let video = reports.first(where: { $0.mediaType == .video }) else {
+                    throw CaptureFailure.writer("No video timing report in the completed fragment")
+                }
+                if requiresAudio, !reports.contains(where: { $0.mediaType == .audio && $0.duration > .zero }) {
+                    throw CaptureFailure.writer("No HDMI audio arrived in the completed fragment")
+                }
+                let fragmentStart = video.earliestPresentationTimeStamp.seconds
+                let fragmentEnd = fragmentStart + video.duration.seconds
+                guard fragmentStart.isFinite, fragmentEnd.isFinite, fragmentEnd > fragmentStart else {
+                    throw CaptureFailure.writer("Invalid media timestamps")
+                }
+                if handle != nil, CapturePolicy.shouldRotate(
+                    elapsed: fragmentStart - (start ?? fragmentStart), bytes: bytes,
+                    nextFragmentBytes: Int64(data.count), segmentSeconds: duration) {
+                    try closeCurrent()
+                }
+                if handle == nil {
+                    sequence += 1
+                    let url = directory.appendingPathComponent(String(format: "Part%03d.fragmented.mp4.partial", sequence))
+                    // Unique recording directories prevent overwriting another recording.
+                    guard !FileManager.default.fileExists(atPath: url.path) else {
+                        throw CaptureFailure.writer("A recording segment already exists")
+                    }
+                    guard FileManager.default.createFile(atPath: url.path, contents: initialization) else {
+                        throw CaptureFailure.storage
+                    }
+                    partialURL = url
+                    handle = try FileHandle(forWritingTo: url)
+                    try handle?.seekToEnd()
+                    bytes = Int64(initialization.count)
+                    start = fragmentStart
+                }
+                try handle?.write(contentsOf: data)
+                try handle?.synchronize()
+                bytes += Int64(data.count)
+                end = fragmentEnd
+                // The journal commits only after the fragment is flushed. Recovery truncates
+                // any bytes beyond this boundary before parsing an interrupted file.
+                try writeJournal()
+                if bytes >= CapturePolicy.maximumSegmentBytes {
+                    throw CaptureFailure.writer("A media fragment exceeded the safe segment size")
+                }
+            } catch {
+                failed = true
+                event(["type": "captureFailure", "message": error.localizedDescription])
+            }
+        }
+    }
+
+    static func isPreparing(recordingId: String) -> Bool {
+        FragmentPreparationTracker.busy(recordingId.lowercased())
+    }
+
+    @discardableResult
+    func finish() -> Int {
+        io.sync {
+            do { try closeCurrent() }
+            catch { event(["type": "captureFailure", "message": error.localizedDescription]) }
+            return sequence
+        }
+    }
+
+    private func writeJournal() throws {
+        guard let partialURL, let start else { return }
+        let body: [String: Any] = ["schemaVersion": 1, "sequence": sequence,
+            "file": partialURL.lastPathComponent, "committedBytes": bytes,
+            "startSeconds": start, "endSeconds": end, "requiresAudio": requiresAudio]
+        try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
+            .write(to: partialURL.appendingPathExtension("json"), options: .atomic)
+    }
+
+    private func closeCurrent() throws {
+        guard let handle, let partialURL, let start else { return }
+        try handle.synchronize()
+        try handle.close()
+        self.handle = nil
+        let closed = partialURL.deletingPathExtension()
+        try FileManager.default.moveItem(at: partialURL, to: closed)
+        let journal = partialURL.appendingPathExtension("json")
+        let closedJournal = closed.appendingPathExtension("json")
+        if FileManager.default.fileExists(atPath: journal.path) {
+            try FileManager.default.moveItem(at: journal, to: closedJournal)
+        }
+        let currentSequence = sequence
+        let currentEnd = end
+        event(["type": "segmentClosed", "recordingId": directory.lastPathComponent.lowercased(), "path": closed.path, "sequence": sequence,
+               "startSeconds": start, "endSeconds": end, "bytes": bytes,
+               "shareable": false])
+        let recordingId = directory.lastPathComponent.lowercased()
+        FragmentPreparationTracker.begin(recordingId)
+        Task { await finalizer.enqueue(source: closed, sequence: currentSequence,
+            start: start, end: currentEnd, requiresAudio: requiresAudio, event: event,
+            onComplete: { FragmentPreparationTracker.end(recordingId) }) }
+        self.partialURL = nil
+        self.start = nil
+        bytes = 0
+    }
+
+    static func prepareRecovered(directory: URL, event: @escaping ([String: Any]) -> Void) {
+        Task {
+            do {
+                let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                for source in files where source.lastPathComponent.hasSuffix(".fragmented.mp4") {
+                    do {
+                    let data = try Data(contentsOf: source.appendingPathExtension("json"))
+                    guard let journal = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                          journal["schemaVersion"] as? Int == 1,
+                          let sequence = journal["sequence"] as? Int, sequence > 0,
+                          let start = journal["startSeconds"] as? Double,
+                          let end = journal["endSeconds"] as? Double,
+                          start.isFinite, end.isFinite, end > start else { continue }
+                    let recordingId = directory.lastPathComponent.lowercased()
+                    FragmentPreparationTracker.begin(recordingId)
+                    await SegmentFinalizer.shared.enqueue(source: source, sequence: sequence, start: start, end: end,
+                        requiresAudio: journal["requiresAudio"] as? Bool ?? true, event: event,
+                        onComplete: { FragmentPreparationTracker.end(recordingId) })
+                    } catch { event(["type": "segmentNeedsRecovery", "path": source.path,
+                                     "message": error.localizedDescription, "shareable": false]) }
+                }
+            } catch { event(["type": "segmentNeedsRecovery", "message": error.localizedDescription, "shareable": false]) }
+        }
+    }
+
+    /// Recovery operates only on trusted, app-owned directories. Caller passes the
+    /// recording directory, never a remote filename. Originals are never removed.
+    static func recover(directory: URL, event: (([String: Any]) -> Void)? = nil) throws -> [URL] {
+        let files = try FileManager.default.contentsOfDirectory(at: directory,
+            includingPropertiesForKeys: nil)
+        var recovered: [URL] = []
+        for journal in files where journal.lastPathComponent.hasSuffix(".partial.json") {
+            do {
+            let data = try Data(contentsOf: journal)
+            guard let body = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  body["schemaVersion"] as? Int == 1,
+                  let filename = body["file"] as? String,
+                  filename == URL(fileURLWithPath: filename).lastPathComponent,
+                  !filename.contains("/"), !filename.contains("\\"),
+                  let length = body["committedBytes"] as? Int64, length > 0 else { continue }
+            let source = directory.appendingPathComponent(filename)
+            guard FileManager.default.fileExists(atPath: source.path) else { continue }
+            let file = try FileHandle(forUpdating: source)
+            let actual = try file.seekToEnd()
+            guard actual >= UInt64(length) else { try file.close(); continue }
+            try file.truncate(atOffset: UInt64(length))
+            try file.synchronize()
+            try file.close()
+            let output = source.deletingPathExtension()
+            guard !FileManager.default.fileExists(atPath: output.path) else { continue }
+            try FileManager.default.moveItem(at: source, to: output)
+            try FileManager.default.moveItem(at: journal, to: output.appendingPathExtension("json"))
+            recovered.append(output)
+            } catch { event?(["type": "segmentNeedsRecovery", "recordingId": directory.lastPathComponent.lowercased(),
+                              "path": journal.path, "message": error.localizedDescription, "shareable": false]) }
+        }
+        return recovered
+    }
+}
+
+/// Serial remux queue. Normal MP4 publication follows successful AVFoundation
+/// validation; fMP4 intermediates never enter an automatic upload queue.
+private actor SegmentFinalizer {
+    struct Job {
+        let source: URL; let sequence: Int; let start: Double; let end: Double
+        let requiresAudio: Bool; let event: ([String: Any]) -> Void; let onComplete: () -> Void
+    }
+    static let shared = SegmentFinalizer()
+    private var pending: [Job] = []
+    private var running = false
+    private var queued: Set<String> = []
+    func enqueue(source: URL, sequence: Int, start: Double, end: Double, requiresAudio: Bool,
+                 event: @escaping ([String: Any]) -> Void, onComplete: @escaping () -> Void) async {
+        guard queued.insert(source.path).inserted else { onComplete(); return }
+        pending.append(Job(source: source, sequence: sequence, start: start, end: end,
+                           requiresAudio: requiresAudio, event: event, onComplete: onComplete))
+        guard !running else { return }
+        running = true
+        while !pending.isEmpty {
+            let job = pending.removeFirst()
+            do {
+                let result = try await remux(job)
+                job.event(["type": "segmentReady", "recordingId": job.source.deletingLastPathComponent().lastPathComponent.lowercased(), "path": result.path, "sequence": job.sequence,
+                    "startSeconds": job.start, "endSeconds": job.end, "shareable": true])
+            } catch {
+                job.event(["type": "segmentNeedsRecovery", "recordingId": job.source.deletingLastPathComponent().lastPathComponent.lowercased(), "path": job.source.path,
+                    "sequence": job.sequence, "message": error.localizedDescription, "shareable": false])
+            }
+            queued.remove(job.source.path)
+            job.onComplete()
+        }
+        running = false
+    }
+
+    private func remux(_ job: Job) async throws -> URL {
+        let output = job.source.deletingPathExtension().deletingPathExtension().appendingPathExtension("mp4")
+        if FileManager.default.fileExists(atPath: output.path) {
+            try await validate(output: output, job: job)
+            return output
+        }
+        let asset = try LocalMP4Asset.open(job.source)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        guard !tracks.isEmpty else { throw CaptureFailure.writer("The saved segment has no video") }
+        let composition = AVMutableComposition()
+        let allTracks = try await asset.load(.tracks)
+        if job.requiresAudio, !allTracks.contains(where: { $0.mediaType == .audio }) {
+            throw CaptureFailure.writer("The saved segment has no audio")
+        }
+        // All tracks share ONE timeline offset. Do not independently align audio and video.
+        let origin = CMTime(seconds: job.start, preferredTimescale: 60_000)
+        let range = CMTimeRange(start: origin,
+            duration: CMTime(seconds: job.end - job.start, preferredTimescale: 60_000))
+        for track in allTracks {
+            guard let target = composition.addMutableTrack(withMediaType: track.mediaType,
+                preferredTrackID: kCMPersistentTrackID_Invalid) else { continue }
+            let sourceRange = try await track.load(.timeRange)
+            let intersection = CMTimeRangeGetIntersection(range, otherRange: sourceRange)
+            if intersection.duration > .zero {
+                try target.insertTimeRange(intersection, of: track,
+                    at: CMTimeSubtract(intersection.start, origin))
+            }
+        }
+        guard let exporter = AVAssetExportSession(asset: composition,
+            presetName: AVAssetExportPresetPassthrough) else {
+            throw CaptureFailure.writer("MP4 conversion is not supported on this device")
+        }
+        let partial = output.deletingPathExtension().appendingPathExtension("pending-\(UUID().uuidString).mp4")
+        guard !FileManager.default.fileExists(atPath: output.path),
+              !FileManager.default.fileExists(atPath: partial.path) else {
+            throw CaptureFailure.writer("An export already exists; originals were preserved")
+        }
+        exporter.outputURL = partial
+        exporter.outputFileType = .mp4
+        exporter.shouldOptimizeForNetworkUse = true
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            exporter.exportAsynchronously { continuation.resume() }
+        }
+        guard exporter.status == .completed else {
+            throw exporter.error ?? CaptureFailure.writer("MP4 conversion did not complete")
+        }
+        try await validate(output: partial, job: job)
+        try FileManager.default.moveItem(at: partial, to: output)
+        return output
+    }
+    private func validate(output: URL, job: Job) async throws {
+        let finished = try LocalMP4Asset.open(output)
+        let playable = try await finished.load(.isPlayable)
+        let video = try await finished.loadTracks(withMediaType: .video)
+        let finishedDuration = try await finished.load(.duration)
+        let actual = finishedDuration.seconds
+        let finishedAudio = try await finished.loadTracks(withMediaType: .audio)
+        if job.requiresAudio, finishedAudio.isEmpty {
+            throw CaptureFailure.writer("The completed MP4 has no audio")
+        }
+        guard playable, !video.isEmpty, actual.isFinite, actual > 0,
+              abs(actual - (job.end - job.start)) < 0.25 else {
+            throw CaptureFailure.writer("The MP4 did not pass duration and playback validation")
+        }
+    }
+
+}
+
+
+/// Registers synchronously before the async remux actor receives a job. Explicit
+/// deletion cannot race the gap between closed-file publication and actor enqueue.
+private enum FragmentPreparationTracker {
+    static let lock = NSLock()
+    static var counts: [String: Int] = [:]
+    static func begin(_ id: String) {
+        lock.lock(); counts[id, default: 0] += 1
+        NativeActivity.set("prepare." + id, active: true)
+        lock.unlock()
+    }
+    static func end(_ id: String) {
+        lock.lock()
+        let remaining = max(0, (counts[id] ?? 1) - 1)
+        if remaining == 0 { counts.removeValue(forKey: id) } else { counts[id] = remaining }
+        // Keep count mutation and lease update ordered across completion/enqueue.
+        NativeActivity.set("prepare." + id, active: remaining > 0)
+        lock.unlock()
+    }
+    static func busy(_ id: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }; return (counts[id] ?? 0) > 0
+    }
+}

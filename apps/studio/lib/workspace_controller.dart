@@ -1,0 +1,4101 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
+import 'export_sessions.dart';
+import 'account_connections.dart';
+import 'application_secrets.dart';
+import 'application_version.dart';
+import 'overlay_feeds.dart';
+import 'package:studio_stream_services/studio_stream_services.dart';
+import 'package:studio_telegram/studio_telegram.dart';
+import 'branding.dart';
+import 'local_media_removal.dart';
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart'
+    show PlatformException, MissingPluginException;
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:uuid/uuid.dart';
+import 'package:flutter_timezone/flutter_timezone.dart';
+import 'package:timezone/data/latest.dart' as tzdata;
+import 'package:timezone/timezone.dart' as tz;
+import 'package:studio_core/studio_core.dart';
+import 'package:studio_database/studio_database.dart';
+import 'package:studio_storage/studio_storage.dart';
+import 'package:studio_media/studio_media.dart';
+import 'package:studio_platform_bridge/studio_platform_bridge.dart';
+import 'package:studio_windows/studio_windows.dart';
+
+part 'overlay_controls.dart';
+part 'editing_requests.dart';
+part 'editing_recovery_app.dart';
+part 'file_share_recovery.dart';
+
+class WorkspaceController extends ChangeNotifier {
+  static bool _timezoneInitialized = false;
+  final String? ffmpegExecutable, ffprobeExecutable;
+  final Directory? applicationDirectory;
+  final ApplicationSecrets? accountSecrets;
+  final StorageProvider Function(WorkspaceRecord)? storageProviderFactory;
+  final int maximumPendingTransfers;
+  final RecordingEngine Function(Directory)? recordingEngineFactory;
+  WorkspaceController({
+    this.ffmpegExecutable,
+    this.ffprobeExecutable,
+    this.applicationDirectory,
+    this.accountSecrets,
+    this.storageProviderFactory,
+    this.maximumPendingTransfers = 512,
+    this.recordingEngineFactory,
+  }) {
+    if (!_timezoneInitialized) {
+      tzdata.initializeTimeZones();
+      _timezoneInitialized = true;
+    }
+  }
+  tz.Location _location(String name) =>
+      {'UTC', 'Etc/UTC'}.contains(name) ? tz.UTC : tz.getLocation(name);
+
+  NetworkClockMeasurement? clockMeasurement;
+  ClockProbeCancellation? _clockCancellation;
+  Future<void> measureClock(String host) async {
+    if (host.trim().isEmpty) throw ArgumentError('Choose a time server first.');
+    _clockCancellation?.cancel();
+    _clockCancellation = ClockProbeCancellation();
+    final result = await NetworkClockProbe().measure(
+      host.trim(),
+      cancellation: _clockCancellation,
+    );
+    if (_shuttingDown) return;
+    clockMeasurement = result;
+    database!.writeSetting('clockMeasurement', result.toJson());
+    database!.writeSetting('clockHost', host.trim());
+    notice = result.isUsable()
+        ? 'Clock estimate measured. This is an unauthenticated time check, not frame-perfect synchronisation.'
+        : 'The time check was too uncertain to apply. Your device clock will be used.';
+    notifyListeners();
+  }
+
+  bool get _useFreshClock =>
+      database!.readSetting('useNetworkClock') == true &&
+      clockMeasurement?.isUsable() == true &&
+      clockMeasurement!.estimatedOffset.abs() <= const Duration(minutes: 5);
+  DateTime _captureUtc(DateTime deviceUtc) => _useFreshClock
+      ? deviceUtc.add(clockMeasurement!.estimatedOffset)
+      : deviceUtc;
+
+  Future<String> diagnosticReport() async {
+    final data = {
+      'schemaVersion': 1,
+      'applicationVersion': applicationVersion,
+      'platform': Platform.operatingSystem,
+      'system': Platform.operatingSystemVersion,
+      'recording': {
+        'phase': phase.name,
+        'durationMilliseconds': duration.inMilliseconds,
+        'availableBytes': availableBytes,
+        'quality': recordingQuality,
+      },
+      'streaming': {
+        'phase': broadcastHealth.phase,
+        'congestion': broadcastHealth.congestion,
+        'droppedFrames': broadcastHealth.droppedFrames,
+      },
+      'storage': {
+        'recordings': database!.recordings().length,
+        'transfers': jobs.length,
+        'failedTransfers': jobs
+            .where((j) => j.status == TransferStatus.failed)
+            .length,
+      },
+      'dependencies': {
+        'flutter': '3.50.1',
+        'dart': '3.14.0',
+        'obs': ManagedObs.version,
+        'sqlite3': '3.9.2',
+        'haishinKit': '2.3.3',
+      },
+      'lastError': error,
+    };
+    final clean = redactDiagnostics(
+      data,
+      privatePaths: [
+        support.path,
+        if (Platform.environment['USERPROFILE'] != null)
+          Platform.environment['USERPROFILE']!,
+        if (Platform.environment['HOME'] != null) Platform.environment['HOME']!,
+      ],
+    );
+    final folder = Directory(p.join(support.path, 'diagnostics'));
+    await folder.create(recursive: true);
+    final file = File(
+      p.join(folder.path, 'Diagnostics-${const Uuid().v4()}.json'),
+    );
+    await file.writeAsString(
+      const JsonEncoder.withIndent('  ').convert(clean),
+      flush: true,
+    );
+    return file.path;
+  }
+
+  bool get onboardingRequired =>
+      database != null && database!.readSetting('onboardingComplete') != true;
+  void completeOnboarding() {
+    database!.writeSetting('onboardingComplete', true);
+    notifyListeners();
+  }
+
+  AccountConnections? connections;
+  OverlayFeeds? _overlayFeeds;
+  final Map<String, String> _browserOverlayUrls = {};
+  final Map<String, String> overlaySourceStates = {};
+  String _overlayAccountSignature = '';
+  bool _telegramAccountReady = false;
+  void _notifyOverlays() => notifyListeners();
+  void _connectionsChanged() {
+    final ready = connections?.telegram?.ready == true;
+    if (ready && !_telegramAccountReady) {
+      for (final w in database?.workspaces ?? <WorkspaceRecord>[]) {
+        if (w.storageProviderId == 'telegram') {
+          transfers?.providerAvailable(w.id);
+        }
+      }
+    }
+    _telegramAccountReady = ready;
+    final signature = StreamPlatform.values
+        .map((p) => connections?.account(p)?.id ?? '')
+        .join(';');
+    if (signature != _overlayAccountSignature) {
+      _overlayAccountSignature = signature;
+      if (broadcastHealth.active) _track(_restartOverlayFeeds());
+    }
+    notifyListeners();
+  }
+
+  LocalIdentity? identity;
+  BroadcastSession? broadcast;
+  BroadcastHealth broadcastHealth = const BroadcastHealth(
+    phase: 'stopped',
+    active: false,
+  );
+  String? broadcastDestinationId, broadcastDestinationName;
+  StreamSubscription<BroadcastHealth>? _broadcastChanges;
+  List<Map<String, dynamic>> audioMeters = [];
+  final Map<String, String> audioNames = {};
+  final Map<String, bool> audioEnabled = {};
+  Uint8List? previewBytes;
+  bool _sourceConfiguring = false,
+      _sourceInspecting = false,
+      _refreshingSources = false;
+  int? availableBytes;
+  double? estimatedCapacitySeconds;
+  final Stopwatch _meterClock = Stopwatch()..start();
+  int _lastMeterUpdate = 0;
+  int _lastAudioSample = 0;
+  String recordingQuality = 'high';
+  final Set<String> _pressureReasons = {};
+  bool get sharingPausedForCapture => _pressureReasons.isNotEmpty;
+  void _capturePressure(String reason, bool active) {
+    final changed = active
+        ? _pressureReasons.add(reason)
+        : _pressureReasons.remove(reason);
+    if (!changed || transfers == null) return;
+    if (_pressureReasons.isEmpty) {
+      transfers!.start();
+    } else {
+      transfers!.suspend();
+    }
+    notifyListeners();
+  }
+
+  bool streamingBusy = false;
+  bool appForeground = true;
+  bool _runtimeReady = false, _initializing = false;
+  Future<void>? _initializationWork, _shutdownWork;
+  String? exportPhase;
+  MediaCancellation? _exportCancellation;
+  final MediaCancellation _mediaCancellation = MediaCancellation();
+  Completer<void>? _exportCompletion;
+  CancellationToken? _exportDownloadCancellation;
+  Future<void>? _editingRecoveryWork;
+  MediaCancellation? _editingRecoveryCancellation;
+  String? _nativeRecoveryId;
+  String? _activeEditingRequestId;
+  String? _nativeExportId;
+  String? _nativeFinishedSplitId;
+  bool _preparingFinishedMedia = false;
+  bool get preparingSharedVideo => _preparingFinishedMedia;
+  Future<void>? _fileShareWork;
+  List<RemoteRecording> remoteRecordings = [];
+  List<RemoteFile> sharedFiles = [];
+  bool sharedIndexOffline = false;
+  DateTime? sharedIndexObservedUtc;
+  void _restoreSharedIndex() {
+    remoteRecordings = [];
+    sharedFiles = [];
+    sharedIndexOffline = false;
+    sharedIndexObservedUtc = null;
+    final w = workspace;
+    if (w == null) return;
+    final cached = database!.readSetting(
+      workspaceSettingKey('remoteIndex', w.id),
+    );
+    if (cached == null) return;
+    try {
+      final snapshot = RemoteIndexSnapshot.fromJson(cached, providerId: w.id);
+      remoteRecordings = snapshot.recordings;
+      sharedFiles = snapshot.sharedFiles;
+      sharedIndexObservedUtc = snapshot.observedUtc;
+      sharedIndexOffline = true;
+    } catch (_) {
+      notice =
+          'The saved shared index needs to be refreshed. Original footage is unchanged.';
+    }
+  }
+
+  bool indexing = false;
+  bool _queueRebuilding = false;
+  String workspaceSettingKey(String prefix, String id) =>
+      '$prefix.${sha256.convert(utf8.encode(id))}';
+  String importMarker(String id) =>
+      'imported.${sha256.convert(utf8.encode(id))}';
+  String importErrorMarker(String id) =>
+      'importError.${sha256.convert(utf8.encode(id))}';
+  List<String> get availableTimezones => [
+    'UTC',
+    ...tz.timeZoneDatabase.locations.keys.where(
+      (v) => v != 'UTC' && v != 'Etc/UTC',
+    ),
+  ]..sort();
+  String dateLabel(DateTime start) =>
+      workspaceDate(start, _location(workspace?.timeZone ?? 'UTC'));
+
+  StudioDatabase? database;
+  TransferDatabase? transferDatabase;
+  TransferQueue? transfers;
+  RecordingController? recorder;
+  late Directory support;
+  WorkspaceRecord? workspace;
+  List<CaptureSource> sources = [];
+  CaptureFormat? format;
+  double? fps;
+  String? error, notice, activeRecordingId;
+  bool loading = true,
+      busy = false,
+      includeTestCamera = false,
+      initializationFailed = false;
+  String creatorName = 'Player';
+  Timer? _poll;
+  StreamSubscription<EngineEvent>? _engineEvents;
+  StreamSubscription<List<TransferJob>>? _transferEvents;
+  final Set<Future<void>> _engineTasks = {};
+  Future<void>? _pollWork, _reconnectWork;
+  bool _shuttingDown = false;
+  @override
+  void notifyListeners() {
+    if (!_shuttingDown) super.notifyListeners();
+  }
+
+  void _track(Future<void> work) {
+    late final Future<void> tracked;
+    tracked = work
+        .catchError((Object e) {
+          error = messageFor(e);
+          notifyListeners();
+        })
+        .whenComplete(() => _engineTasks.remove(tracked));
+    _engineTasks.add(tracked);
+  }
+
+  Future<void> _pendingSegments = Future.value();
+  int _pendingMediaWork = 0;
+  List<TransferJob> _sharingSnapshot = const [];
+  bool get preparingMedia => _pendingMediaWork > 0;
+  bool get hasPendingSharing =>
+      preparingMedia ||
+      _fileShareWork != null ||
+      (database != null && _sharedVideoRows().isNotEmpty) ||
+      jobs.any(
+        (job) =>
+            job.status != TransferStatus.completed &&
+            job.status != TransferStatus.cancelled,
+      );
+  String get sharingStatus {
+    final current = (_runtimeReady ? _sharingSnapshot : jobs)
+        .where((j) => j.providerId == workspace?.id)
+        .toList();
+    final failed = current
+        .where((j) => j.status == TransferStatus.failed)
+        .length;
+    if (failed > 0) {
+      return '$failed transfer${failed == 1 ? '' : 's'} need attention in Transfers. Your local footage is safe.';
+    }
+    if (preparingMedia) {
+      return workspace?.autoShare == true
+          ? 'Saving and checking footage. Completed files will be shared when ready.'
+          : 'Saving and checking footage on this device.';
+    }
+    if (recoverableSharedVideos.isNotEmpty && _fileShareWork == null) {
+      return 'A video is waiting to finish preparing for sharing. Use Finish sharing to continue.';
+    }
+    final waiting = current
+        .where(
+          (j) =>
+              j.status != TransferStatus.completed &&
+              j.status != TransferStatus.cancelled,
+        )
+        .length;
+    if (waiting > 0) {
+      return '$waiting file${waiting == 1 ? '' : 's'} still need sharing or downloading. See Transfers for progress.';
+    }
+    return workspace?.autoShare == true
+        ? 'No files waiting for transfer. Completed parts are copied automatically.'
+        : 'Automatic sharing is off. Your footage stays on this device.';
+  }
+
+  List<RecordingRecord> library({String query = ''}) =>
+      database?.recordings(workspaceId: workspace?.id, query: query) ?? [];
+  List<WorkspaceRecord> get workspaces => database?.workspaces ?? [];
+  List<TransferJob> get jobs => transfers?.jobs ?? [];
+  CapturePhase get phase => recorder?.phase ?? CapturePhase.disconnected;
+  bool get recording =>
+      recorder?.state.recording == true ||
+      {CapturePhase.recording, CapturePhase.stopping}.contains(phase);
+  bool get finalizingCapture =>
+      recorder?.engine is AppleRecordingEngine &&
+      (recorder!.engine as AppleRecordingEngine).diagnostics['finishing'] ==
+          true;
+  String get captureStatus {
+    if (finalizingCapture || phase == CapturePhase.stopping) {
+      return 'Saving recording…';
+    }
+    if (phase == CapturePhase.starting) return 'Starting recording…';
+    if (phase == CapturePhase.disconnected) return 'Not connected';
+    if (recorder?.source == null) return 'Choose a video source';
+    final engine = recorder?.engine;
+    if (engine is AppleRecordingEngine &&
+        engine.diagnostics['videoSignalReady'] != true) {
+      return 'Waiting for video signal';
+    }
+    if (engine is AppleRecordingEngine &&
+        engine.diagnostics['audioEnabled'] == true &&
+        engine.diagnostics['audioSignalReady'] != true) {
+      return 'Waiting for capture-card audio';
+    }
+    return phase == CapturePhase.ready
+        ? 'Ready to record'
+        : 'Check your equipment';
+  }
+
+  bool get canRecord {
+    if (busy ||
+        streamingBusy ||
+        _preparingFinishedMedia ||
+        _sourceConfiguring ||
+        recorder?.source == null ||
+        phase != CapturePhase.ready ||
+        exportPhase != null) {
+      return false;
+    }
+    final engine = recorder?.engine;
+    return engine is! AppleRecordingEngine ||
+        (engine.diagnostics['videoSignalReady'] == true &&
+            (engine.diagnostics['audioEnabled'] != true ||
+                engine.diagnostics['audioSignalReady'] == true) &&
+            engine.diagnostics['finishing'] != true);
+  }
+
+  Duration get duration => recorder?.state.duration ?? Duration.zero;
+  String get ffmpegPath =>
+      ffmpegExecutable ??
+      (Platform.isWindows
+          ? p.join(
+              p.dirname(Platform.resolvedExecutable),
+              'tools',
+              'ffmpeg.exe',
+            )
+          : 'ffmpeg');
+  String get ffprobePath =>
+      ffprobeExecutable ??
+      (Platform.isWindows
+          ? p.join(
+              p.dirname(Platform.resolvedExecutable),
+              'tools',
+              'ffprobe.exe',
+            )
+          : 'ffprobe');
+
+  Future<void> initialize() {
+    if (_shuttingDown) {
+      return Future.error(
+        StateError('This workspace has closed. Open the application again.'),
+      );
+    }
+    final pending = _initializationWork;
+    if (pending != null) return pending;
+    late final Future<void> work;
+    // Publish the shared future before initialization can notify listeners.
+    work = Future<void>.microtask(_initialize).whenComplete(() {
+      if (identical(_initializationWork, work)) _initializationWork = null;
+    });
+    _initializationWork = work;
+    return work;
+  }
+
+  Future<void> _initialize() async {
+    if (_shuttingDown) return;
+    if (_initializing || _runtimeReady) return;
+    _initializing = true;
+    loading = true;
+    initializationFailed = false;
+    error = null;
+    notifyListeners();
+    try {
+      if (applicationDirectory != null) {
+        support = applicationDirectory!;
+      } else if (Platform.isWindows) {
+        final base = Platform.environment['LOCALAPPDATA'];
+        if (base == null || !p.isAbsolute(base)) {
+          throw StateError('Windows local application storage is unavailable.');
+        }
+        support = Directory(p.join(base, 'MediaWorkspace', 'Capture'));
+      } else {
+        support = await getApplicationSupportDirectory();
+      }
+      await support.create(recursive: true);
+      if (_shuttingDown) return;
+      // Keep the queue's lifetime owner lock before touching either index.
+      final queueOpen = await openRecoverableTransferDatabase(
+        p.join(support.path, 'transfers.sqlite'),
+      );
+      transferDatabase = queueOpen.database;
+      if (_shuttingDown) return;
+      if (queueOpen.recovered) {
+        notice =
+            'The damaged sharing queue was preserved and rebuilt. Completed recordings are safe. Recording uploads will be reconciled; reselect any other files you still want to share.';
+      }
+      final metadataOpen = await openRecoverableDatabase(
+        p.join(support.path, 'metadata.sqlite'),
+      );
+      database = metadataOpen.database;
+      if (_shuttingDown) return;
+      if (metadataOpen.recovered) {
+        for (final root in [
+          Directory(p.join(support.path, 'recordings')),
+          Directory(p.join(support.path, 'Capture')),
+        ]) {
+          if (await root.exists()) await database!.recoverManifests(root);
+        }
+        notice =
+            'Your recording library index was rebuilt from saved manifests. The damaged metadata was preserved. Check your workspace and sharing settings.';
+      }
+      if (_shuttingDown) return;
+      creatorName = database!.readSetting('creatorName') as String? ?? 'Player';
+      identity = database!.ensureLocalIdentity(
+        displayName: creatorName,
+        deviceName: Platform.isIOS ? 'iPad' : Platform.localHostname,
+        platform: Platform.isWindows
+            ? 'windows'
+            : Platform.isIOS
+            ? 'ipados'
+            : 'test',
+      );
+      if (database!.workspaces.isEmpty) {
+        var localZone = 'UTC';
+        try {
+          final zone = await FlutterTimezone.getLocalTimezone();
+          _location(zone.identifier);
+          localZone = zone.identifier;
+        } catch (_) {
+          database!.writeSetting('timeZoneDetection', 'unavailable');
+        }
+        if (_shuttingDown) return;
+        database!.saveWorkspace(
+          WorkspaceRecord(
+            id: const Uuid().v4(),
+            name: 'Personal recordings',
+            timeZone: localZone,
+            participantIds: identity == null ? [] : [identity!.participantId],
+          ),
+        );
+      }
+      recordingQuality =
+          database!.readSetting('recordingQuality') as String? ?? 'high';
+      final pendingExport = database!.readSetting('pendingExport');
+      if (pendingExport is Map && pendingExport['state'] == 'preparing') {
+        notice =
+            'An editing export was interrupted. Your original footage is safe.';
+      }
+      final remembered = database!.readSetting('workspaceId');
+      workspace =
+          database!.workspaces.where((w) => w.id == remembered).firstOrNull ??
+          database!.workspaces.first;
+      _restoreSharedIndex();
+      recoverEditingRequests();
+      recoverSharedVideoPreparations();
+      connections = AccountConnections(
+        support: support,
+        secretStore: accountSecrets,
+        readSetting: database!.readSetting,
+        writeSetting: database!.writeSetting,
+      )..addListener(_connectionsChanged);
+      _buildQueue();
+      await _bindEngine(_createEngine());
+      if (_shuttingDown) return;
+      // Never classify a surviving OBS output as interrupted before querying it.
+      if (!onboardingRequired) await reconnect();
+      if (_shuttingDown) return;
+      if (!recording && !finalizingCapture) {
+        database!.recoverInterruptedRecordings();
+      } else if (activeRecordingId != null) {
+        database!.recoverInterruptedRecordings(
+          exceptRecordingId: activeRecordingId,
+        );
+      }
+      _runtimeReady = true;
+      _track(connections!.initialize());
+      _track(_restoreOverlaySecrets());
+      _track(_scanEditingRecovery());
+      transfers?.setForeground(appForeground);
+      if (workspace != null && sharingConfigured(workspace!)) {
+        _track(synchronizeLibrary());
+      }
+      _poll = Timer.periodic(const Duration(seconds: 1), (_) {
+        _pollWork ??= _refresh().whenComplete(() => _pollWork = null);
+      });
+    } catch (e) {
+      initializationFailed = true;
+      error = messageFor(e);
+      await _engineEvents?.cancel();
+      await _transferEvents?.cancel();
+      await _broadcastChanges?.cancel();
+      await _pendingSegments;
+      while (_engineTasks.isNotEmpty) {
+        await Future.wait(_engineTasks.toList());
+      }
+      await broadcast?.dispose();
+      await recorder?.dispose();
+      await transfers?.close();
+      transferDatabase?.close();
+      database?.close();
+      await connections?.close();
+      connections = null;
+      broadcast = null;
+      recorder = null;
+      transfers = null;
+      transferDatabase = null;
+      database = null;
+      workspace = null;
+    } finally {
+      _initializing = false;
+      loading = false;
+      notifyListeners();
+    }
+  }
+
+  RecordingEngine _createEngine() =>
+      recordingEngineFactory?.call(support) ??
+      (Platform.isIOS
+          ? AppleRecordingEngine()
+          : Platform.isWindows
+          ? WindowsRecordingEngine(
+              ManagedObs(
+                rootDirectory: p.join(support.path, 'managed-engine'),
+                launcherScript: p.join(
+                  p.dirname(Platform.resolvedExecutable),
+                  'tools',
+                  'windows-engine.ps1',
+                ),
+              ),
+              recordingDirectory: Directory(p.join(recordingRoot.path, 'obs')),
+              journalDirectory: Directory(
+                p.join(support.path, 'engine-journals'),
+              ),
+            )
+          : UnsupportedRecordingEngine());
+  Future<void> _bindEngine(RecordingEngine engine) async {
+    await _engineEvents?.cancel();
+    recorder = RecordingController(engine);
+    _engineEvents = engine.events.listen(
+      (event) {
+        // Timestamp anchors and device failures must not wait behind expensive
+        // completed-file hashing/validation. Only closed media is serialized.
+        final associated = EngineEvent(event.type, {
+          ...event.data,
+          if (event.data['recordingId'] == null && activeRecordingId != null)
+            'recordingId': activeRecordingId,
+        });
+        if (!{'segmentReady', 'closedFile'}.contains(event.type)) {
+          _track(_onEngineEvent(associated));
+          return;
+        }
+        _pendingMediaWork++;
+        _pendingSegments = _pendingSegments
+            .then((_) => _onEngineEvent(associated))
+            .catchError((Object e) {
+              error = messageFor(e);
+              notifyListeners();
+            })
+            .whenComplete(() {
+              _pendingMediaWork--;
+              notifyListeners();
+            });
+      },
+      onError: (Object e) {
+        error = messageFor(e);
+        notifyListeners();
+      },
+    );
+  }
+
+  bool sharingConfigured(WorkspaceRecord value) =>
+      {'nativeFolder', 'telegram'}.contains(value.storageProviderId)
+      ? value.storageDestinationId != null
+      : value.destinationPath != null;
+  String get sharingDestination => workspace == null
+      ? 'Local recording'
+      : workspace!.storageProviderId == 'telegram'
+      ? (database!.readSetting(
+                  workspaceSettingKey('telegramTitle', workspace!.id),
+                )
+                as String? ??
+            'Selected private Telegram destination')
+      : workspace!.storageProviderId == 'nativeFolder'
+      ? (database!.readSetting(workspaceSettingKey('folderName', workspace!.id))
+                as String? ??
+            'Selected Files folder')
+      : workspace!.destinationPath ?? 'Local recording';
+  StorageProvider _providerFor(WorkspaceRecord value) {
+    if (storageProviderFactory != null) return storageProviderFactory!(value);
+    if (value.storageProviderId == 'telegram') {
+      final chatId = int.tryParse(value.storageDestinationId ?? '');
+      if (chatId == null || connections == null) {
+        throw UnsupportedError('Reconnect this workspace’s Telegram account.');
+      }
+      return connections!.telegramProvider(value.id, chatId);
+    }
+    if (value.storageProviderId == 'nativeFolder') {
+      if (!Platform.isIOS) {
+        throw UnsupportedError(
+          'This sharing destination belongs to an iPad Files bookmark. Choose a local workspace for this device.',
+        );
+      }
+      return NativeFolderProvider(
+        id: value.id,
+        bookmarkId: value.storageDestinationId!,
+        temporaryDirectory: Directory(p.join(support.path, 'folder-work')),
+        operations: NativeFolderOperations(
+          invoke: AppleRecordingEngine.folderInvoke,
+          events: AppleRecordingEngine.nativeEvents,
+        ),
+      );
+    }
+    return LocalFolderProvider(
+      id: value.id,
+      root: Directory(value.destinationPath!),
+    );
+  }
+
+  void _buildQueue() {
+    final providers = <String, StorageProvider>{};
+    for (final w in database!.workspaces) {
+      if (sharingConfigured(w)) {
+        try {
+          providers[w.id] = _providerFor(w);
+        } on UnsupportedError {
+          /* Other-device bookmark remains unavailable, never rebound. */
+        }
+      }
+    }
+    transfers = TransferQueue(
+      database: transferDatabase!,
+      providers: providers,
+      concurrency: 1,
+      maximumPendingJobs: maximumPendingTransfers,
+      bytesPerSecond: database!.readSetting('uploadBytesPerSecond') as int?,
+    );
+    _sharingSnapshot = transfers!.jobs;
+    _transferEvents = transfers!.changes.listen((jobs) {
+      _sharingSnapshot = jobs;
+      if (Platform.isIOS) {
+        AppleRecordingEngine.setTransferActivity(
+          appForeground &&
+              jobs.any(
+                (j) => {
+                  TransferStatus.preparing,
+                  TransferStatus.uploading,
+                  TransferStatus.downloading,
+                  TransferStatus.verifying,
+                }.contains(j.status),
+              ),
+        ).catchError((Object _) {});
+      }
+      _pendingSegments = _pendingSegments
+          .then((_) async {
+            await _ingestDownloads(jobs);
+            if (jobs.any((job) => job.terminal)) {
+              _queueReadySegments();
+              await _queueFinalManifests();
+            }
+          })
+          .catchError((Object e) {
+            error = messageFor(e);
+            notifyListeners();
+          });
+      notifyListeners();
+    });
+    transfers!.setForeground(appForeground && _runtimeReady);
+    transfers!.recoverInterrupted();
+    if (connections?.telegram?.ready == true) {
+      for (final w in database!.workspaces.where(
+        (w) => w.storageProviderId == 'telegram',
+      )) {
+        transfers!.providerAvailable(w.id);
+      }
+    }
+
+    _queueRebuilding = false;
+    _queueReadySegments();
+    _track(_queueFinalManifests());
+    transfers!.start();
+    if (sharingPausedForCapture) transfers!.suspend();
+  }
+
+  Directory get recordingRoot {
+    final configured = database?.readSetting('recordingDirectory');
+    return Directory(
+      Platform.isWindows && configured is String && p.isAbsolute(configured)
+          ? configured
+          : p.join(support.path, 'recordings'),
+    );
+  }
+
+  List<Directory> get recordingRoots => {
+    p.join(support.path, 'recordings'),
+    recordingRoot.path,
+    ...((database?.readSetting('recordingRoots') as List?)
+            ?.whereType<String>() ??
+        const <String>[]),
+  }.where(p.isAbsolute).map(Directory.new).toList();
+
+  Future<void> chooseRecordingDirectory(String directory) async {
+    if (!Platform.isWindows) {
+      throw UnsupportedError(
+        'Recording folders are managed through Files on iPad.',
+      );
+    }
+    if (recording || broadcastHealth.active || busy || exportPhase != null) {
+      throw StateError(
+        'Finish recording, streaming and editing exports before changing the recording folder.',
+      );
+    }
+    final engine = recorder?.engine;
+    if (engine is! WindowsRecordingEngine) {
+      throw StateError('Connect the recording engine first.');
+    }
+    final root = Directory(p.absolute(directory));
+    await root.create(recursive: true);
+    final resolved = await root.resolveSymbolicLinks();
+    await engine.changeRecordingDirectory(Directory(p.join(resolved, 'obs')));
+    final previousRoots = recordingRoots.map((d) => d.path).toSet();
+    database!.writeSetting(
+      'recordingRoots',
+      {...previousRoots, resolved}.toList(),
+    );
+    database!.writeSetting('recordingDirectory', resolved);
+    await database!.recoverManifests(Directory(resolved));
+    notice =
+        'New recordings will save to your selected folder. Existing footage remains in place.';
+    notifyListeners();
+  }
+
+  int get segmentSeconds =>
+      database?.readSetting('segmentSeconds') as int? ?? 300;
+  Future<void> setSegmentDuration(int seconds) async {
+    if (![60, 120, 300].contains(seconds)) {
+      throw ArgumentError('Choose one, two or five minutes.');
+    }
+    if (recording || broadcastHealth.active) {
+      throw StateError(
+        'Stop recording and streaming before changing segment duration.',
+      );
+    }
+    final engine = recorder?.engine;
+    if (engine is WindowsRecordingEngine) {
+      await engine.setSegmentDuration(Duration(seconds: seconds));
+    }
+    if (engine is AppleRecordingEngine) {
+      engine.setSegmentDuration(Duration(seconds: seconds));
+    }
+    database!.writeSetting('segmentSeconds', seconds);
+    notifyListeners();
+  }
+
+  Future<CaptureSource> sourceDetails(CaptureSource source) async {
+    final engine = recorder?.engine;
+    if (engine is! WindowsRecordingEngine ||
+        source.kind != SourceKind.captureCard) {
+      return source;
+    }
+    if (_sourceConfiguring || _sourceInspecting) {
+      throw StateError('Wait for your selected source to finish connecting.');
+    }
+    final previousBusy = busy;
+    busy = true;
+    _sourceInspecting = true;
+    previewBytes = null;
+    notifyListeners();
+    late final CaptureSource detailed;
+    try {
+      detailed = await engine.sourceDetails(source);
+    } finally {
+      _sourceInspecting = false;
+      busy = previousBusy;
+      notifyListeners();
+    }
+    if (detailed.formats.isEmpty) {
+      throw StateError(
+        'This capture device has no supported recording mode. Check its connection or choose another device.',
+      );
+    }
+    sources = [
+      for (final value in sources) value.id == detailed.id ? detailed : value,
+    ];
+    return detailed;
+  }
+
+  Future<void> prepareEquipment() async {
+    if (busy || recording) return;
+    final engine = recorder?.engine;
+    if (engine is! WindowsRecordingEngine) {
+      await reconnect();
+      return;
+    }
+    busy = true;
+    error = null;
+    notifyListeners();
+    try {
+      await engine.managed.prepare(
+        recordingDirectory: p.join(recordingRoot.path, 'obs'),
+        onStep: (step) {
+          notice = step;
+          notifyListeners();
+        },
+      );
+      await reconnect();
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> reconnect() {
+    final pending = _reconnectWork;
+    if (pending != null) return pending;
+    late final Future<void> work;
+    work = _performReconnect().whenComplete(() {
+      if (identical(_reconnectWork, work)) _reconnectWork = null;
+    });
+    _reconnectWork = work;
+    return work;
+  }
+
+  Future<void> _performReconnect() async {
+    error = null;
+    try {
+      await recorder!.recover();
+      if (recorder!.state.recording || recorder!.state.streaming) {
+        _restoreActiveRecordingAssociation();
+        final engine = recorder!.engine;
+        if (engine is WindowsRecordingEngine) {
+          recorder!.source = engine.recoveredSource;
+          format = engine.recoveredOutputFormat;
+          fps = engine.recoveredFrameRate;
+        }
+        notice = recorder!.state.recording
+            ? 'The recording engine is still recording. Your footage was not stopped when the interface closed.'
+            : 'Your livestream is still running. The interface reconnected without stopping it.';
+      } else {
+        await refreshSources();
+      }
+    } catch (e) {
+      error = messageFor(e);
+    }
+    if (phase != CapturePhase.disconnected) await _connectBroadcast();
+    notifyListeners();
+  }
+
+  void _restoreActiveRecordingAssociation() {
+    final engine = recorder?.engine;
+    final confirmed = engine is RecordingRecoveryEngine
+        ? (engine as RecordingRecoveryEngine).currentRecordingId
+        : null;
+    final stored = confirmed == null ? null : database!.recording(confirmed);
+    if (confirmed != null &&
+        stored != null &&
+        recorder!.state.recording &&
+        {'interrupted', 'completed'}.contains(stored.status) &&
+        !stored.captureComplete &&
+        stored.expectedSegmentCount == null) {
+      database!.resumeConfirmedRecording(confirmed);
+    }
+    activeRecordingId =
+        confirmed != null &&
+            database!.recording(confirmed)?.status == 'recording'
+        ? confirmed
+        : null;
+  }
+
+  Future<void> _connectBroadcast() async {
+    if (broadcast != null) return;
+    final engine = recorder?.engine;
+    if (engine is WindowsRecordingEngine) {
+      final session = WindowsBroadcastSession(
+        engine.broadcastClient,
+        Directory(p.join(support.path, 'secrets')),
+        composition: engine.composition,
+        onError: (e) {
+          error =
+              'The livestream connection needs attention. Local recording continues.';
+          notifyListeners();
+        },
+      );
+      broadcast = session;
+      await session.monitor();
+    } else if (engine is AppleRecordingEngine) {
+      broadcast = AppleBroadcastSession(
+        engine.events.map((e) => {'type': e.type, ...e.data}),
+      );
+    } else {
+      return;
+    }
+    _broadcastChanges = broadcast!.changes.listen((value) {
+      final wasActive = broadcastHealth.active;
+      broadcastHealth = value;
+      if (value.active != wasActive) {
+        if (value.active) {
+          _track(_restartOverlayFeeds());
+        } else {
+          _overlayFeeds?.stop();
+        }
+      }
+      transfers?.setNetworkPolicy(
+        streaming: value.active,
+        congested: (value.congestion ?? 0) >= .2,
+        backgroundBytesPerSecond:
+            database?.readSetting('uploadBytesPerSecond') as int?,
+      );
+      notifyListeners();
+    });
+    broadcastHealth = await broadcast!.snapshot();
+    transfers?.setNetworkPolicy(
+      streaming: broadcastHealth.active,
+      congested: (broadcastHealth.congestion ?? 0) >= .2,
+      backgroundBytesPerSecond:
+          database!.readSetting('uploadBytesPerSecond') as int?,
+    );
+    final stored = database!.readSetting('streamDestination');
+    if (stored is Map) {
+      broadcastDestinationId = stored['id'] as String?;
+      broadcastDestinationName = stored['name'] as String?;
+      if (broadcastDestinationId != null) {
+        try {
+          await broadcast!.restore(broadcastDestinationId!);
+        } catch (_) {
+          notice = 'Your stream credentials need to be configured again.';
+        }
+      }
+    }
+  }
+
+  Future<void> selectTelegramDestination(
+    TelegramDestination destination,
+  ) async {
+    final account = connections?.telegram;
+    if (account == null || !account.ready) {
+      throw StateError('Connect your Telegram account first.');
+    }
+    final checked = await account.privateDestination(destination.chatId);
+    if (!checked.canPost) {
+      throw StateError(
+        'Choose a private destination where you can share files.',
+      );
+    }
+    final previous = workspace!;
+    final occupied =
+        database!.recordings(workspaceId: previous.id).isNotEmpty ||
+        jobs.any(
+          (j) =>
+              j.providerId == previous.id &&
+              j.status != TransferStatus.cancelled,
+        );
+    final next = occupied
+        ? WorkspaceRecord(
+            id: const Uuid().v4(),
+            name: checked.title,
+            timeZone: previous.timeZone,
+            storageProviderId: 'telegram',
+            storageDestinationId: checked.destinationId,
+          )
+        : previous.copyWith(
+            name: checked.title,
+            storageProviderId: 'telegram',
+            storageDestinationId: checked.destinationId,
+            clearDestinationPath: true,
+            autoShare: false,
+          );
+    await saveWorkspace(next);
+    database!.writeSetting(
+      workspaceSettingKey('telegramTitle', next.id),
+      checked.title,
+    );
+    notice =
+        'Private Telegram destination selected. Enable automatic sharing in this workspace when you are ready.';
+    notifyListeners();
+    _track(synchronizeLibrary());
+  }
+
+  Future<void> importStreamConnection(
+    StreamPlatform platform, {
+    String? broadcastId,
+  }) async {
+    final client = connections?.service(platform);
+    if (client?.account == null) {
+      throw StateError('Connect your streaming account first.');
+    }
+    final ingest = await client!.ingest(broadcastId: broadcastId);
+    final endpoint =
+        ingest.rtmpsEndpoint ??
+        Uri.parse(
+          platform == StreamPlatform.twitch
+              ? 'rtmps://ingest.global-contribute.live-video.net/app'
+              : 'rtmps://a.rtmps.youtube.com/live2',
+        );
+    await configureBroadcast(
+      name: client.account!.displayName,
+      platform: platform.name,
+      endpoint: endpoint.toString(),
+      key: ingest.streamKey,
+    );
+    database!.writeSetting('streamBroadcast.${platform.name}', broadcastId);
+    notice =
+        'Your account streaming connection is ready. The platform still controls streaming eligibility.';
+    notifyListeners();
+  }
+
+  Future<void> configureBroadcast({
+    required String name,
+    required String platform,
+    required String endpoint,
+    required String key,
+  }) async {
+    if (streamingBusy) {
+      throw StateError('Wait for the streaming control to finish.');
+    }
+    if (broadcastHealth.active) {
+      throw StateError('Stop streaming before changing the destination.');
+    }
+    await _connectBroadcast();
+    if (broadcast == null) {
+      throw StateError('Connect your recording equipment first.');
+    }
+    broadcastHealth = await _actualBroadcastHealth();
+    transfers?.setNetworkPolicy(
+      streaming: broadcastHealth.active,
+      congested: (broadcastHealth.congestion ?? 0) >= .2,
+      backgroundBytesPerSecond:
+          database!.readSetting('uploadBytesPerSecond') as int?,
+    );
+    notifyListeners();
+    if (broadcastHealth.active) {
+      throw StateError('Stop streaming before changing the destination.');
+    }
+    final id = broadcastDestinationId ?? const Uuid().v4();
+    final destination = BroadcastDestination(
+      id: id,
+      name: name,
+      platform: platform,
+      endpoint: Uri.parse(endpoint.trim()),
+    );
+    await broadcast!.configure(destination, key);
+    broadcastDestinationId = id;
+    broadcastDestinationName = name;
+    database!.writeSetting('streamDestination', {
+      'id': id,
+      'name': name,
+      'platform': platform,
+    });
+    notifyListeners();
+  }
+
+  Future<void> toggleBroadcast() async {
+    if (streamingBusy) return;
+    final requestedStop = broadcastHealth.active;
+    if (!requestedStop) {
+      if (busy || _sourceConfiguring || _sourceInspecting) {
+        throw StateError(
+          'Wait for your equipment check to finish before going live.',
+        );
+      }
+      if (_preparingFinishedMedia) {
+        throw StateError(
+          'Finish preparing the shared video before going live.',
+        );
+      }
+    }
+    if (exportPhase != null && !requestedStop) {
+      throw StateError(
+        'Finish or cancel the editing export before going live.',
+      );
+    }
+    streamingBusy = true;
+    notifyListeners();
+    try {
+      if (!requestedStop) await _cancelEditingRecovery();
+      await _connectBroadcast();
+      if (broadcast == null || broadcastDestinationId == null) {
+        throw StateError(
+          'Choose your streaming destination in Settings first.',
+        );
+      }
+      broadcastHealth = await _actualBroadcastHealth();
+      if (broadcastHealth.active != requestedStop) {
+        notice = broadcastHealth.active
+            ? 'Your livestream is already running. Its state was recovered without starting or stopping it.'
+            : 'Your livestream had already stopped. No new stream was started.';
+        return;
+      }
+      if (requestedStop) {
+        await broadcast!.stop();
+      } else {
+        if (recorder?.source == null) {
+          throw StateError('Choose your gameplay source first.');
+        }
+        await _restoreOverlaySecrets();
+        if (overlayLayers.isNotEmpty) {
+          await _applyOverlayLayers(overlayLayers, persist: false);
+        }
+        broadcastHealth = const BroadcastHealth(
+          phase: 'connecting',
+          active: true,
+        );
+        transfers?.setNetworkPolicy(
+          streaming: true,
+          backgroundBytesPerSecond:
+              database!.readSetting('uploadBytesPerSecond') as int?,
+        );
+        await broadcast!.start();
+        await _restartOverlayFeeds();
+      }
+      broadcastHealth = await _actualBroadcastHealth();
+    } finally {
+      try {
+        if (broadcast != null) broadcastHealth = await _actualBroadcastHealth();
+      } catch (_) {
+        // Preserve the conservative active/connecting state after an ambiguous acknowledgement.
+      }
+      transfers?.setNetworkPolicy(
+        streaming: broadcastHealth.active,
+        congested: (broadcastHealth.congestion ?? 0) >= .2,
+        backgroundBytesPerSecond:
+            database!.readSetting('uploadBytesPerSecond') as int?,
+      );
+      if (!broadcastHealth.active) _overlayFeeds?.stop();
+      streamingBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<BroadcastHealth> _actualBroadcastHealth() async {
+    final session = broadcast;
+    if (session == null) {
+      return const BroadcastHealth(phase: 'stopped', active: false);
+    }
+    final health = await session.snapshot();
+    final native = await recorder?.engine.snapshot();
+    if (native?.streaming == true && !health.active) {
+      return const BroadcastHealth(phase: 'live', active: true);
+    }
+    return health;
+  }
+
+  void setBandwidthLimit(int? bytesPerSecond) {
+    transfers!.setBandwidthLimit(bytesPerSecond);
+    database!.writeSetting('uploadBytesPerSecond', bytesPerSecond);
+    transfers!.setNetworkPolicy(
+      streaming: broadcastHealth.active,
+      backgroundBytesPerSecond: bytesPerSecond,
+    );
+    notifyListeners();
+  }
+
+  Future<void> closeIdleEngine() async {
+    final engine = recorder?.engine;
+    if (engine is! WindowsRecordingEngine) return;
+    if (recording || broadcastHealth.active || streamingBusy || busy) {
+      throw StateError(
+        'Stop recording and streaming before closing the recording engine.',
+      );
+    }
+    busy = true;
+    notifyListeners();
+    try {
+      await _pendingSegments;
+      await _broadcastChanges?.cancel();
+      await broadcast?.dispose();
+      broadcast = null;
+      if (!await engine.closeIfIdle()) {
+        throw StateError(
+          'The recording engine is still busy. Its active operations were preserved.',
+        );
+      }
+      await _engineEvents?.cancel();
+      await recorder!.dispose();
+      await _bindEngine(_createEngine());
+      previewBytes = null;
+      audioMeters = [];
+      audioEnabled.updateAll((key, value) => false);
+      notice = 'Recording engine closed safely.';
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> setForeground(bool foreground) async {
+    if (_shuttingDown) return;
+    appForeground = foreground;
+    // Transfer policy must change immediately, before an optional account or
+    // native presence request can wait for the network or fail.
+    transfers?.setForeground(foreground && _runtimeReady);
+    if (foreground) {
+      _track(connections?.validateSessions() ?? Future<void>.value());
+    }
+    final work = <Future<void>>[];
+    final telegram = connections?.telegram;
+    if (telegram != null) {
+      work.add(
+        telegram.setForeground(foreground).catchError((Object _) {
+          if (!_shuttingDown && appForeground == foreground) {
+            notice =
+                'Telegram could not update its connection. Recording and queued sharing remain safe.';
+            notifyListeners();
+          }
+        }),
+      );
+    }
+    if (Platform.isIOS) {
+      work.add(
+        AppleRecordingEngine.setTransferActivity(
+          foreground &&
+              jobs.any(
+                (j) => {
+                  TransferStatus.preparing,
+                  TransferStatus.uploading,
+                  TransferStatus.downloading,
+                  TransferStatus.verifying,
+                }.contains(j.status),
+              ),
+        ).catchError((Object _) {
+          if (!_shuttingDown && appForeground == foreground) {
+            error =
+                'The device could not update foreground transfer activity. Reopen the app to check pending sharing.';
+            notifyListeners();
+          }
+        }),
+      );
+    }
+    await Future.wait(work);
+  }
+
+  Future<void> refreshSources() async {
+    if (_refreshingSources || _sourceConfiguring || _sourceInspecting) {
+      throw StateError('Wait for your equipment check to finish.');
+    }
+    if (recording ||
+        broadcastHealth.active ||
+        recorder?.state.streaming == true) {
+      throw StateError(
+        'Stop recording and streaming before changing equipment.',
+      );
+    }
+    final previousBusy = busy;
+    busy = true;
+    _refreshingSources = true;
+    recorder!.source = null;
+    format = null;
+    fps = null;
+    previewBytes = null;
+    notifyListeners();
+    try {
+      await setSegmentDuration(segmentSeconds);
+      final selectedQuality =
+          database!.readSetting('recordingQuality') as String?;
+      if (selectedQuality != null) {
+        try {
+          await setQuality(selectedQuality);
+        } catch (_) {
+          notice = 'Your saved recording quality needs to be selected again.';
+        }
+      }
+      sources = await recorder!.engine.sources(
+        includeTestCameras: includeTestCamera,
+      );
+      final remembered = database!.readSetting('sourceId') as String?;
+      var match = sources.where((s) => s.id == remembered).firstOrNull;
+      if (match != null) {
+        match = await sourceDetails(match);
+        final formatIndex = database!.readSetting('formatIndex') as int?;
+        final savedFormat = database!.readSetting('captureFormat');
+        final f = match.formats
+            .where(
+              (f) =>
+                  f.index == formatIndex &&
+                  (savedFormat is! Map ||
+                      (savedFormat['width'] == f.width &&
+                          savedFormat['height'] == f.height &&
+                          (savedFormat['stableId'] == null ||
+                              savedFormat['stableId'] == f.stableId))),
+            )
+            .firstOrNull;
+        final rate = database!.readSetting('fps') as num?;
+        // Never select a different camera/source/format as an implicit fallback.
+        final rememberedAudio = database!.readSetting('audioInputId');
+        final availableAudio = await audioInputs();
+        final selectedAudio = availableAudio
+            .where((input) => input.id == rememberedAudio)
+            .firstOrNull;
+        if (selectedAudio != null) await selectAudioInput(selectedAudio);
+        if (match.formats.isEmpty ||
+            (f != null &&
+                rate != null &&
+                f.frameRates.contains(rate.toDouble()))) {
+          await selectSource(match, selectedFormat: f, rate: rate?.toDouble());
+        } else {
+          notice =
+              'Your previous capture format is unavailable. Choose a supported format.';
+        }
+      } else if (remembered != null) {
+        recorder!.source = null;
+        format = null;
+        fps = null;
+        previewBytes = null;
+        notice =
+            'Your previous video source is unavailable. Choose a replacement.';
+      }
+      final engine = recorder?.engine;
+      if (engine is WindowsRecordingEngine) {
+        for (final slot in [
+          'game',
+          'microphone',
+          'voiceChat',
+          'additional1',
+          'additional2',
+        ]) {
+          final saved = database!.readSetting('audio.$slot');
+          if (saved is! Map) continue;
+          if (slot == 'game' &&
+              saved['videoSourceId'] != recorder?.source?.id) {
+            continue;
+          }
+          if (slot == 'game' &&
+              (saved['id'] as String? ?? '').startsWith('hdmi:')) {
+            continue;
+          }
+          final choices = await audioChoices(slot);
+          final match = choices
+              .where((c) => c['id'] == saved['id'])
+              .firstOrNull;
+          if (match == null) {
+            notice =
+                'Your selected audio source is unavailable. Choose a replacement.';
+            continue;
+          }
+          await chooseAudio(slot, match);
+          if (saved['enabled'] == false) await enableAudio(slot, false);
+        }
+        final processing = database!.readSetting('audioProcessing');
+        if (processing is Map) {
+          await engine.processAudio(
+            duck: processing['duck'] == true,
+            noiseSuppression: processing['noiseSuppression'] == true,
+            gameGainDb: (processing['gameGainDb'] as num?)?.toDouble() ?? -9,
+            microphoneGainDb:
+                (processing['microphoneGainDb'] as num?)?.toDouble() ?? -3,
+            voiceGainDb: (processing['voiceGainDb'] as num?)?.toDouble() ?? -3,
+          );
+        }
+      }
+      notifyListeners();
+    } finally {
+      _refreshingSources = false;
+      busy = previousBusy;
+      notifyListeners();
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> audioChoices(String slot) async {
+    final engine = recorder?.engine;
+    if (engine is! WindowsRecordingEngine) return [];
+    return engine.audioChoices(slot);
+  }
+
+  Future<void> chooseAudio(String slot, Map<String, dynamic> choice) async {
+    final engine = recorder?.engine;
+    if (engine is! WindowsRecordingEngine) {
+      throw UnsupportedError(
+        'Individual app audio capture is available on Windows.',
+      );
+    }
+    await engine.chooseAudio(choice['id'] as String);
+    audioNames[slot] = choice['name'] as String;
+    audioEnabled[slot] = true;
+    database!.writeSetting('audio.$slot', {
+      'id': choice['id'],
+      'name': choice['name'],
+      'enabled': true,
+      if (slot == 'game') 'videoSourceId': recorder?.source?.id,
+    });
+    notifyListeners();
+  }
+
+  Future<void> enableAudio(String slot, bool enabled) async {
+    final engine = recorder?.engine;
+    if (engine is! WindowsRecordingEngine) return;
+    await engine.setAudioEnabled(slot, enabled);
+    audioEnabled[slot] = enabled;
+    final saved = database!.readSetting('audio.$slot');
+    if (saved is Map) {
+      database!.writeSetting('audio.$slot', {...saved, 'enabled': enabled});
+    }
+    notifyListeners();
+  }
+
+  Future<void> setAudioProcessing({
+    required bool duck,
+    required bool noiseSuppression,
+    double? microphoneGainDb,
+    double? voiceGainDb,
+    double? gameGainDb,
+  }) async {
+    final engine = recorder?.engine;
+    if (engine is! WindowsRecordingEngine) return;
+    final saved = database!.readSetting('audioProcessing') as Map? ?? const {};
+    final microphone =
+        microphoneGainDb ??
+        (saved['microphoneGainDb'] as num?)?.toDouble() ??
+        -3;
+    final voice =
+        voiceGainDb ?? (saved['voiceGainDb'] as num?)?.toDouble() ?? -3;
+    final game = gameGainDb ?? (saved['gameGainDb'] as num?)?.toDouble() ?? -9;
+    await engine.processAudio(
+      duck: duck,
+      noiseSuppression: noiseSuppression,
+      microphoneGainDb: microphone,
+      voiceGainDb: voice,
+      gameGainDb: game,
+    );
+    database!.writeSetting('audioProcessing', {
+      'duck': duck,
+      'noiseSuppression': noiseSuppression,
+      'microphoneGainDb': microphone,
+      'voiceGainDb': voice,
+      'gameGainDb': game,
+    });
+    notifyListeners();
+  }
+
+  Future<List<String>> qualityChoices() async {
+    final engine = recorder?.engine;
+    return engine is WindowsRecordingEngine
+        ? await engine.qualityChoices()
+        : ['standard', 'high', 'best'];
+  }
+
+  Future<void> setQuality(String value) async {
+    if (recording || broadcastHealth.active) {
+      throw StateError('Stop recording and streaming before changing quality.');
+    }
+    final engine = recorder?.engine;
+    if (engine is WindowsRecordingEngine) {
+      await engine.setQuality(value);
+    } else if (engine is AppleRecordingEngine) {
+      await engine.setQuality(value);
+    }
+    recordingQuality = value;
+    database!.writeSetting('recordingQuality', value);
+    notifyListeners();
+  }
+
+  Future<List<CaptureAudioInput>> audioInputs() async {
+    final engine = recorder?.engine;
+    return engine is AudioInputEngine
+        ? await (engine as AudioInputEngine).audioInputs()
+        : [];
+  }
+
+  Future<void> selectAudioInput(CaptureAudioInput input) async {
+    final engine = recorder?.engine;
+    if (engine is! AudioInputEngine) {
+      throw UnsupportedError('Audio route selection is unavailable.');
+    }
+    if (engine is WindowsRecordingEngine) {
+      await chooseAudio('microphone', {'id': input.id, 'name': input.name});
+    } else {
+      await (engine as AudioInputEngine).selectAudioInput(input);
+      audioNames['game'] = input.name;
+      audioEnabled['game'] = true;
+      notifyListeners();
+    }
+    database!.writeSetting('audioInputId', input.id);
+  }
+
+  Future<void> selectSource(
+    CaptureSource source, {
+    CaptureFormat? selectedFormat,
+    double? rate,
+  }) async {
+    if (_sourceConfiguring) {
+      throw StateError('Wait for your selected source to finish connecting.');
+    }
+    final previousBusy = busy;
+    busy = true;
+    _sourceConfiguring = true;
+    previewBytes = null;
+    notifyListeners();
+    try {
+      await recorder!.select(source, format: selectedFormat, fps: rate);
+      format = selectedFormat;
+      fps = rate;
+      database!.writeSetting('sourceId', source.id);
+      database!.writeSetting('formatIndex', selectedFormat?.index);
+      database!.writeSetting('fps', rate);
+      database!.writeSetting(
+        'captureFormat',
+        selectedFormat == null
+            ? null
+            : {
+                'width': selectedFormat.width,
+                'height': selectedFormat.height,
+                'stableId': selectedFormat.stableId,
+              },
+      );
+      error = null;
+    } finally {
+      _sourceConfiguring = false;
+      busy = previousBusy;
+      notifyListeners();
+    }
+  }
+
+  Future<void> start() async {
+    if (busy ||
+        streamingBusy ||
+        workspace == null ||
+        exportPhase != null ||
+        _preparingFinishedMedia) {
+      return;
+    }
+    busy = true;
+    error = null;
+    notifyListeners();
+    final id = const Uuid().v4();
+    try {
+      await _cancelEditingRecovery();
+      final actual = await recorder!.engine.snapshot();
+      if (actual.recording) {
+        await recorder!.recover();
+        _restoreActiveRecordingAssociation();
+        notice =
+            'Your existing recording is still running. No new recording was started.';
+        return;
+      }
+      if (finalizingCapture) {
+        throw StateError(
+          'Your last recording is still saving. Wait a moment before starting another.',
+        );
+      }
+      final source = recorder!.source;
+      if (source == null) throw StateError('Choose your video source first.');
+      if (recorder!.engine is AppleRecordingEngine &&
+          (recorder!.engine as AppleRecordingEngine)
+                  .diagnostics['videoSignalReady'] !=
+              true) {
+        throw StateError(
+          'Waiting for your selected video source. Check its connection and preview before recording.',
+        );
+      }
+      // Windows final segments require our bundled validator/remuxer before any
+      // recording is offered. Never record knowing sharing cannot validate it.
+      if (Platform.isWindows &&
+          (!await File(ffmpegPath).exists() ||
+              !await File(ffprobePath).exists())) {
+        throw StateError(
+          'Media tools are missing. Complete the Windows installation before recording.',
+        );
+      }
+      database!.beginRecording(
+        RecordingRecord(
+          id: id,
+          workspaceId: workspace!.id,
+          creatorName: creatorName,
+          creatorId: identity?.participantId,
+          deviceId: identity?.deviceId,
+          sourceName: source.name,
+          startUtc: DateTime.now().toUtc(),
+          width: format?.width ?? 1920,
+          height: format?.height ?? 1080,
+          fps: fps ?? 60,
+        ),
+      );
+      database!.writeSetting('sharing.$id', {
+        'autoShare': workspace!.autoShare,
+        'destinationPath': workspace!.destinationPath,
+        'storageProviderId': workspace!.storageProviderId,
+        'storageDestinationId': workspace!.storageDestinationId,
+      });
+      activeRecordingId = id;
+      await recorder!.start(id);
+      notice = workspace!.autoShare
+          ? 'Recording. Completed segments will be shared with ${workspace!.name}.'
+          : 'Recording on this device. Automatic sharing is off.';
+    } catch (e) {
+      // An ambiguous engine acknowledgement may still represent active capture.
+      final actual = await recorder!.engine.snapshot().catchError(
+        (_) => const EngineSnapshot(),
+      );
+      if (actual.recording) {
+        _restoreActiveRecordingAssociation();
+      }
+      if ((!actual.recording || activeRecordingId != id) &&
+          database!.recording(id) != null) {
+        database!.finishRecording(
+          id,
+          endUtc: DateTime.now().toUtc(),
+          status: 'failed',
+        );
+      }
+      if (actual.recording) {
+        try {
+          await recorder!.recover();
+          _restoreActiveRecordingAssociation();
+        } catch (_) {}
+      } else {
+        activeRecordingId = null;
+      }
+      error = messageFor(e);
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> stop() async {
+    if (busy) return;
+    busy = true;
+    notifyListeners();
+    try {
+      await recorder!.stop();
+      // Native finalisation may complete after Stop returns; segment events keep
+      // their recording association until a later start. No success claim yet.
+      final id = activeRecordingId;
+      if (id != null) {
+        final current = database!.recording(id);
+        if (current != null &&
+            current.status == 'recording' &&
+            !current.captureComplete) {
+          database!.finishRecording(
+            id,
+            endUtc: database!.segments(id).isEmpty
+                ? DateTime.now().toUtc()
+                : current.startUtc.add(
+                    Duration(
+                      microseconds: database!.segments(id).last.endOffsetUs,
+                    ),
+                  ),
+            status: 'interrupted',
+          );
+        }
+      }
+      notice = Platform.isIOS
+          ? 'Recording stopped. Finalising footage. Keep the app open to finish sharing.'
+          : 'Recording stopped. Finalising and validating footage.';
+    } catch (e) {
+      error = messageFor(e);
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _refresh() async {
+    if (recorder == null || busy || phase == CapturePhase.disconnected) return;
+    try {
+      recorder!.state = await recorder!.engine.snapshot();
+      if (_meterClock.elapsedMilliseconds - _lastAudioSample > 1000) {
+        audioMeters = [];
+      }
+      final engine = recorder!.engine;
+      if (engine is AppleRecordingEngine) {
+        availableBytes = (engine.diagnostics['availableBytes'] as num?)
+            ?.toInt();
+        final bitrate = engine.diagnostics['targetVideoBitrate'] as num?;
+        estimatedCapacitySeconds =
+            availableBytes != null && bitrate != null && bitrate > 0
+            ? math.max(0, availableBytes! - 3000000000) *
+                  8 /
+                  ((bitrate + 192000) * 2)
+            : null;
+        _capturePressure(
+          'disk',
+          availableBytes != null && availableBytes! < 3600000000,
+        );
+        _capturePressure(
+          'thermal',
+          (engine.diagnostics['thermalState'] as num? ?? 0) >= 2,
+        );
+      }
+      if (phase == CapturePhase.interrupted) {
+        await reconnect();
+      }
+      if (phase == CapturePhase.recording && !recorder!.state.recording) {
+        notice = 'Recording was interrupted. Completed footage has been kept.';
+        await reconnect();
+      }
+      notifyListeners();
+    } catch (e) {
+      error =
+          'The recording engine is not responding. Reconnect to check whether it is still recording.';
+      notifyListeners();
+    }
+  }
+
+  Future<void> _onEngineEvent(EngineEvent event) async {
+    final data = event.data;
+    if (event.type == 'engineConnectionLost') {
+      recorder!.source = null;
+      format = null;
+      fps = null;
+      previewBytes = null;
+      notice =
+          'The recording engine disconnected. Existing footage has been kept; reconnecting to check its current state.';
+      notifyListeners();
+      return;
+    }
+    if (event.type == 'engineStateRecovered') {
+      if (data['recording'] == true || data['streaming'] == true) {
+        final engine = recorder?.engine;
+        if (engine is WindowsRecordingEngine) {
+          recorder!.source = engine.recoveredSource;
+          format = engine.recoveredOutputFormat;
+          fps = engine.recoveredFrameRate;
+        }
+        notice =
+            'The recording engine reconnected. Active capture was left running.';
+      } else {
+        await reconnect();
+        notice =
+            'The recording engine restarted. Check your equipment before recording again. Previously saved footage was kept.';
+      }
+      notifyListeners();
+      return;
+    }
+    if (event.type == 'sourceUnavailable') {
+      if (recorder?.source?.id == data['sourceId']) {
+        recorder!.source = null;
+        format = null;
+        fps = null;
+        previewBytes = null;
+      }
+      notice =
+          data['message'] as String? ??
+          'Your selected source is unavailable. Choose a replacement.';
+      notifyListeners();
+      return;
+    }
+    if (event.type == 'audioRecovered') {
+      for (final raw in data['sources'] as List) {
+        final source = raw as Map;
+        final slot = source['slot'] as String;
+        audioNames[slot] = source['name'] as String;
+        audioEnabled[slot] = source['enabled'] == true;
+        if (source['available'] != true) {
+          notice =
+              'A previously selected audio input is unavailable. Existing recording has been preserved.';
+        }
+      }
+      notifyListeners();
+      return;
+    }
+    if (event.type == 'audioCleared' || event.type == 'audioUnavailable') {
+      final slot = data['slot'] as String;
+      audioNames.remove(slot);
+      audioEnabled[slot] = false;
+      if (data['message'] is String) notice = data['message'] as String;
+      notifyListeners();
+      return;
+    }
+    if (event.type == 'audioSelected') {
+      final slot = data['slot'] as String;
+      audioNames[slot] = data['name'] as String;
+      audioEnabled[slot] = data['enabled'] != false;
+      database!.writeSetting('audio.$slot', {
+        'id': data['id'],
+        'name': data['name'],
+        'enabled': data['enabled'] != false,
+        'videoSourceId': data['videoSourceId'],
+      });
+      notifyListeners();
+      return;
+    }
+
+    if (event.type == 'streamingOverlaySourceState') {
+      final id = data['id'];
+      final state = data['phase'];
+      if (id is String && state is String) overlaySourceStates[id] = state;
+      if (state == 'failed') {
+        notice =
+            data['message'] as String? ??
+            'A stream overlay stopped updating. Local recording continues.';
+      }
+      notifyListeners();
+      return;
+    }
+    if (event.type == 'finishedMediaSplitProgress') {
+      notice =
+          data['message'] as String? ??
+          'Preparing playable video parts · ${data['phase'] ?? 'processing'}';
+      notifyListeners();
+      return;
+    }
+    if (event.type == 'previewFrame') {
+      if (_sourceConfiguring || _sourceInspecting) return;
+      final bytes = data['bytes'];
+      if (bytes is! List<int> || bytes.length > 8 * 1024 * 1024) return;
+      previewBytes = bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
+      notifyListeners();
+      return;
+    }
+    if (event.type == 'audioMeters') {
+      if (_meterClock.elapsedMilliseconds - _lastMeterUpdate < 100) return;
+      _lastMeterUpdate = _meterClock.elapsedMilliseconds;
+      _lastAudioSample = _meterClock.elapsedMilliseconds;
+      audioMeters = [
+        for (final value in data['levels'] as List)
+          Map<String, dynamic>.from(value as Map),
+      ];
+      notifyListeners();
+      return;
+    }
+    if (event.type == 'captureHealth' || event.type == 'storage') {
+      availableBytes = (data['availableBytes'] as num?)?.toInt();
+      estimatedCapacitySeconds = (data['estimatedSecondsRemaining'] as num?)
+          ?.toDouble();
+      if (recorder?.engine is WindowsRecordingEngine &&
+          estimatedCapacitySeconds != null) {
+        // Preserve both the original MKV and prepared MP4. A folder on the same
+        // Windows drive adds the explicitly enabled sharing copy as well.
+        final destination = workspace?.destinationPath;
+        final sameDrive =
+            workspace?.autoShare == true &&
+            destination != null &&
+            p.rootPrefix(destination).toLowerCase() ==
+                p.rootPrefix(recordingRoot.path).toLowerCase();
+        estimatedCapacitySeconds =
+            estimatedCapacitySeconds! / (sameDrive ? 3 : 2);
+      }
+      if (availableBytes != null) {
+        _capturePressure(
+          'disk',
+          availableBytes! <
+              ((data['reserveBytes'] as num?)?.toInt() ?? 3000000000) * 1.2,
+        );
+      }
+      if (data['cpuPercent'] is num) {
+        _capturePressure('cpu', (data['cpuPercent'] as num) >= 85);
+      }
+    }
+
+    if (event.type == 'thermalState') {
+      _capturePressure('thermal', (data['value'] as num? ?? 0) >= 2);
+    }
+    if (event.type == 'captureStarted' && data['recordingId'] != null) {
+      final id = data['recordingId'] as String;
+      final start = DateTime.tryParse(data['startUTC'] as String? ?? '');
+      if (start != null &&
+          database!.recording(id)?.status == 'recording' &&
+          database!.segments(id).isEmpty) {
+        database!.updateCaptureStart(id, startUtc: _captureUtc(start.toUtc()));
+        database!.updateMediaMetadata(
+          id,
+          timing: CaptureTiming(
+            sourceStart:
+                data['sourcePTSValue'] is int &&
+                    data['sourcePTSTimescale'] is int
+                ? MediaTimestamp(
+                    value: data['sourcePTSValue'] as int,
+                    timescale: data['sourcePTSTimescale'] as int,
+                  )
+                : null,
+            hostStart:
+                data['hostPTSValue'] is int && data['hostPTSTimescale'] is int
+                ? MediaTimestamp(
+                    value: data['hostPTSValue'] as int,
+                    timescale: data['hostPTSTimescale'] as int,
+                  )
+                : null,
+            confidence: _useFreshClock ? 'networkClock' : 'deviceClockOnly',
+          ),
+        );
+      }
+    } else if (event.type == 'recordingFinalized') {
+      final id = data['recordingId'] as String?;
+      if (id != null && database!.recording(id) != null) {
+        final count = data['expectedSegmentCount'];
+        if (data['successful'] == false ||
+            data['completeSequence'] == false ||
+            count is! int) {
+          database!.writeSetting(
+            'captureIncident.${sha256.convert(utf8.encode(id))}',
+            'Capture ended with incomplete continuity evidence. Validated footage is preserved.',
+          );
+          notice =
+              'Some footage needs recovery. Saved recording parts have been kept.';
+        } else {
+          database!.markCaptureComplete(
+            id,
+            expectedSegmentCount: count,
+            endUtc: DateTime.tryParse(data['endUTC'] as String? ?? '')?.toUtc(),
+          );
+          database!.writeSetting(
+            'captureIncident.${sha256.convert(utf8.encode(id))}',
+            null,
+          );
+          await _queueFinalManifests();
+        }
+        final engine = recorder?.engine;
+        if (engine is WindowsRecordingEngine) {
+          await engine.acknowledgeFinalized(id);
+        }
+      }
+    } else if (event.type == 'exportProgress') {
+      if (data['operationId'] == _nativeExportId) {
+        exportPhase = (data['phase'] ?? 'Preparing').toString();
+      }
+    } else if (event.type == 'segmentReady' && data['shareable'] == true) {
+      final path = data['path'] as String;
+      // Native recovery events may arrive after relaunch; derive the UUID only
+      // from the app-owned directory then require its DB association.
+      final id =
+          data['recordingId'] as String? ??
+          _recordingFromPath(path) ??
+          activeRecordingId;
+      if (id == null || database!.recording(id) == null) {
+        throw StateError(
+          'Recovered footage needs a matching recording manifest. Originals are safe.',
+        );
+      }
+      await _publish(
+        id,
+        path,
+        (data['sequence'] as num).toInt() - 1,
+        ((data['startSeconds'] as num) * 1000000).round(),
+        ((data['endSeconds'] as num) * 1000000).round(),
+      );
+    } else if (event.type == 'closedFile') {
+      final id = data['recordingId'] as String? ?? activeRecordingId;
+      if (id != null) {
+        await _prepareObsSegment(id, data);
+        final engine = recorder!.engine;
+        if (engine is WindowsRecordingEngine) {
+          await engine.acknowledgeClosedFile(data['path'] as String);
+        }
+      }
+    } else if ({
+      'interruption',
+      'captureFailure',
+      'performanceWarning',
+      'warning',
+      'segmentNeedsRecovery',
+    }.contains(event.type)) {
+      error =
+          data['message'] as String? ??
+          'Capture performance needs attention. Check your recording equipment.';
+    } else if (event.type == 'sourcesChanged' ||
+        event.type == 'audioRoutesChanged') {
+      notice =
+          'Your recording equipment changed. Check the selected video and audio sources.';
+    }
+    notifyListeners();
+  }
+
+  String? _recordingFromPath(String path) {
+    final parts = p.split(path);
+    return parts
+        .where((v) => RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}$').hasMatch(v))
+        .firstOrNull;
+  }
+
+  Future<void> _prepareObsSegment(String id, Map<String, dynamic> data) async {
+    final source = File(data['path'] as String);
+    if (!await source.exists()) {
+      throw StateError('A recording segment could not be found.');
+    }
+    final sequence = data['sequence'] as int;
+    if (sequence == 0 && database!.segments(id).isEmpty) {
+      final start = DateTime.tryParse(
+        data['observedStartUtc'] as String? ?? '',
+      );
+      if (start != null &&
+          database!.recording(id)?.status == 'recording' &&
+          database!.segments(id).isEmpty) {
+        database!.updateCaptureStart(id, startUtc: _captureUtc(start.toUtc()));
+      }
+    }
+    final directory = Directory(p.join(recordingRoot.path, id));
+    await directory.create(recursive: true);
+    final ready = p.join(
+      directory.path,
+      'part-${sequence.toString().padLeft(4, '0')}.mp4',
+    );
+    final partial = '$ready.preparing.mp4';
+    final tools = MediaToolchain(
+      ffmpegPath: ffmpegPath,
+      ffprobePath: ffprobePath,
+    );
+    _mediaCancellation.throwIfCancelled();
+    if (!await File(ready).exists()) {
+      if (await File(partial).exists()) await File(partial).delete();
+      await tools.run(ffmpegPath, [
+        '-v',
+        'error',
+        '-nostdin',
+        '-n',
+        '-protocol_whitelist',
+        'file,pipe',
+        '-f',
+        'matroska',
+        '-i',
+        source.path,
+        '-map',
+        '0',
+        '-c',
+        'copy',
+        '-movflags',
+        '+faststart',
+        partial,
+      ], cancellation: _mediaCancellation);
+      await File(partial).rename(ready);
+    }
+    final media = await MediaProbe(
+      tools,
+    ).inspect(ready, fullDecode: true, cancellation: _mediaCancellation);
+    if (!media.containerName.split(',').contains('mov')) {
+      throw StateError(
+        'The recording could not be prepared as MP4. The original is safe.',
+      );
+    }
+    if (media.video.single.codec != 'h264' ||
+        media.audio.any((stream) => stream.codec != 'aac')) {
+      throw StateError(
+        'The recording engine used an unsupported format. Your original footage is safe. Stop recording and prepare your equipment again.',
+      );
+    }
+    final streams = [for (final stream in media.streams) stream.raw];
+    final seconds = media.videoDuration == null
+        ? null
+        : media.videoDuration!.inMicroseconds / 1000000;
+    if (seconds == null || seconds <= 0) {
+      throw StateError(
+        'The recording video timestamps are unavailable. The original has been kept.',
+      );
+    }
+    _storeMediaFacts(id, streams);
+    final originalsKey = 'originals.${sha256.convert(utf8.encode(id))}';
+    final originals = (database!.readSetting(originalsKey) as List? ?? const [])
+        .map((v) => Map<String, Object?>.from(v as Map))
+        .toList();
+    if (!originals.any((v) => v['path'] == source.absolute.path)) {
+      final before = await source.stat();
+      final hash = await sha256File(source);
+      final after = await source.stat();
+      if (before.size != after.size || before.modified != after.modified) {
+        throw StateError(
+          'A closed original changed unexpectedly. It has been preserved.',
+        );
+      }
+      originals.add({
+        'path': source.absolute.path,
+        'root': source.parent.absolute.path,
+        'sizeBytes': after.size,
+        'sha256': hash,
+      });
+      database!.writeSetting(originalsKey, originals);
+    }
+    final previous = database!.segments(id);
+    final existing = previous
+        .where((item) => item.sequence == sequence)
+        .firstOrNull;
+    final offset =
+        existing?.startOffsetUs ??
+        (previous.isEmpty ? 0 : previous.last.endOffsetUs);
+    await _publish(
+      id,
+      ready,
+      sequence,
+      offset,
+      offset + (seconds * 1000000).round(),
+    );
+  }
+
+  void _storeMediaFacts(String id, List<Map<String, dynamic>> streams) {
+    final video = streams.where((v) => v['codec_type'] == 'video').firstOrNull;
+    final audio = streams.where((v) => v['codec_type'] == 'audio').toList();
+    final tracks = <AudioTrackDescription>[];
+    for (var i = 0; i < audio.length; i++) {
+      final stream = audio[i];
+      final tags = stream['tags'] as Map?;
+      final title = tags?['title'] as String?;
+      final name = title ?? 'Audio ${i + 1}';
+      final lower = name.toLowerCase();
+      final role = lower.contains('mix')
+          ? 'mix'
+          : lower.contains('game')
+          ? 'gameplay'
+          : lower.contains('microphone')
+          ? 'microphone'
+          : lower.contains('voice')
+          ? 'voiceChat'
+          : 'unknown';
+      tracks.add(
+        AudioTrackDescription(
+          index: i,
+          name: name,
+          role: role,
+          codec: stream['codec_name'] as String? ?? 'unknown',
+          sampleRate: int.tryParse('${stream['sample_rate']}'),
+          channels: stream['channels'] as int?,
+        ),
+      );
+    }
+    database!.updateMediaMetadata(
+      id,
+      videoCodec: video?['codec_name'] as String?,
+      audioTracks: tracks,
+    );
+  }
+
+  Future<void> _publish(
+    String id,
+    String path,
+    int sequence,
+    int start,
+    int end,
+  ) async {
+    final file = File(path);
+    if (Platform.isIOS && database!.recording(id)?.videoCodec == 'unknown') {
+      final media = await AppleRecordingEngine.validateFile(path);
+      final descriptions = media['audioTracks'];
+      database!.updateMediaMetadata(
+        id,
+        videoCodec: media['videoCodec'] as String?,
+        audioTracks: descriptions is List
+            ? [
+                for (final item in descriptions)
+                  AudioTrackDescription.fromJson(item),
+              ]
+            : null,
+      );
+    }
+    final digest = (await sha256.bind(file.openRead()).first).toString();
+    final segment = SegmentRecord(
+      id: '$id-$sequence',
+      recordingId: id,
+      sequence: sequence,
+      path: path,
+      startOffsetUs: start,
+      endOffsetUs: end,
+      sizeBytes: await file.length(),
+      sha256: digest,
+    );
+    await database!.addReadySegment(segment);
+    final rec = database!.recording(id)!;
+    final w = database!.workspaces.where((w) => w.id == rec.workspaceId).first;
+    if (rec.status != 'recording') database!.reconcileFinalizedMedia(id);
+    final manifestPath = p.join(
+      file.parent.path,
+      'Recording Manifest-$sequence.json',
+    );
+    if (!await File(manifestPath).exists()) {
+      await database!.writeManifest(id, manifestPath);
+    }
+    if (!_queueRebuilding) _queueReadySegments();
+    await _queueFinalManifests();
+    notice = 'Footage saved${w.autoShare ? ' · sharing to ${w.name}' : ''}.';
+  }
+
+  /// Rebuild the upload outbox from durable ready segments after interruption.
+  void _queueReadySegments() {
+    if (_queueRebuilding || _shuttingDown) return;
+    var room =
+        transfers!.maximumPendingJobs -
+        transfers!.jobs.where((j) => !j.terminal).length;
+    if (room <= 0) return;
+    final queuedIds = transfers!.jobs.map((j) => j.id).toSet();
+    for (final rec in database!.recordings()) {
+      if (localCopyRemoved(rec.id)) continue;
+      final w = database!.workspaces
+          .where((w) => w.id == rec.workspaceId)
+          .first;
+      final sharing = database!.readSetting('sharing.${rec.id}');
+      if (!(sharing is Map &&
+          sharing['autoShare'] == true &&
+          sharing['destinationPath'] == w.destinationPath &&
+          w.autoShare &&
+          sharing['storageDestinationId'] == w.storageDestinationId &&
+          (sharing['storageProviderId'] ?? 'localFolder') ==
+              w.storageProviderId &&
+          sharingConfigured(w))) {
+        continue;
+      }
+      for (final segment in database!.segments(rec.id)) {
+        if (queuedIds.contains(segment.id) ||
+            !File(segment.path).existsSync()) {
+          continue;
+        }
+        if (room <= 0) return;
+        room--;
+        transfers!.enqueueUpload(
+          id: segment.id,
+          providerId: w.id,
+          sourcePath: segment.path,
+          remoteKey:
+              '${rec.id}/Part${segment.sequence.toString().padLeft(3, '0')}.mp4',
+          metadata: {
+            'schemaVersion': 1,
+            'recording': rec.toJson(),
+            'segment': segment.toJson(basenameOnly: true),
+          },
+        );
+      }
+    }
+  }
+
+  final Set<String> _manifestPublishing = {}, _localManifestPublishing = {};
+  Future<void> _queueFinalManifests() async {
+    if (_queueRebuilding || _shuttingDown) return;
+    for (final record in database!.recordings()) {
+      if (localCopyRemoved(record.id) ||
+          database!.readSetting(
+                'captureIncident.${sha256.convert(utf8.encode(record.id))}',
+              ) !=
+              null) {
+        continue;
+      }
+      if (!database!.recordingMediaComplete(record.id) ||
+          _manifestPublishing.contains(record.id)) {
+        continue;
+      }
+      final parts = database!.segments(record.id);
+      final localFinalManifest = p.join(
+        File(parts.first.path).parent.path,
+        'Recording Final Manifest.json',
+      );
+      if (_localManifestPublishing.add(record.id)) {
+        try {
+          if (!await File(localFinalManifest).exists()) {
+            await database!.writeManifest(record.id, localFinalManifest);
+          }
+        } finally {
+          _localManifestPublishing.remove(record.id);
+        }
+      }
+      final w = database!.workspaces.firstWhere(
+        (w) => w.id == record.workspaceId,
+      );
+      final snapshot = database!.readSetting('sharing.${record.id}');
+      if (!w.autoShare ||
+          !sharingConfigured(w) ||
+          snapshot is! Map ||
+          snapshot['autoShare'] != true) {
+        continue;
+      }
+      if ((snapshot['storageProviderId'] ?? 'localFolder') !=
+              w.storageProviderId ||
+          snapshot['destinationPath'] != w.destinationPath ||
+          snapshot['storageDestinationId'] != w.storageDestinationId) {
+        continue;
+      }
+      if (transfers!.jobs.any((j) => j.id == 'manifest-${record.id}')) continue;
+      if (transfers!.jobs.where((j) => !j.terminal).length >=
+          transfers!.maximumPendingJobs) {
+        return;
+      }
+      _manifestPublishing.add(record.id);
+      try {
+        final segments = database!.segments(record.id);
+        await RecordingFinalManifest(
+          recording: record.toJson(),
+          expectedSegments: [
+            for (final part in segments)
+              ExpectedRemoteSegment.fromJson(part.toJson()),
+          ],
+          captureComplete: true,
+          finalEndOffsetUs: segments.last.endOffsetUs,
+        ).enqueueUpload(
+          queue: transfers!,
+          providerId: w.id,
+          localFile: File(
+            p.join(
+              support.path,
+              'recordings',
+              record.id,
+              'Shared Recording Manifest.json',
+            ),
+          ),
+        );
+      } finally {
+        _manifestPublishing.remove(record.id);
+      }
+    }
+  }
+
+  Future<void> retryMediaImport(String id) async {
+    database!.writeSetting(importErrorMarker(id), null);
+    await reconcileDownloads();
+  }
+
+  Future<void> synchronizeLibrary() async {
+    final selected = workspace;
+    if (selected == null || !sharingConfigured(selected)) {
+      remoteRecordings = [];
+      sharedFiles = [];
+      sharedIndexOffline = false;
+      sharedIndexObservedUtc = null;
+      notifyListeners();
+      return;
+    }
+    if (indexing || _shuttingDown) return;
+    bool stillSelected() =>
+        workspace?.id == selected.id &&
+        workspace?.destinationPath == selected.destinationPath &&
+        workspace?.storageProviderId == selected.storageProviderId &&
+        workspace?.storageDestinationId == selected.storageDestinationId;
+    indexing = true;
+    notifyListeners();
+    try {
+      final result = await RemoteRecordingIndex(_providerFor(selected)).scan();
+      if (_shuttingDown || !stillSelected()) return;
+      if (!result.destinationAvailable) {
+        // A disconnected drive is not evidence of deletion. Keep the previously
+        // loaded last-known index and its original observation timestamp.
+        sharedIndexOffline = true;
+        notice =
+            'The sharing folder is unavailable. Showing your last-known shared files.';
+        return;
+      }
+      remoteRecordings = result.recordings;
+      sharedFiles = result.sharedFiles;
+      sharedIndexOffline = false;
+      sharedIndexObservedUtc = DateTime.now().toUtc();
+      var incomplete = result.issues.isNotEmpty || result.truncated;
+
+      // Register only explicit stable identities. Existing labels and device
+      // ownership remain local authority; names never manufacture identities.
+      final known = {
+        for (final value in database!.participants) value.id: value,
+      };
+      final knownDevices = {
+        for (final value in database!.devices) value.id: value,
+      };
+      final current = database!.workspaces.firstWhere(
+        (w) => w.id == selected.id,
+      );
+      final members = current.participantIds.toSet();
+      final candidates = <(String?, String, String?)>[
+        for (final recording in result.recordings)
+          (recording.creatorId, recording.creatorName, recording.deviceId),
+        for (final file in result.sharedFiles)
+          (
+            file.metadata['creatorId'] as String?,
+            file.metadata['creatorName'] as String? ?? 'Workspace member',
+            null,
+          ),
+      ];
+      for (final candidate in candidates) {
+        final id = candidate.$1;
+        if (id == null) continue;
+        try {
+          final participant = ParticipantRecord(
+            id: id,
+            displayName: candidate.$2,
+          );
+          if (!members.contains(id) && members.length >= 256) {
+            incomplete = true;
+            continue;
+          }
+          if (!known.containsKey(id)) {
+            database!.saveParticipant(participant);
+            known[id] = participant;
+          }
+          members.add(id);
+          final deviceId = candidate.$3;
+          if (deviceId != null) {
+            final existing = knownDevices[deviceId];
+            if (existing != null && existing.participantId != id) {
+              incomplete = true;
+            } else if (existing == null) {
+              final device = DeviceRecord(
+                id: deviceId,
+                participantId: id,
+                name: 'Recording device',
+                platform: 'unknown',
+              );
+              database!.saveDevice(device);
+              knownDevices[deviceId] = device;
+            }
+          }
+        } on FormatException {
+          // One invalid identity cannot prevent unrelated valid shared files
+          // from being browsed or replace a previously configured participant.
+          incomplete = true;
+        } on StateError {
+          incomplete = true;
+        }
+      }
+      if (members.length != current.participantIds.length ||
+          !members.containsAll(current.participantIds)) {
+        final updated = current.copyWith(participantIds: members.toList());
+        database!.saveWorkspace(updated);
+        workspace = updated;
+      }
+
+      // Cache only a clean complete scan. A partial live subset may be shown,
+      // but must not replace prior durable evidence or merge stale missing parts.
+      if (!incomplete) {
+        try {
+          final snapshot = RemoteIndexSnapshot.fromResult(
+            result,
+            providerId: selected.id,
+            observedUtc: sharedIndexObservedUtc!,
+          );
+          database!.writeSetting(
+            workspaceSettingKey('remoteIndex', selected.id),
+            snapshot.toJson(),
+          );
+        } on FormatException {
+          incomplete = true;
+        }
+      }
+      if (incomplete) {
+        notice =
+            'Some shared files could not be indexed. Your saved offline index and original files were kept.';
+      }
+    } on UnsupportedError {
+      if (!_shuttingDown && stillSelected()) {
+        sharedIndexOffline = true;
+        notice =
+            'This sharing destination is unavailable on this device. Showing last-known shared files.';
+      }
+    } finally {
+      indexing = false;
+      notifyListeners();
+      // A workspace switch during a slow scan discards the old result and then
+      // refreshes the newly selected destination rather than rebinding its data.
+      if (!_shuttingDown &&
+          !stillSelected() &&
+          workspace != null &&
+          sharingConfigured(workspace!)) {
+        _track(synchronizeLibrary());
+      }
+    }
+  }
+
+  Future<List<String>> downloadRecording(RemoteRecording remote) async {
+    final w = workspace!;
+    if (!sharingConfigured(w)) {
+      throw StateError('Choose your workspace sharing folder first.');
+    }
+    if (remote.hasGaps) {
+      throw StateError(
+        'This shared recording has missing parts. Wait for sharing to finish before downloading it for editing.',
+      );
+    }
+    for (final segment in remote.segments) {
+      if (segment.remoteFile.providerId != w.id) {
+        throw StateError('The workspace changed. Refresh the shared library.');
+      }
+    }
+    final local = database!.recording(remote.id);
+    if (local != null && local.workspaceId != w.id) {
+      throw StateError(
+        'A recording identifier conflicts with another workspace.',
+      );
+    }
+    final directory = Directory(p.join(recordingRoot.path, remote.id));
+    await directory.create(recursive: true);
+    final requested = <String>[];
+    for (final segment in remote.segments) {
+      final existing = database!
+          .segments(remote.id)
+          .where((s) => s.sequence == segment.sequence)
+          .firstOrNull;
+      if (existing != null &&
+          await File(existing.path).exists() &&
+          await sha256File(File(existing.path)) == segment.sha256) {
+        continue;
+      }
+      final baseId = 'download-${w.id}-${segment.id}';
+      final active = jobs
+          .where(
+            (j) =>
+                j.providerId == w.id &&
+                j.remoteKey == segment.remoteFile.key &&
+                j.direction == TransferDirection.download &&
+                !j.terminal,
+          )
+          .firstOrNull;
+      if (active != null) {
+        requested.add(active.id);
+        continue;
+      }
+      final previous = jobs.where((j) => j.id == baseId).firstOrNull;
+      final id = previous == null ? baseId : '$baseId-${const Uuid().v4()}';
+      var target = p.join(
+        directory.path,
+        'part-${segment.sequence.toString().padLeft(4, '0')}.mp4',
+      );
+      if (await File(target).exists() &&
+          await sha256File(File(target)) != segment.sha256) {
+        target = p.join(
+          directory.path,
+          'restored-${segment.sequence}-${const Uuid().v4()}.mp4',
+        );
+      }
+      final job = transfers!.enqueueDownload(
+        id: id,
+        providerId: w.id,
+        remoteKey: segment.remoteFile.key,
+        expectedFile: segment.remoteFile,
+        destinationPath: target,
+      );
+      requested.add(job.id);
+    }
+    notice =
+        'Missing footage is queued for download. Existing validated files are reused.';
+    notifyListeners();
+    return requested;
+  }
+
+  /// Also called after reopening the application; each failed import is isolated.
+  Future<void> reconcileDownloads() => _ingestDownloads(jobs);
+  Future<void> _ingestDownloads(List<TransferJob> jobs) async {
+    for (final job in jobs.where(
+      (j) =>
+          j.direction == TransferDirection.upload &&
+          j.status == TransferStatus.completed &&
+          j.metadata['kind'] == 'recordingManifest',
+    )) {
+      final raw = job.metadata['recording'];
+      if (raw is! Map || raw['id'] is! String) continue;
+      final record = database!.recording(raw['id'] as String);
+      if (record == null) continue;
+      final reference = RemoteMediaReference(
+        providerId: job.providerId,
+        key: job.remoteKey,
+        providerConfirmed: true,
+        integrityVerified: job.remoteFile?.sha256 != null,
+      );
+      final others = record.remoteReferences
+          .where((ref) => ref.providerId != job.providerId)
+          .toList();
+      database!.updateMediaMetadata(
+        record.id,
+        remoteReferences: [...others, reference],
+      );
+    }
+
+    for (final job in jobs.where(
+      (j) =>
+          j.direction == TransferDirection.download &&
+          j.status == TransferStatus.completed,
+    )) {
+      if (database!.readSetting(importMarker(job.id)) == true ||
+          database!.readSetting(importErrorMarker(job.id)) != null) {
+        continue;
+      }
+      _pendingMediaWork++;
+      try {
+        await _ingestDownload(job);
+      } catch (e) {
+        if (_shuttingDown && e is MediaCancelled) continue;
+        database!.writeSetting(
+          importErrorMarker(job.id),
+          'Downloaded footage needs recovery. The saved file has been kept.',
+        );
+        error =
+            'One downloaded recording could not be added to the library. Other transfers can continue.';
+      } finally {
+        _pendingMediaWork--;
+      }
+    }
+    notifyListeners();
+  }
+
+  Future<void> _ingestDownload(TransferJob job) async {
+    final remote = job.remoteFile;
+    if (remote == null) {
+      throw StateError('Downloaded footage has no remote metadata.');
+    }
+    if (!remote.metadata.containsKey('recording') &&
+        !remote.metadata.containsKey('segment') &&
+        remote.metadata['kind'] != 'recordingManifest' &&
+        (remote.metadata['kind'] == 'sharedFile' ||
+            remote.key.startsWith('shared-files/'))) {
+      RemoteRecordingIndex.parseSharedFile(remote, providerId: job.providerId);
+      database!.writeSetting(importMarker(job.id), true);
+      notice = 'Shared file downloaded.';
+      return;
+    }
+    final parsed = RemoteRecordingIndex.parseFile(
+      remote,
+      providerId: job.providerId,
+    );
+    final segment = parsed.segments.single;
+    final w = database!.workspaces.where((w) => w.id == job.providerId).first;
+    final rawRecord = Map<String, Object?>.from(
+      remote.metadata['recording'] as Map,
+    );
+    final record = RecordingRecord.fromJson({
+      ...rawRecord,
+      'workspaceId': w.id,
+      'status': 'recording',
+      'endUtc': null,
+    });
+    final existing = database!.recording(record.id);
+    if (existing != null &&
+        (existing.workspaceId != w.id ||
+            existing.creatorName != record.creatorName ||
+            existing.sourceName != record.sourceName ||
+            existing.startUtc != record.startUtc ||
+            existing.width != record.width ||
+            existing.height != record.height ||
+            existing.fps != record.fps)) {
+      throw StateError(
+        'A recording identifier conflicts with existing footage.',
+      );
+    }
+    if (!await _validateDownloaded(
+      job.localPath,
+      record: record,
+      segment: segment,
+    )) {
+      throw StateError('Media validation failed.');
+    }
+    if (existing == null) database!.beginRecording(record);
+    final existingSegment = database!
+        .segments(record.id)
+        .where((s) => s.id == segment.id)
+        .firstOrNull;
+    if (existingSegment != null && existingSegment.path != job.localPath) {
+      if (existingSegment.sha256 != segment.sha256 ||
+          existingSegment.sizeBytes != remote.bytes ||
+          existingSegment.sequence != segment.sequence ||
+          existingSegment.startOffsetUs != segment.startOffsetUs ||
+          existingSegment.endOffsetUs != segment.endOffsetUs) {
+        throw StateError(
+          'Restored segment metadata differs from the original.',
+        );
+      }
+      await database!.restoreSegmentFile(
+        segment.id,
+        job.localPath,
+        replaceInvalidExisting: true,
+      );
+    } else {
+      await database!.addReadySegment(
+        SegmentRecord(
+          id: segment.id,
+          recordingId: record.id,
+          sequence: segment.sequence,
+          path: job.localPath,
+          startOffsetUs: segment.startOffsetUs,
+          endOffsetUs: segment.endOffsetUs,
+          sizeBytes: remote.bytes,
+          sha256: remote.sha256,
+        ),
+      );
+    }
+    final indexed = remoteRecordings
+        .where((r) => r.id == record.id && r.isComplete)
+        .firstOrNull;
+    if (indexed != null) {
+      database!.markCaptureComplete(
+        record.id,
+        expectedSegmentCount: indexed.expectedSegmentCount!,
+        endUtc: indexed.endUtc,
+      );
+    }
+    database!.reconcileFinalizedMedia(
+      record.id,
+      captureEnded: activeRecordingId != record.id || !recording,
+    );
+    if (database!.segments(record.id).every((s) => File(s.path).existsSync())) {
+      database!.writeSetting(
+        'removed.${sha256.convert(utf8.encode(record.id))}',
+        false,
+      );
+    }
+    database!.writeSetting(importMarker(job.id), true);
+    notice = 'Downloaded footage is available in your library.';
+  }
+
+  Future<bool> _validateDownloaded(
+    String path, {
+    required RecordingRecord record,
+    required RemoteSegment segment,
+  }) async {
+    late final int width, height;
+    late final double frameRate, durationSeconds;
+    if (Platform.isIOS) {
+      final result = await AppleRecordingEngine.validateFile(path);
+      if (result['playable'] != true ||
+          result['videoCodec'] != 'h264' ||
+          ((result['audioTrackCount'] as num? ?? 0) > 0 &&
+              result['audioCodec'] != 'aac')) {
+        return false;
+      }
+      width = (result['width'] as num).toInt();
+      height = (result['height'] as num).toInt();
+      frameRate = (result['frameRate'] as num).toDouble();
+      durationSeconds =
+          ((result['videoDurationSeconds'] ?? result['durationSeconds']) as num)
+              .toDouble();
+    } else {
+      final info = await MediaProbe(
+        MediaToolchain(ffmpegPath: ffmpegPath, ffprobePath: ffprobePath),
+      ).inspect(path, fullDecode: true, cancellation: _mediaCancellation);
+      if (!info.containerName.split(',').contains('mov') ||
+          info.video.single.codec != 'h264' ||
+          info.audio.any((s) => s.codec != 'aac')) {
+        return false;
+      }
+      width = info.video.single.width;
+      height = info.video.single.height;
+      frameRate = info.video.single.frameRate;
+      final videoDuration = info.videoDuration;
+      if (videoDuration == null) return false;
+      durationSeconds = videoDuration.inMicroseconds / 1000000;
+    }
+    final expectedDuration =
+        (segment.endOffsetUs - segment.startOffsetUs) / 1000000;
+    // Allow rounding of a frame boundary, not a recording with invented duration.
+    final boundaryTolerance = 2 / record.fps + .005;
+    return width == record.width &&
+        height == record.height &&
+        frameRate.isFinite &&
+        (frameRate - record.fps).abs() <= math.max(.1, record.fps * .01) &&
+        durationSeconds.isFinite &&
+        durationSeconds > 0 &&
+        (durationSeconds - expectedDuration).abs() <= boundaryTolerance;
+  }
+
+  Future<void> selectWorkspace(WorkspaceRecord value) async {
+    if (recording || busy || exportPhase != null || _fileShareWork != null) {
+      throw StateError(
+        'Finish recording or the editing export before switching workspaces.',
+      );
+    }
+    workspace = value;
+    _restoreSharedIndex();
+    database!.writeSetting('workspaceId', value.id);
+    if (sharingConfigured(value)) _track(synchronizeLibrary());
+    notifyListeners();
+  }
+
+  Future<void> saveWorkspace(WorkspaceRecord value) async {
+    _location(value.timeZone);
+    if (recording || busy || exportPhase != null || _fileShareWork != null) {
+      throw StateError(
+        'Finish recording or the editing export before changing workspace settings.',
+      );
+    }
+    // Provider IDs currently belong to workspaces, not destination revisions.
+    // Never rebind a persisted job (including a paused, failed or completed one)
+    // to a different folder. Recorded sessions also keep their chosen destination
+    // while final segments are still arriving. A cancelled job cannot be resumed.
+    void requireStableDestination() {
+      final previous = database!.workspaces
+          .where((item) => item.id == value.id)
+          .firstOrNull;
+      String? normalized(String? path) {
+        if (path == null) return null;
+        final result = p.normalize(p.absolute(path));
+        return Platform.isWindows ? result.toLowerCase() : result;
+      }
+
+      if (previous != null &&
+          (normalized(previous.destinationPath) !=
+                  normalized(value.destinationPath) ||
+              previous.storageProviderId != value.storageProviderId ||
+              previous.storageDestinationId != value.storageDestinationId) &&
+          (database!.recordings(workspaceId: value.id).isNotEmpty ||
+              transferDatabase!.list().any(
+                (job) =>
+                    job.providerId == value.id &&
+                    job.status != TransferStatus.cancelled,
+              ) ||
+              _sharedVideoRows().any((r) => r['workspaceId'] == value.id))) {
+        throw StateError(
+          'This workspace already contains recordings or transfers. Create a new workspace to use another sharing folder.',
+        );
+      }
+    }
+
+    requireStableDestination();
+    busy = true;
+    notifyListeners();
+    try {
+      // Complete already-delivered finalisation events before changing configuration.
+      await _pendingSegments;
+      requireStableDestination();
+      _queueRebuilding = true;
+      await transfers!.close();
+      await _transferEvents?.cancel();
+      try {
+        // A segment may have been queued while active transfer I/O was closing.
+        requireStableDestination();
+        final memberIds = {
+          ...value.participantIds,
+          if (identity != null) identity!.participantId,
+        }.toList();
+        final updated = value.copyWith(participantIds: memberIds);
+        final previous = database!.workspaces
+            .where((w) => w.id == updated.id)
+            .firstOrNull;
+        final changed =
+            previous != null &&
+            (previous.destinationPath != updated.destinationPath ||
+                previous.storageProviderId != updated.storageProviderId ||
+                previous.storageDestinationId != updated.storageDestinationId);
+        if (changed) {
+          database!.writeSetting(
+            workspaceSettingKey('remoteIndex', updated.id),
+            null,
+          );
+        }
+        database!.saveWorkspace(updated);
+        workspace = updated;
+        if (changed) _restoreSharedIndex();
+        database!.writeSetting('workspaceId', value.id);
+      } finally {
+        // Even a failed metadata write must leave the original queue recoverable.
+        _buildQueue();
+      }
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  void setCreator(String value) {
+    if (value.trim().isEmpty) throw ArgumentError('Enter a display name.');
+    creatorName = value.trim();
+    database!.writeSetting('creatorName', creatorName);
+    identity = database!.ensureLocalIdentity(
+      displayName: creatorName,
+      deviceName: Platform.isIOS ? 'iPad' : Platform.localHostname,
+      platform: Platform.isWindows
+          ? 'windows'
+          : Platform.isIOS
+          ? 'ipados'
+          : 'test',
+    );
+    notifyListeners();
+  }
+
+  Future<void> shareSavedPart(String path) async {
+    if (!Platform.isIOS) {
+      throw UnsupportedError('Use your workspace sharing folder on Windows.');
+    }
+    await AppleRecordingEngine.shareSavedFile(path);
+  }
+
+  String _sharedFilename(String path) {
+    var name = p
+        .basename(path)
+        .replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1f]'), '_')
+        .replaceAll(RegExp(r'[. ]+$'), '');
+    if (name.isEmpty ||
+        RegExp(
+          r'^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)',
+          caseSensitive: false,
+        ).hasMatch(name)) {
+      name = 'Shared $name';
+    }
+    try {
+      LocalFolderProvider.validateKey(name);
+    } catch (_) {
+      name =
+          'Shared File${p.extension(path).replaceAll(RegExp(r'[^A-Za-z0-9.]'), '').substring(0, math.min(12, p.extension(path).replaceAll(RegExp(r'[^A-Za-z0-9.]'), '').length))}';
+    }
+    return name;
+  }
+
+  Future<String> downloadSharedFile(RemoteFile file) async {
+    final w = workspace!;
+    RemoteRecordingIndex.parseSharedFile(file, providerId: w.id);
+    final keyHash = sha256.convert(utf8.encode(file.key)).toString();
+    final directory = Directory(
+      p.join(support.path, 'shared-files', w.id, keyHash),
+    );
+    await directory.create(recursive: true);
+    var target = p.join(directory.path, _sharedFilename(file.key));
+    if (await File(target).exists()) {
+      if (await File(target).length() == file.bytes &&
+          await sha256File(File(target)) == file.sha256) {
+        return target;
+      }
+      target = p.join(
+        directory.path,
+        'Restored-${const Uuid().v4()}-${_sharedFilename(file.key)}',
+      );
+    }
+    final existing = jobs
+        .where(
+          (j) =>
+              j.direction == TransferDirection.download &&
+              j.providerId == w.id &&
+              j.remoteKey == file.key &&
+              !j.terminal,
+        )
+        .firstOrNull;
+    final job =
+        existing ??
+        transfers!.enqueueDownload(
+          providerId: w.id,
+          remoteKey: file.key,
+          destinationPath: target,
+          expectedFile: file,
+        );
+    await transfers!.awaitCompleted([job.id]);
+    await reconcileDownloads();
+    return job.localPath;
+  }
+
+  Future<void> shareFile(String path) => _startFileShare(path);
+  Future<void> _startFileShare(String path, {String? resumeId}) {
+    if (_shuttingDown) {
+      throw StateError('Open the app again before sharing this file.');
+    }
+    if (_fileShareWork != null) {
+      throw StateError('Finish preparing the current shared file first.');
+    }
+    late final Future<void> work;
+    work = _shareFile(path, resumeId: resumeId).whenComplete(() {
+      _fileShareWork = null;
+      _interruptSharedVideoPreparation();
+    });
+    _fileShareWork = work;
+    return work;
+  }
+
+  Future<void> _shareFile(String path, {String? resumeId}) async {
+    final w = workspace!;
+    if (!sharingConfigured(w)) {
+      throw StateError('Choose a workspace folder in Settings first.');
+    }
+    final displayName = _sharedFilename(path);
+    if (Platform.isIOS && !p.isWithin(support.path, path)) {
+      final original = File(path);
+      final before = await original.stat();
+      final imported = Directory(
+        p.join(support.path, 'imports', const Uuid().v4()),
+      );
+      await imported.create(recursive: true);
+      final copy = File(p.join(imported.path, displayName));
+      try {
+        await original.copy(copy.path);
+        final after = await original.stat();
+        if (before.size != after.size || before.modified != after.modified) {
+          throw StateError(
+            'This file changed while importing. Save it, then choose it again.',
+          );
+        }
+      } on FileSystemException {
+        throw StateError(
+          'This file could not be imported. Check free space and choose it again from Files. The original is unchanged.',
+        );
+      }
+      path = copy.path;
+    }
+    final maximum = _providerFor(w).capabilities.maximumFileBytes;
+    if (maximum != null && await File(path).length() > maximum) {
+      if (!{
+        '.mp4',
+        '.mov',
+        '.mkv',
+        '.webm',
+        '.m4v',
+      }.contains(p.extension(path).toLowerCase())) {
+        throw StateError(
+          'This project file is too large for this destination. Choose another sharing provider; project files cannot be split safely.',
+        );
+      }
+      if (busy ||
+          streamingBusy ||
+          phase == CapturePhase.starting ||
+          recording ||
+          broadcastHealth.active ||
+          exportPhase != null) {
+        throw StateError(
+          'Finish recording, streaming and editing exports before preparing a large shared video. Your original file is unchanged.',
+        );
+      }
+      late final FinishedMediaResult split;
+      late final Map<String, Object?> sharingPlan;
+      _pendingMediaWork++;
+      _preparingFinishedMedia = true;
+      notifyListeners();
+      try {
+        await _cancelEditingRecovery();
+        sharingPlan = await _prepareSharedVideoPlan(
+          path,
+          maximum,
+          resumeId: resumeId,
+        );
+        if (Platform.isIOS) {
+          final operationId = sharingPlan['id'] as String;
+          _nativeFinishedSplitId = operationId;
+          final result = await AppleRecordingEngine.splitFinishedMedia(
+            operationId: operationId,
+            path: path,
+            maximumBytes: maximum,
+            expectedSha256: sharingPlan['sha256'] as String,
+          );
+          final parts = result['parts'] as List;
+          split = FinishedMediaResult(
+            segmented: result['preservedOriginal'] != true,
+            directory: result['directory'] is String
+                ? Directory(result['directory'] as String)
+                : null,
+            manifest: Map<String, Object?>.from(result['manifest'] as Map),
+            parts: [
+              for (final value in parts)
+                FinishedMediaPart(
+                  path: (value as Map)['path'] as String,
+                  sequence: value['index'] as int,
+                  bytes: value['bytes'] as int,
+                  sha256: value['sha256'] as String,
+                  duration: Duration(
+                    microseconds:
+                        ((value['videoDurationSeconds'] as num) * 1000000)
+                            .round(),
+                  ),
+                ),
+            ],
+          );
+        } else {
+          split =
+              await FinishedMediaSegmenter(
+                MediaToolchain(
+                  ffmpegPath: ffmpegPath,
+                  ffprobePath: ffprobePath,
+                ),
+              ).resumeOrSplit(
+                sourcePath: path,
+                destinationDirectory: p.join(
+                  support.path,
+                  'shared-media',
+                  sharingPlan['id'] as String,
+                ),
+                maximumBytes: maximum,
+                cancellation: _mediaCancellation,
+                onProgress: (completed, total) {
+                  notice =
+                      'Preparing video parts · $completed of $total checked';
+                  notifyListeners();
+                },
+              );
+        }
+      } finally {
+        _nativeFinishedSplitId = null;
+        _preparingFinishedMedia = false;
+        _pendingMediaWork--;
+        notifyListeners();
+      }
+      final collectionId = sharingPlan['id'] as String;
+      final existingJobs = jobs;
+      final missing = split.parts
+          .where(
+            (part) => !existingJobs.any(
+              (j) =>
+                  j.providerId == w.id &&
+                  j.remoteKey ==
+                      'shared-files/$collectionId/${p.basename(part.path)}' &&
+                  j.status != TransferStatus.cancelled,
+            ),
+          )
+          .length;
+      if (missing + existingJobs.where((j) => !j.terminal).length >
+          transfers!.maximumPendingJobs) {
+        throw StateError(
+          'Finish some transfers before sharing this many video parts. Your original file and preparation were kept.',
+        );
+      }
+      for (final part in split.parts) {
+        final key = 'shared-files/$collectionId/${p.basename(part.path)}';
+        final existing = existingJobs
+            .where(
+              (j) =>
+                  j.providerId == w.id &&
+                  j.remoteKey == key &&
+                  j.status != TransferStatus.cancelled,
+            )
+            .firstOrNull;
+        if (existing != null) {
+          if (existing.status == TransferStatus.failed) {
+            transfers!.resume(existing.id);
+          }
+          continue;
+        }
+        final baseId = '$collectionId-${part.sequence}';
+        transfers!.enqueueUpload(
+          id: transferDatabase!.get(baseId) == null
+              ? baseId
+              : '$baseId-${newTransferId()}',
+          providerId: w.id,
+          sourcePath: part.path,
+          remoteKey: 'shared-files/$collectionId/${p.basename(part.path)}',
+          metadata: {
+            'schemaVersion': 1,
+            'kind': 'sharedFile',
+            'displayName': p.basename(part.path),
+            'originalDisplayName': displayName,
+            'creatorName': creatorName,
+            if (identity != null) 'creatorId': identity!.participantId,
+            'mediaCollection': {
+              'schemaVersion': 1,
+              'id': collectionId,
+              'sequence': part.sequence,
+              'expectedParts': split.parts.length,
+              'durationUs': part.duration.inMicroseconds,
+            },
+          },
+        );
+      }
+      _sharedVideoQueued(collectionId);
+      notifyListeners();
+      return;
+    }
+    transfers!.enqueueUpload(
+      providerId: w.id,
+      sourcePath: path,
+      remoteKey: 'shared-files/${const Uuid().v4()}/$displayName',
+      metadata: {
+        'schemaVersion': 1,
+        'kind': 'sharedFile',
+        'displayName': displayName,
+        'creatorName': creatorName,
+        if (identity != null) 'creatorId': identity!.participantId,
+      },
+    );
+    notifyListeners();
+  }
+
+  final Map<String, Future<String?>> _thumbnails = {};
+  Future<void> _thumbnailWork = Future.value();
+  Future<String?> thumbnailFor(RecordingRecord recording) {
+    if (_shuttingDown) return Future.value(null);
+    final parts = database!.segments(recording.id);
+    if (parts.isEmpty) return Future.value(null);
+    return _thumbnails.putIfAbsent(recording.id, () {
+      final result = Completer<String?>();
+      _thumbnailWork = _thumbnailWork.then((_) async {
+        try {
+          if (this.recording || broadcastHealth.active) {
+            result.complete(null);
+            _thumbnails.remove(recording.id);
+            return;
+          }
+          if (Platform.isIOS) {
+            result.complete(
+              await AppleRecordingEngine.thumbnail(parts.first.path),
+            );
+            return;
+          }
+          final path = p.join(
+            support.path,
+            'thumbnails',
+            '${parts.first.sha256}.png',
+          );
+          if (await File(path).exists()) {
+            result.complete(path);
+            return;
+          }
+          final value =
+              await MediaThumbnailer(
+                MediaToolchain(
+                  ffmpegPath: ffmpegPath,
+                  ffprobePath: ffprobePath,
+                ),
+              ).create(
+                sourcePath: parts.first.path,
+                destinationPath: path,
+                position: Duration.zero,
+                cancellation: _mediaCancellation,
+              );
+          result.complete(value.path);
+        } catch (_) {
+          result.complete(null);
+        }
+      });
+      return result.future;
+    });
+  }
+
+  bool localCopyRemoved(String id) =>
+      database!.readSetting('removed.${sha256.convert(utf8.encode(id))}') ==
+      true;
+
+  /// Called only by the explicit local-deletion confirmation in recording details.
+  /// Remote provider methods are deliberately not involved.
+  Future<void> deleteLocalRecording(String id) async {
+    if (_fileShareWork != null ||
+        recording ||
+        broadcastHealth.active ||
+        busy ||
+        exportPhase != null) {
+      throw StateError(
+        'Finish recording, streaming and exports before deleting local footage.',
+      );
+    }
+    final record = database!.recording(id);
+    if (record == null ||
+        !record.captureComplete ||
+        !database!.recordingMediaComplete(id)) {
+      throw StateError(
+        'This recording is still finalising or needs recovery. Recover its saved parts before deleting it here.',
+      );
+    }
+    final parts = database!.segments(id);
+    final originals =
+        database!.readSetting('originals.${sha256.convert(utf8.encode(id))}')
+            as List? ??
+        const [];
+    final paths = {
+      for (final p in parts) p.path,
+      for (final entry in originals) (entry as Map)['path'] as String,
+    };
+    if (jobs.any(
+      (job) =>
+          job.status != TransferStatus.completed &&
+          job.status != TransferStatus.cancelled &&
+          (paths.contains(job.localPath) ||
+              (job.metadata['recording'] is Map &&
+                  (job.metadata['recording'] as Map)['id'] == id)),
+    )) {
+      throw StateError(
+        'Finish or cancel this recording’s transfers before deleting its local files.',
+      );
+    }
+    busy = true;
+    notifyListeners();
+    try {
+      await _pendingSegments;
+      final roots = [
+        ...recordingRoots,
+        Directory(p.join(support.path, 'Capture')),
+      ];
+      final protected = [
+        for (final w in database!.workspaces)
+          if (w.destinationPath != null) Directory(w.destinationPath!),
+      ];
+      final grouped = <String, List<LocalMediaFile>>{};
+      for (final part in parts) {
+        final root = roots
+            .where((root) => p.isWithin(root.path, part.path))
+            .firstOrNull;
+        if (root == null) {
+          throw StateError(
+            'This local file is outside the managed recording folders. It was preserved.',
+          );
+        }
+        grouped
+            .putIfAbsent(root.path, () => [])
+            .add(
+              LocalMediaFile(
+                path: part.path,
+                sizeBytes: part.sizeBytes,
+                sha256: part.sha256,
+              ),
+            );
+      }
+      final originals =
+          database!.readSetting('originals.${sha256.convert(utf8.encode(id))}')
+              as List? ??
+          const [];
+      for (final entry in originals) {
+        final value = entry as Map;
+        grouped
+            .putIfAbsent(value['root'] as String, () => [])
+            .add(
+              LocalMediaFile(
+                path: value['path'] as String,
+                sizeBytes: value['sizeBytes'] as int,
+                sha256: value['sha256'] as String,
+                kind: LocalMediaFileKind.recordedOriginal,
+              ),
+            );
+      }
+      final plans =
+          <({LocalMediaRemoval remover, LocalMediaRemovalPlan plan})>[];
+      for (final entry in grouped.entries) {
+        final remover = LocalMediaRemoval(
+          recordingsRoot: Directory(entry.key),
+          protectedRoots: protected,
+        );
+        final plan = await remover.validate(
+          recordingId: id,
+          files: entry.value,
+        );
+        if (!plan.canRemove) throw StateError(plan.refusals.first.reason);
+        plans.add((remover: remover, plan: plan));
+      }
+      if (Platform.isIOS) await AppleRecordingEngine.deleteLocalRecording(id);
+      for (final item in plans) {
+        final result = await item.remover.remove(item.plan);
+        if (!result.completed) {
+          throw StateError(
+            'Some local files changed during deletion and were preserved. Refresh the library to check them.',
+          );
+        }
+      }
+      database!.writeSetting(
+        'removed.${sha256.convert(utf8.encode(id))}',
+        true,
+      );
+      _thumbnails.remove(id);
+      notice =
+          'Local footage removed. Shared files and recording metadata were kept.';
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> recoverLibrary() async {
+    for (final root in [
+      ...recordingRoots,
+      Directory(p.join(support.path, 'Capture')),
+    ]) {
+      if (await root.exists()) await database!.recoverManifests(root);
+    }
+    notice = 'Recovered recording metadata. Existing footage was preserved.';
+    await reconcileDownloads();
+    await _queueFinalManifests();
+    notifyListeners();
+  }
+
+  Future<void> cancelExport() async {
+    _exportCancellation?.cancel();
+    _exportDownloadCancellation?.cancel();
+    if (Platform.isIOS && _nativeExportId != null) {
+      await AppleRecordingEngine.cancelEditingExport(_nativeExportId!);
+    }
+  }
+
+  Future<bool> _availableLocally(String id) async {
+    final record = database!.recording(id);
+    if (record == null || record.status == 'recording') return false;
+    final parts = database!.segments(id);
+    if (parts.isEmpty ||
+        (record.captureComplete && !database!.recordingMediaComplete(id))) {
+      return false;
+    }
+    for (final part in parts) {
+      if (!await File(part.path).exists() ||
+          await sha256File(File(part.path)) != part.sha256) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  String editingFolderLabel(Set<String> ids) {
+    final dates = <String>{
+      for (final id in ids)
+        if (database!.recording(id) != null)
+          dateLabel(database!.recording(id)!.startUtc)
+        else if (remoteRecordings.any((r) => r.id == id))
+          dateLabel(remoteRecordings.firstWhere((r) => r.id == id).startUtc),
+    }.toList()..sort();
+    final date = dates.isEmpty
+        ? dateLabel(DateTime.now().toUtc())
+        : dates.length == 1
+        ? dates.first
+        : '${dates.first} to ${dates.last}';
+    final brand = Brand.exportFolder
+        .replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1f]'), '')
+        .trim();
+    final title = '$date ${brand.isEmpty ? 'Editing export' : brand}';
+    var result = '';
+    for (final rune in title.runes) {
+      final next = result + String.fromCharCode(rune);
+      if (utf8.encode(next).length > 110) break;
+      result = next;
+    }
+    return result.trim().replaceAll(RegExp(r'[ .]+$'), '');
+  }
+
+  Future<String> prepareSelectionForEditing(
+    Set<String> ids,
+    String destination, {
+    String? resumeRequestId,
+  }) async {
+    if (exportPhase != null) {
+      throw StateError('An editing export is already in progress.');
+    }
+    if (recording || broadcastHealth.active) {
+      throw StateError(
+        'Stop recording and streaming before preparing an editing export.',
+      );
+    }
+    if (ids.isEmpty) throw ArgumentError('Choose at least one recording.');
+    await _cancelEditingRecovery();
+    final editingPlan = beginEditingRequest(
+      ids,
+      destination,
+      resumeRequestId: resumeRequestId,
+    );
+    final completion = Completer<void>();
+    _exportCompletion = completion;
+    _exportCancellation = MediaCancellation();
+    _exportDownloadCancellation = CancellationToken();
+    exportPhase = 'Finding footage';
+    notifyListeners();
+    try {
+      final requested = <String>[];
+      for (final id in ids) {
+        final local = database!.recording(id);
+        if (local != null && local.workspaceId != workspace!.id) {
+          throw StateError(
+            'The workspace changed. Select its recordings again.',
+          );
+        }
+        if (await _availableLocally(id)) continue;
+        final shared = remoteRecordings.where((r) => r.id == id).firstOrNull;
+        if (shared == null || !shared.isComplete) {
+          throw StateError(
+            'Some footage is still being shared or is unavailable. Refresh your workspace and try again.',
+          );
+        }
+        exportPhase = 'Downloading missing footage';
+        notifyListeners();
+        requested.addAll(await downloadRecording(shared));
+      }
+      if (requested.isNotEmpty) {
+        await transfers!.awaitCompleted(
+          requested,
+          cancellation: _exportDownloadCancellation,
+        );
+      }
+      await _pendingSegments;
+      await reconcileDownloads();
+      _exportCancellation!.throwIfCancelled();
+      final selected = [
+        for (final id in ids)
+          database!.recording(id) ??
+              (throw StateError(
+                'A download could not be validated. Check Transfers for recovery.',
+              )),
+      ];
+      for (final record in selected) {
+        final shared = remoteRecordings
+            .where((r) => r.id == record.id && r.isComplete)
+            .firstOrNull;
+        if (shared != null) {
+          database!.markCaptureComplete(
+            record.id,
+            expectedSegmentCount: shared.expectedSegmentCount!,
+            endUtc: shared.endUtc,
+          );
+        }
+        if (record.status == 'recording') {
+          throw StateError(
+            'Stop recording before preparing footage for editing.',
+          );
+        }
+        if (record.captureComplete &&
+            !database!.recordingMediaComplete(record.id)) {
+          throw StateError(
+            'Some recording parts are missing. Refresh and download the footage again.',
+          );
+        }
+      }
+      final originals = {for (final r in selected) r.id: r};
+      final sessions = groupExportSessions(
+        [
+          for (final r in selected)
+            r.copyWith(
+              startUtc: r.startUtc.add(
+                Duration(milliseconds: timingAdjustmentMilliseconds(r.id)),
+              ),
+            ),
+        ],
+        segmentsFor: database!.segments,
+        timezone: _location(workspace!.timeZone),
+      );
+      final label = editingFolderLabel(ids);
+      if (sessions.length == 1) {
+        final output = await _prepareEditing(
+          selected,
+          destination,
+          folderName: label,
+          exportIdOverride: childEditingExportId('single'),
+        );
+        completeEditingRequest(output);
+        return output;
+      }
+      if (sessions.length > 99) {
+        throw StateError(
+          'Choose fewer than 100 separate sessions for one export.',
+        );
+      }
+      final batchId = editingPlan['id'] as String;
+      String? batchDirectory;
+      if (!Platform.isIOS) {
+        final type = await FileSystemEntity.type(
+          destination,
+          followLinks: false,
+        );
+        final marker = File(p.join(destination, '.studio-editing-batch.json'));
+        if (type == FileSystemEntityType.notFound) {
+          await Directory(p.dirname(destination)).create(recursive: true);
+          final stage = await Directory(
+            p.dirname(destination),
+          ).createTemp('.editing-batch-');
+          await File(
+            p.join(stage.path, '.studio-editing-batch.json'),
+          ).writeAsString(
+            jsonEncode({'schemaVersion': 1, 'editingRequestId': batchId}),
+            flush: true,
+          );
+          await stage.rename(destination);
+        } else if (type != FileSystemEntityType.directory ||
+            resumeRequestId == null ||
+            !await marker.exists() ||
+            await marker.length() > 4096 ||
+            (jsonDecode(await marker.readAsString())
+                    as Map)['editingRequestId'] !=
+                batchId) {
+          throw StateError(
+            'Choose a new export folder. Only this interrupted export’s own folder can be resumed. Existing files are preserved.',
+          );
+        }
+        batchDirectory = destination;
+      }
+      final completed = <Map<String, Object?>>[];
+      for (var index = 0; index < sessions.length; index++) {
+        _exportCancellation!.throwIfCancelled();
+        final session = sessions[index];
+        final name = 'Session${(index + 1).toString().padLeft(2, '0')}';
+        final output = await _prepareEditing(
+          [for (final r in session.recordings) originals[r.id]!],
+          Platform.isIOS ? '' : p.join(destination, session.folderLabel),
+          batchId: batchId,
+          batchName: label,
+          sessionName: name,
+          exportIdOverride: childEditingExportId('session-$index'),
+        );
+        batchDirectory ??= p.dirname(output);
+        completed.add({
+          'label': session.label,
+          'directory': p.basename(output),
+          'startUtc': session.startUtc.toIso8601String(),
+          'endUtc': session.endUtc.toIso8601String(),
+          'recordingIds': session.recordings.map((r) => r.id).toList(),
+        });
+      }
+      final batchManifest = <String, Object?>{
+        'schemaVersion': 1,
+        'kind': 'editingSessionCollection',
+        'id': batchId,
+        'workspaceTimeZone': workspace!.timeZone,
+        'sessions': completed,
+        'grouping':
+            'Connected capture intervals after manual timing adjustments. Separate sessions retain independent timeline origins.',
+      };
+      await File(p.join(batchDirectory!, 'Sessions.json')).writeAsString(
+        const JsonEncoder.withIndent('  ').convert(batchManifest),
+        flush: true,
+      );
+      database!.saveExport(
+        id: batchId,
+        destinationPath: batchDirectory,
+        manifest: batchManifest,
+      );
+      completeEditingRequest(batchDirectory);
+      return batchDirectory;
+    } catch (_) {
+      interruptEditingRequest();
+      database!.writeSetting('pendingExport', {
+        'state': 'interrupted',
+        'recordings': ids.toList(),
+      });
+      rethrow;
+    } finally {
+      exportPhase = null;
+      _exportCancellation = null;
+      _exportDownloadCancellation = null;
+      _nativeExportId = null;
+      _exportCompletion = null;
+      completion.complete();
+      notifyListeners();
+    }
+  }
+
+  int timingAdjustmentMilliseconds(String id) =>
+      (database!.readSetting('timing.${sha256.convert(utf8.encode(id))}')
+          as int?) ??
+      0;
+  void setTimingAdjustment(String id, double seconds) {
+    if (!seconds.isFinite || seconds.abs() > 3600) {
+      throw ArgumentError('Choose a timing adjustment within one hour.');
+    }
+    database!.writeSetting(
+      'timing.${sha256.convert(utf8.encode(id))}',
+      (seconds * 1000).round(),
+    );
+    notifyListeners();
+  }
+
+  Future<String> _prepareEditing(
+    List<RecordingRecord> selected,
+    String destination, {
+    Duration manualOffset = Duration.zero,
+    String? folderName,
+    String? batchId,
+    String? batchName,
+    String? sessionName,
+    String? exportIdOverride,
+  }) async {
+    if (selected.isEmpty || selected.any((r) => r.status == 'recording')) {
+      throw StateError('Choose completed recordings first.');
+    }
+    final exportId = exportIdOverride ?? const Uuid().v4();
+    _nativeExportId = exportId;
+    database!.writeSetting('pendingExport', {
+      'id': exportId,
+      'recordings': selected.map((r) => r.id).toList(),
+      'state': 'preparing',
+    });
+    final automaticOffsets = <String, Duration>{};
+    final alignmentResults = <Map<String, Object?>>[];
+    final driftEstimates = <String, WaveformDriftEstimate>{};
+    final driftAnchors = <String, Duration>{};
+    if (selected.length > 1 &&
+        database!.readSetting('waveformAlignment') != false) {
+      exportPhase = 'Checking common audio';
+      notifyListeners();
+      final ordered = [...selected]
+        ..sort((a, b) => a.startUtc.compareTo(b.startUtc));
+      final reference = ordered.first;
+      for (final candidate in ordered.skip(1)) {
+        try {
+          _exportCancellation?.throwIfCancelled();
+          final earlier = await _alignRecordings(reference, candidate);
+          if (earlier != null) {
+            final result = earlier.result;
+            final evidence = <String, Object?>{
+              'recordingId': candidate.id,
+              'referenceRecordingId': reference.id,
+              'referenceWindowUtc': earlier.anchorUtc.toIso8601String(),
+              ...result.toJson(),
+            };
+            if (result.accepted && result.suggestedManualAdjustment != null) {
+              automaticOffsets[candidate.id] =
+                  result.suggestedManualAdjustment!;
+              driftAnchors[candidate.id] =
+                  result.candidateAnchor ?? Duration.zero;
+              final later = await _alignRecordings(
+                reference,
+                candidate,
+                late: true,
+              );
+              if (later != null &&
+                  later.anchorUtc.difference(earlier.anchorUtc) >=
+                      const Duration(seconds: 60)) {
+                final drift = WaveformDriftEstimate.fromWindows(
+                  earlier: result,
+                  later: later.result,
+                  windowSeparation: later.anchorUtc.difference(
+                    earlier.anchorUtc,
+                  ),
+                );
+                driftEstimates[candidate.id] = drift;
+                evidence['clockDrift'] = drift.toJson();
+                evidence['laterWindow'] = {
+                  'referenceWindowUtc': later.anchorUtc.toIso8601String(),
+                  ...later.result.toJson(),
+                };
+              }
+            }
+            alignmentResults.add(evidence);
+          }
+        } on MediaCancelled {
+          rethrow;
+        } catch (_) {
+          alignmentResults.add({
+            'recordingId': candidate.id,
+            'accepted': false,
+            'reason':
+                'No reliable common audio was available; clock and manual timing retained.',
+          });
+        }
+      }
+    }
+    final records = [
+      for (final r in selected)
+        ExportRecording(
+          id: r.id,
+          creatorDisplayName: r.creatorName,
+          startUtc: r.startUtc,
+          manualOffset:
+              manualOffset +
+              Duration(milliseconds: timingAdjustmentMilliseconds(r.id)) +
+              (automaticOffsets[r.id] ?? Duration.zero),
+          measuredClockDriftPpm: driftEstimates[r.id]?.partsPerMillion,
+          clockDriftConfidence: driftEstimates[r.id]?.confidence,
+          driftMeasurementInterval: driftEstimates[r.id]?.windowSeparation,
+          clockDriftAnchor: driftAnchors[r.id] ?? Duration.zero,
+          applyMeasuredClockDrift:
+              database!.readSetting('driftCorrection') != false,
+          timingUncertainty: r.timing.uncertaintyUs == null
+              ? null
+              : Duration(microseconds: r.timing.uncertaintyUs!),
+          audioTrackNames: {
+            for (final track in r.audioTracks) track.index: track.name,
+          },
+          segments: [
+            for (final part in database!.segments(r.id))
+              MediaSegment(
+                path: part.path,
+                sequence: part.sequence,
+                closed: true,
+              ),
+          ],
+        ),
+    ];
+    exportPhase = 'Preparing editing files';
+    notifyListeners();
+    try {
+      late final String output;
+      late final Map<String, Object?> manifest;
+      if (Platform.isIOS) {
+        final result = await AppleRecordingEngine.prepareEditingExport({
+          'operationId': exportId,
+          'exportId': exportId,
+          'folderName': ?folderName,
+          'batchId': ?batchId,
+          'batchName': ?batchName,
+          'sessionName': ?sessionName,
+          'recordings': [
+            for (final r in records)
+              {
+                'id': r.id,
+                'creatorDisplayName': r.creatorDisplayName,
+                'startUtc': r.startUtc.toIso8601String(),
+                'manualOffsetSeconds': r.manualOffset.inMicroseconds / 1000000,
+                'timingUncertaintySeconds': r.timingUncertainty == null
+                    ? null
+                    : r.timingUncertainty!.inMicroseconds / 1000000,
+                'measuredClockDriftPpm': r.measuredClockDriftPpm,
+                'clockDriftAnchorSeconds':
+                    r.clockDriftAnchor.inMicroseconds / 1000000,
+                'applyMeasuredClockDrift': r.applyMeasuredClockDrift,
+                'clockDriftConfidence': r.clockDriftConfidence,
+                'driftMeasurementIntervalSeconds':
+                    r.driftMeasurementInterval == null
+                    ? null
+                    : r.driftMeasurementInterval!.inMicroseconds / 1000000,
+                'audioTrackNames': r.audioTrackNames.map(
+                  (k, v) => MapEntry(k.toString(), v),
+                ),
+                'segments': [
+                  for (final part in r.segments)
+                    {
+                      'path': part.path,
+                      'sequence': part.sequence,
+                      'closed': true,
+                    },
+                ],
+              },
+          ],
+        });
+        output = result['directory'] as String;
+        manifest = Map<String, Object?>.from(result['manifest'] as Map);
+      } else {
+        final result =
+            await MediaProcessor(
+              ffmpegPath: ffmpegPath,
+              ffprobePath: ffprobePath,
+              recoveryDirectory: Directory(
+                p.join(support.path, 'editing-recovery'),
+              ),
+            ).prepareExport(
+              ExportRequest(
+                destinationDirectory: destination,
+                recordings: records,
+                exportId: exportId,
+              ),
+              cancellation: _exportCancellation,
+              onProgress: (phase, completed, total) {
+                exportPhase =
+                    '$phase · $completed of $total recordings prepared';
+                notifyListeners();
+              },
+            );
+        output = result.directory.path;
+        manifest = result.manifest;
+      }
+      final enrichedManifest = {
+        ...manifest,
+        'audioAlignment': alignmentResults,
+      };
+      final manifestFile = File(p.join(output, 'Recording Manifest.json'));
+      // This folder was created by this export operation; source footage is never modified.
+      final enrichedFile = File('${manifestFile.path}.enriching');
+      await enrichedFile.writeAsString(
+        const JsonEncoder.withIndent('  ').convert(enrichedManifest),
+        flush: true,
+      );
+      await enrichedFile.rename(manifestFile.path);
+      database!.saveExport(
+        id: exportId,
+        destinationPath: output,
+        manifest: enrichedManifest,
+      );
+      database!.writeSetting('pendingExport', {
+        'id': exportId,
+        'state': 'completed',
+        'directory': output,
+      });
+      return output;
+    } catch (_) {
+      database!.writeSetting('pendingExport', {
+        'id': exportId,
+        'state': 'interrupted',
+      });
+      rethrow;
+    }
+  }
+
+  Future<({WaveformAlignmentResult result, DateTime anchorUtc})?>
+  _alignRecordings(
+    RecordingRecord reference,
+    RecordingRecord candidate, {
+    bool late = false,
+  }) async {
+    final windows =
+        <
+          ({
+            SegmentRecord reference,
+            SegmentRecord candidate,
+            DateTime refStart,
+            DateTime canStart,
+            DateTime overlapStart,
+            Duration length,
+          })
+        >[];
+    for (final refPart in database!.segments(reference.id)) {
+      for (final canPart in database!.segments(candidate.id)) {
+        final refStart = reference.startUtc.add(
+          Duration(microseconds: refPart.startOffsetUs),
+        );
+        final canStart = candidate.startUtc.add(
+          Duration(microseconds: canPart.startOffsetUs),
+        );
+        final refEnd = reference.startUtc.add(
+          Duration(microseconds: refPart.endOffsetUs),
+        );
+        final canEnd = candidate.startUtc.add(
+          Duration(microseconds: canPart.endOffsetUs),
+        );
+        final begin = refStart.isAfter(canStart) ? refStart : canStart;
+        final end = refEnd.isBefore(canEnd) ? refEnd : canEnd;
+        if (end.difference(begin) < const Duration(seconds: 10)) continue;
+        windows.add((
+          reference: refPart,
+          candidate: canPart,
+          refStart: refStart,
+          canStart: canStart,
+          overlapStart: begin,
+          length: end.difference(begin),
+        ));
+      }
+    }
+    if (windows.isEmpty) return null;
+    windows.sort((a, b) => a.overlapStart.compareTo(b.overlapStart));
+    final window = late ? windows.last : windows.first;
+    final analysisStart = late && window.length > const Duration(seconds: 70)
+        ? window.length - const Duration(seconds: 70)
+        : Duration.zero;
+    final expected = window.canStart.difference(window.refStart);
+    final refWindow =
+        analysisStart +
+        Duration(
+          microseconds:
+              (math.max(0, expected.inMicroseconds / 1000000 - 10) * 1000000)
+                  .round(),
+        );
+    final canWindow =
+        analysisStart +
+        Duration(
+          microseconds:
+              (math.max(0, -expected.inMicroseconds / 1000000 - 10) * 1000000)
+                  .round(),
+        );
+    final aligner = WaveformAligner(
+      MediaToolchain(ffmpegPath: ffmpegPath, ffprobePath: ffprobePath),
+    );
+    late final WaveformAlignmentResult result;
+    var actualRefStart = refWindow;
+    if (!Platform.isIOS) {
+      result = await aligner.align(
+        referencePath: window.reference.path,
+        candidatePath: window.candidate.path,
+        expectedOffset: expected,
+        analysisStart: analysisStart,
+        cancellation: _exportCancellation,
+      );
+    } else {
+      final ref = await AppleRecordingEngine.audioSamples(
+        window.reference.path,
+        refWindow.inMicroseconds / 1000000,
+      );
+      _exportCancellation?.throwIfCancelled();
+      final can = await AppleRecordingEngine.audioSamples(
+        window.candidate.path,
+        canWindow.inMicroseconds / 1000000,
+      );
+      actualRefStart = Duration(microseconds: (ref.$2 * 1000000).round());
+      result = await aligner.alignPcm(
+        referenceSamples: ref.$1,
+        candidateSamples: can.$1,
+        sampleRate: 8000,
+        expectedOffset: expected,
+        referenceWindowStart: actualRefStart,
+        candidateWindowStart: Duration(
+          microseconds: (can.$2 * 1000000).round(),
+        ),
+        cancellation: _exportCancellation,
+      );
+    }
+    // Normalize segment-local delay to recording sample-zero before comparing
+    // separate windows. Different segment indexes must not look like clock drift.
+    final correction = Duration(
+      microseconds:
+          window.reference.startOffsetUs - window.candidate.startOffsetUs,
+    );
+    final normalized = WaveformAlignmentResult(
+      accepted: result.accepted,
+      confidence: result.confidence,
+      correlation: result.correlation,
+      peakMargin: result.peakMargin,
+      reason: result.reason,
+      overlap: result.overlap,
+      candidateTimelineOffset: result.candidateTimelineOffset == null
+          ? null
+          : result.candidateTimelineOffset! + correction,
+      suggestedManualAdjustment: result.suggestedManualAdjustment,
+      resolution: result.resolution,
+      referenceAnchor: result.referenceAnchor == null
+          ? null
+          : result.referenceAnchor! +
+                Duration(microseconds: window.reference.startOffsetUs),
+      candidateAnchor: result.candidateAnchor == null
+          ? null
+          : result.candidateAnchor! +
+                Duration(microseconds: window.candidate.startOffsetUs),
+    );
+    return (
+      result: normalized,
+      anchorUtc: normalized.referenceAnchor == null
+          ? window.refStart.add(actualRefStart)
+          : reference.startUtc.add(normalized.referenceAnchor!),
+    );
+  }
+
+  Future<void> shutdown() => _shutdownWork ??= _shutdown();
+
+  Future<void> _shutdown() async {
+    _shuttingDown = true;
+    _clockCancellation?.cancel();
+    _mediaCancellation.cancel();
+    try {
+      await _initializationWork;
+    } catch (_) {
+      error ??=
+          'The workspace could not finish opening. Existing recordings have been kept.';
+    }
+    await _cancelEditingRecovery();
+    await cancelExport();
+    if (_nativeFinishedSplitId != null) {
+      await AppleRecordingEngine.cancelFinishedMediaSplit(
+        _nativeFinishedSplitId!,
+      );
+    }
+    await _exportCompletion?.future;
+    _poll?.cancel();
+    await _engineEvents?.cancel();
+    await _transferEvents?.cancel();
+    await _broadcastChanges?.cancel();
+    await _pollWork;
+    while (_engineTasks.isNotEmpty) {
+      await Future.wait(_engineTasks.toList());
+    }
+    try {
+      await _fileShareWork;
+    } catch (_) {
+      /* Cancellation retains the original file. */
+    }
+    await _pendingSegments;
+    await _thumbnailWork;
+    await _overlayFeeds?.close();
+    _overlayFeeds = null;
+    await broadcast?.dispose();
+    await recorder?.dispose();
+    await transfers?.close();
+    await connections?.close();
+    connections = null;
+    transferDatabase?.close();
+    database?.close();
+  }
+
+  static String messageFor(Object e) {
+    if (e is PlatformException) {
+      return e.message?.trim().isNotEmpty == true
+          ? e.message!
+          : 'Your recording equipment needs attention. Check its connection and permissions.';
+    }
+    if (e is MissingPluginException) {
+      return 'This native feature is unavailable in this installation. Repair the app and try again.';
+    }
+    if (e is ArgumentError) {
+      return e.message?.toString() ??
+          'Check the selected setting and try again.';
+    }
+    if (e is StateError) return e.message;
+    if (e is FormatException) return e.message;
+    if (e is FileSystemException) {
+      return 'The file or folder could not be accessed. Check the drive, available space and permissions. Existing footage has been kept.';
+    }
+    return e.toString().replaceFirst(
+      RegExp(r'^(Unsupported operation|Exception):\s*'),
+      '',
+    );
+  }
+}

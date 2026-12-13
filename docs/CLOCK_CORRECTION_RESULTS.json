@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "host": "Linux shared-media test host",
+  "ffmpegVersion": "7.1.5",
+  "fixture": "96 seconds, 64x64 H.264 at 30 FPS, 48 kHz AAC; known visual/audio pulses at 2 and 92 seconds; nominal candidate clock -500 ppm",
+  "policy": {
+    "confidence": 0.95,
+    "windowSeparationSeconds": 90,
+    "measuredDelaySlopePpm": 500,
+    "durationScale": 1.0005002501250626,
+    "candidateAnchorSeconds": 19.99,
+    "manualOffsetSeconds": 0.01,
+    "correctedEpochShiftSeconds": -0.01
+  },
+  "lateVideoEvent": {
+    "targetSeconds": 92,
+    "beforeSeconds": 91.966667,
+    "afterSeconds": 92,
+    "measurementResolutionSeconds": 0.03333333333333333
+  },
+  "lateAudioEvent": {
+    "targetSeconds": 92,
+    "beforeSeconds": 91.95,
+    "afterSeconds": 92,
+    "measurementResolutionSeconds": 0.005
+  },
+  "correctedPcmFrames": 4608704,
+  "durationNote": "The simulated candidate video is quantized to its original 30 FPS capture cadence. Corrected PCM duration follows that actual source-video duration; it is not forced to the reference container duration.",
+  "originalBytesUnchanged": true,
+  "nativeAppleVerified": false,
+  "longSessionHardwareVerified": false,
+  "arbitraryNonlinearDriftVerified": false
+}

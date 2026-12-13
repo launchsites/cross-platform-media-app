@@ -1,0 +1,10 @@
+name: studio_stream_services
+description: Official Twitch and YouTube public-client authorization and streaming metadata.
+publish_to: none
+resolution: workspace
+environment:
+  sdk: '>=3.12.0 <4.0.0'
+dependencies:
+  crypto: 3.0.8
+dev_dependencies:
+  test: 1.32.0

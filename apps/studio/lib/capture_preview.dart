@@ -1,0 +1,64 @@
+import 'dart:io';
+import 'package:material_ui/material_ui.dart';
+import 'package:studio_platform_bridge/studio_platform_bridge.dart';
+import 'workspace_controller.dart';
+
+/// A display surface only. Capture and source selection stay in the engine.
+class CapturePreview extends StatelessWidget {
+  const CapturePreview({super.key, required this.model});
+  final WorkspaceController model;
+  @override
+  Widget build(BuildContext context) {
+    if (Platform.isIOS && model.recorder?.source != null) {
+      return const UiKitView(viewType: appleCapturePreviewViewType);
+    }
+    final bytes = model.previewBytes;
+    if (bytes != null) {
+      return Center(
+        child: Image.memory(
+          bytes,
+          fit: BoxFit.contain,
+          gaplessPlayback: true,
+          filterQuality: FilterQuality.low,
+          errorBuilder: (context, error, stack) => const Padding(
+            padding: EdgeInsets.all(24),
+            child: Text(
+              'Preview unavailable. Check your selected source.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.white70),
+            ),
+          ),
+        ),
+      );
+    }
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              model.recorder?.source == null
+                  ? Icons.videocam_off_outlined
+                  : Icons.videocam_outlined,
+              size: 48,
+              color: Colors.white54,
+            ),
+            const SizedBox(height: 16),
+            Text(
+              model.recorder?.source?.name ?? 'Choose what you want to record',
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.white, fontSize: 18),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Only your selected source will be captured',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.white60, fontSize: 13),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

@@ -1,0 +1,94 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:studio_app/main.dart';
+import 'package:studio_app/workspace_controller.dart';
+import 'package:studio_database/studio_database.dart';
+import 'package:studio_design_system/studio_design_system.dart';
+import 'package:studio_storage/studio_storage.dart';
+
+void main() {
+  testWidgets(
+    'Select day includes every visible remote-only recording on that date',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final directory = Directory.systemTemp.createTempSync(
+        'studio-library-selection-',
+      );
+      final database = StudioDatabase.open('${directory.path}/metadata.sqlite');
+      final workspace = WorkspaceRecord(id: 'friends', name: 'Friends');
+      database.saveWorkspace(workspace);
+      database.writeSetting('onboardingComplete', true);
+      final model = CachedLibraryTestController()
+        ..database = database
+        ..workspace = workspace
+        ..loading = false;
+      // This fixture never initializes an engine/queue or any background work.
+      // Synchronous cleanup avoids awaiting framework-zone futures in teardown.
+      addTearDown(() {
+        database.close();
+        model.dispose();
+        directory.deleteSync(recursive: true);
+      });
+      RemoteRecording remote(String id, String creator, DateTime start) =>
+          RemoteRecording(
+            id: id,
+            creatorName: creator,
+            sourceName: 'Gameplay $id',
+            startUtc: start,
+            endUtc: start.add(const Duration(minutes: 5)),
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            segments: const [],
+            hasGaps: false,
+          );
+      model.remoteRecordings = [
+        remote('one', 'Player One', DateTime.utc(2026, 12, 2, 16)),
+        remote('two', 'Player Two', DateTime.utc(2026, 12, 2, 17)),
+        remote('other-day', 'Player Three', DateTime.utc(2026, 12, 3, 10)),
+      ];
+      expect(model.library(), isEmpty);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: StudioTokens.theme(Brightness.light),
+          home: WorkspaceShell(
+            model: model,
+            appearance: ThemeMode.light,
+            onAppearance: (_) {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(NavigationRail),
+          matching: find.text('Library'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Select day'), findsNWidgets(2));
+      final olderDay = find.widgetWithText(TextButton, 'Select day').last;
+      await tester.ensureVisible(olderDay);
+      await tester.tap(olderDay);
+      await tester.pumpAndSettle();
+      expect(find.text('Prepare 2 for editing'), findsOneWidget);
+      final selected = tester
+          .widgetList<Checkbox>(find.byType(Checkbox))
+          .where((checkbox) => checkbox.value == true);
+      expect(selected, hasLength(2));
+      expect(tester.takeException(), isNull);
+    },
+  );
+}
+
+/// Test-only UI fixture: retain an already-loaded last-known index while the
+/// user navigates. Real provider refresh/cache behavior has separate tests.
+class CachedLibraryTestController extends WorkspaceController {
+  @override
+  Future<void> synchronizeLibrary() async {}
+}

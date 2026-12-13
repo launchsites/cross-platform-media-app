@@ -1,0 +1,204 @@
+{
+  "reviewedAt": "2026-12-03",
+  "obsVersion": "33.0.3",
+  "websocketCommit": "e28f84975984340e84fc4879cfc05741cc0afde1",
+  "releaseApi": "https://api.github.com/repos/obsproject/obs-studio/releases/tags/33.0.3",
+  "archive": {
+    "url": "https://github.com/obsproject/obs-studio/releases/download/33.0.3/OBS-Studio-33.0.3-Windows-x64.zip",
+    "sha256": "18a68c325adbda6f6082d5281021a8d1e35a6432842800618e8690b71925c107"
+  },
+  "sources": [
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-websocket/e28f84975984340e84fc4879cfc05741cc0afde1/docs/generated/protocol.json",
+      "sha256": "042e8c42da2dfd6d78fa0f695b2b59495d8254d5fe718b0f20d0e2e6f58a6993"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-websocket/e28f84975984340e84fc4879cfc05741cc0afde1/src/Config.cpp",
+      "sha256": "60ae1ca7a4dd7bd93e7600621f32805e95f18b63df4fe957fc0ced67f6296d5f"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-websocket/e28f84975984340e84fc4879cfc05741cc0afde1/src/websocketserver/WebSocketServer.cpp",
+      "sha256": "ede7a24eb2a3dea5e994fca33ae7374d38ca9ddc6224724f5fb4a6de2a0b1f8c"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/frontend/utility/AdvancedOutput.cpp",
+      "sha256": "3c8d2746e6282b217f61505b38c7da351ad02622d2a23d0544eb78a8148d9ab1"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/frontend/obs-main.cpp",
+      "sha256": "cd225c31c28071455b3ab7dbe8dada2d89b08399828309b912bffe2838cce0b6"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/plugins/win-capture/game-capture.c",
+      "sha256": "05c89e864d670803caf33483b1a2282e88b3d8166582fd93401a6c79e51056b0"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/plugins/win-capture/window-capture.c",
+      "sha256": "c7a41698535faa8b517ea10156d1849a3e9e69a8649bb4f5224a0d86342c1682"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/plugins/win-capture/duplicator-monitor-capture.c",
+      "sha256": "2e7df6bd7a67907dae6bf9455ddcce445daac71d4d0a5b0207f803a9795eac50"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/plugins/win-dshow/win-dshow.cpp",
+      "sha256": "114cffa40feb3cb99a39a41d56c848b06095742e37eb721e364f8073503d36f3"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/plugins/win-wasapi/win-wasapi.cpp",
+      "sha256": "90805b631aba6d9925306824e485869276b70a285d222cc3f46a9554a31273b1"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/libobs/util/windows/window-helpers.c",
+      "sha256": "c07bc5991d06f7768ba35683e0c2f664d27b2d0b17d94d69ff4b2859f0784bb5"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/libobs/util/windows/window-helpers.h",
+      "sha256": "23551ec6f99ca1223169c4d4b057a42b91267b7deaf1c2f8efb013445b6691a1"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-websocket/e28f84975984340e84fc4879cfc05741cc0afde1/src/eventhandler/EventHandler_Outputs.cpp",
+      "sha256": "e11861bcfb64f9a831abc03a278d9c835b349165298cccac2519469e968ec90b"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-websocket/e28f84975984340e84fc4879cfc05741cc0afde1/src/requesthandler/RequestHandler_Record.cpp",
+      "sha256": "5a241839ec164274431151a67fe402fe303cd7722ca43fb4f3bcbd3f72175c52"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/plugins/obs-ffmpeg/obs-ffmpeg-mux.c",
+      "sha256": "0b1a7553c5ee961673da6e8a602f50d6c0b9a5feac8018c3c307c15b89e63d0a"
+    },
+    {
+      "url": "https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew",
+      "sha256": "f11856c32e649e8959c8d4c3f56f0cde1e23559e0b133a7ba7fd7138773f59c0"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/libobs/obs.h",
+      "sha256": "a89a6b1505a9876f35d94f2a2c8b154a3627c8fc323ce9f6ad3bfb8ec8f53eaf"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/libobs/obs-data.h",
+      "sha256": "2d9e4831b2b81050f6e881b0da7401a50526d29c12f271089c227e3f4a216253"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/libobs/obs-source.c",
+      "sha256": "7e3317fdd6e95aa61a2e9d5e8c756e84250ffb5e1880e984a50da82b2b4c0927"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/plugins/obs-filters/compressor-filter.c",
+      "sha256": "1d8acbf2210986b083f5ee8876061ea57e8a4471c5a5488ef81dc08bcdc8643a"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/plugins/obs-filters/limiter-filter.c",
+      "sha256": "5c5508bd8cd70fb75fab389d7a0f3d19145e3f06ed6c8a2fa8562045782f4b3a"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/plugins/obs-filters/noise-suppress-filter.c",
+      "sha256": "1ac361b6b3afc712e0567749a95e27122d40afef2342393af4873936a2bbc33d"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-websocket/e28f84975984340e84fc4879cfc05741cc0afde1/src/utils/Obs_VolumeMeter.cpp",
+      "sha256": "9b27c3d1656b3b09e8ae2aa654a21b0689873adb0fc0e70adc276751d5734f4b"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-websocket/e28f84975984340e84fc4879cfc05741cc0afde1/src/requesthandler/RequestHandler_Inputs.cpp",
+      "sha256": "93bb9b4dff8f43accdfe48f358b6e92a71e0a41938a8a8d649bb0ca1a6a2ea31"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/shared/obs-scripting/obslua/obslua.i",
+      "sha256": "ccb7b64d10a12cc4131374a65c595c448f6f50b678f2f51fb017e26ce6de0af2"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/plugins/frontend-tools/scripts.cpp",
+      "sha256": "ca906417c91e27dac452256c8984dec24b1ea9446215876d9ddb5ee675050977"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/frontend/widgets/OBSBasic_SceneCollections.cpp",
+      "sha256": "fd060ec6efd414b06102faf6b0dcb7a3da2b38e616a139d673123b3f8b24a7fd"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/frontend/widgets/OBSBasic.cpp",
+      "sha256": "bf42090d85df7a7cb43715206337e838dde1fef50b07ca222277ffcb7b3a9552"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/frontend/OBSApp.cpp",
+      "sha256": "57ea335292e621f8edfd7dcf7c71a1465b5d39f5d6dad179dac0f6936e87c1f7"
+    },
+    {
+      "url": "https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata",
+      "sha256": "14a6295b492de63b3b604c834b7fde41edd626ac07182f1d014640cb25274fd6"
+    },
+    {
+      "url": "https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptunprotectdata",
+      "sha256": "3e62285046ae24b2a348647436523fb623d0712b6c7c3c90b8bf0f8c75672ad0"
+    },
+    {
+      "url": "https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdiskfreespaceexw",
+      "sha256": "3d9e30fb0134429dfdb03630f39ac989070a8e5fe47b64a851f1fb4fc10167bf"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/shared/obs-scripting/obs-scripting-lua.c",
+      "sha256": "a2f15030df0bb8ffed113841764617e822f7e661c91fefaedd8743b8d80c4551"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/shared/obs-scripting/obs-scripting-lua.h",
+      "sha256": "296826e319e7f28eab16e37649db799e7f995fc43119066590467b2996610745"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/shared/obs-scripting/obs-scripting-lua-frontend.c",
+      "sha256": "2b09d6acabbeae689ddc534ba0546a4eea1c02acf95dde7c994c682d2ffeb3c5"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/libobs/callback/calldata.h",
+      "sha256": "ff17692b20cd9bcfd0e40bb01befaa868471434c19ec0d04f08ce86a4e0edec4"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/libobs/callback/signal.h",
+      "sha256": "9de0e2eb85261321efde9a18933c0a77e3cd96113f344b49963fdfc34bef3e6e"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/frontend/OBSStudioAPI.cpp",
+      "sha256": "81af9e0c386ecf1bc781e3f44adab3f6d589c44109073bb70a5f62a7b78037b8"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/frontend/widgets/OBSBasic_Recording.cpp",
+      "sha256": "da60bebe65c6268c2d6a615081c622ee115c305bbd7132a77b153976f4a24b38"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/frontend/utility/BasicOutputHandler.cpp",
+      "sha256": "5bd3ece27d08e9f19aaeccba87607653ddeceaa1584befd5e10aaef96ebdcbd2"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/frontend/widgets/OBSBasic_Streaming.cpp",
+      "sha256": "17dd1c792399d0f1255b6f15f4230f4e481c625ef3f6f182c0fa72f3e7179d13"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/libobs/obs-encoder.c",
+      "sha256": "8a91448ca702eed28590bc5836b47924075cc8832554a5de3e5812ce63616083"
+    },
+    {
+      "url": "https://luajit.org/ext_ffi_api.html",
+      "sha256": "8e5b89881457b2e280c9cc841e25427696319c27dc8586b510e19c3c4f92afa0"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/swig/swig/v4.3.1/Lib/lua/luarun.swg",
+      "sha256": "070e2aeae2b37f8cf67083f842ac816dfd577b62fe77a9a798044c655260b5bd"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/libobs/util/base.c",
+      "sha256": "0b1e1dda6875bd9aaf01c68723a876b0729ec8ae5447aaf2d8584ad151d25f5f"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/libobs/util/base.h",
+      "sha256": "ac7518e37fbd34ab6e4a95d27b200ef01d8a894214ee273fa948fcc5a783cf49"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/libobs/obs.c",
+      "sha256": "f6c2cd4a44d2bb21105fb81ca254e425d2e90fb151e46eee996d179d1f8482d4"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/obsproject/obs-studio/33.0.3/libobs/util/config-file.c",
+      "sha256": "3dea5db9604a109b662b59f1e3af4df78bade382651beaddd216f2179f05905e"
+    }
+  ]
+}

@@ -1,0 +1,797 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:async';
+
+import 'package:crypto/crypto.dart';
+import 'package:path/path.dart' as p;
+import 'package:studio_storage/studio_storage.dart';
+import 'package:studio_telegram/studio_telegram.dart';
+import 'package:test/test.dart';
+
+import 'support.dart';
+
+void main() {
+  late Directory root;
+  late TestTdHost host;
+  late TelegramAccount account;
+  late TelegramStorageProvider provider;
+  late File source;
+  final accounts = <TelegramAccount>[];
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('studio-telegram-provider-');
+    host = TestTdHost(Directory(p.join(root.path, 'sender')));
+    account = await openTestAccount(host, TestSecrets());
+    accounts.add(account);
+    provider = TelegramStorageProvider(
+      id: 'sender-workspace',
+      account: account,
+      chatId: -100100,
+      workDirectory: Directory(p.join(root.path, 'work')),
+      operationTimeout: const Duration(seconds: 5),
+    );
+    source = await File(
+      p.join(root.path, 'ordinary.mp4'),
+    ).writeAsBytes(List.generate(700000, (i) => i % 251));
+  });
+  tearDown(() async {
+    for (final a in accounts.reversed) {
+      await a.close();
+    }
+    accounts.clear();
+    await root.delete(recursive: true);
+  });
+  Future<RemoteFile> upload({CancellationToken? cancellation}) =>
+      provider.upload(
+        sourcePath: source.path,
+        key: 'capture/Part000.mp4',
+        cancellation: cancellation ?? CancellationToken(),
+        onProgress: (_) {},
+        metadata: {
+          'schemaVersion': 1,
+          'kind': 'sharedFile',
+          'displayName': 'Gameplay.mp4',
+        },
+      );
+
+  test(
+    'confirmed ordinary documents and readable JSON survive independent peer indexing and exact download',
+    () async {
+      final progress = <TransferProgress>[];
+      final remote = await provider.upload(
+        sourcePath: source.path,
+        key: 'capture/Part000.mp4',
+        cancellation: CancellationToken(),
+        onProgress: progress.add,
+        metadata: {
+          'schemaVersion': 1,
+          'kind': 'sharedFile',
+          'displayName': 'Gameplay.mp4',
+        },
+      );
+      expect(remote.sha256, await sha256File(source));
+      expect(progress.last.transferredBytes, await source.length());
+      expect(host.cloud.messages, hasLength(2));
+      expect(provider.capabilities.independentIntegrityVerification, isFalse);
+      final sendRequests = host.requests.where(
+        (r) => r['@type'] == 'sendMessage',
+      );
+      expect(
+        sendRequests.every(
+          (r) =>
+              (r['input_message_content'] as Map)['@type'] ==
+              'inputMessageDocument',
+        ),
+        isTrue,
+      );
+      expect(
+        sendRequests.every(
+          (r) =>
+              (((r['input_message_content'] as Map)['document'])
+                  as Map)['disable_content_type_detection'] ==
+              true,
+        ),
+        isTrue,
+      );
+      final jsonId = host.cloud.names.keys.singleWhere(
+        (id) => host.cloud.names[id]!.endsWith('.json'),
+      );
+      final envelope =
+          jsonDecode(utf8.decode(host.cloud.bytes[jsonId]!)) as Map;
+      expect(envelope['kind'], 'studioTelegramFile');
+      expect((envelope['file'] as Map)['key'], remote.key);
+      final receiverHost = TestTdHost(
+        Directory(p.join(root.path, 'receiver')),
+        cloud: host.cloud,
+      )..readOnly = true;
+      final receiverAccount = await openTestAccount(
+        receiverHost,
+        TestSecrets(),
+      );
+      accounts.add(receiverAccount);
+      final receiver = TelegramStorageProvider(
+        id: 'independent-receiver-workspace',
+        account: receiverAccount,
+        chatId: -100100,
+        workDirectory: Directory(p.join(root.path, 'receiver-work')),
+      );
+      final listed = await receiver.list().toList();
+      expect(listed.single.providerId, 'independent-receiver-workspace');
+      expect(listed.single.sha256, remote.sha256);
+      final target = p.join(root.path, 'downloaded.mp4');
+      await receiver.download(
+        key: remote.key,
+        destinationPath: target,
+        cancellation: CancellationToken(),
+        onProgress: (_) {},
+      );
+      expect(await File(target).readAsBytes(), await source.readAsBytes());
+      final chunks = receiverHost.requests
+          .where((r) => r['@type'] == 'downloadFile' && r['file_id'] != jsonId)
+          .toList();
+      expect(chunks.map((r) => r['offset']), [0, 262144, 524288]);
+      expect(await source.exists(), isTrue);
+      expect(host.requests.any((r) => r['@type'] == 'deleteMessages'), isFalse);
+    },
+  );
+
+  test(
+    'partial publication retries reconcile acknowledged media without a duplicate document',
+    () async {
+      host.failIndexSendOnce = true;
+      await expectLater(
+        upload(),
+        throwsA(
+          isA<ProviderFailure>().having(
+            (e) => e.retryable,
+            'retryable',
+            isTrue,
+          ),
+        ),
+      );
+      expect(host.cloud.messages, hasLength(1));
+      final reopened = TelegramStorageProvider(
+        id: 'sender-workspace',
+        account: account,
+        chatId: -100100,
+        workDirectory: provider.workDirectory,
+      );
+      final remote = await reopened.upload(
+        sourcePath: source.path,
+        key: 'capture/Part000.mp4',
+        cancellation: CancellationToken(),
+        onProgress: (_) {},
+        metadata: {
+          'schemaVersion': 1,
+          'kind': 'sharedFile',
+          'displayName': 'Gameplay.mp4',
+        },
+      );
+      expect(host.cloud.messages, hasLength(2));
+      expect((await reopened.list().toList()).single.sha256, remote.sha256);
+      await upload();
+      expect(host.cloud.messages, hasLength(2));
+      expect(await source.length(), 700000);
+    },
+  );
+
+  test(
+    'native file updates preceding stale download responses retain completed and range state',
+    () async {
+      final remote = await upload();
+      final receiverHost = TestTdHost(
+        Directory(p.join(root.path, 'receiver')),
+        cloud: host.cloud,
+      )..staleDownloadResponses = true;
+      final receiverAccount = await openTestAccount(
+        receiverHost,
+        TestSecrets(),
+      );
+      accounts.add(receiverAccount);
+      final receiver = TelegramStorageProvider(
+        id: 'receiver',
+        account: receiverAccount,
+        chatId: -100100,
+        workDirectory: Directory(p.join(root.path, 'receiver-work')),
+        operationTimeout: const Duration(seconds: 2),
+      );
+      final target = p.join(root.path, 'outdated-response.mp4');
+      await receiver.download(
+        key: remote.key,
+        destinationPath: target,
+        cancellation: CancellationToken(),
+        onProgress: (_) {},
+      );
+      expect(await sha256File(File(target)), remote.sha256);
+      expect(receiverHost.requests.any((r) => r['@type'] == 'getFile'), isTrue);
+    },
+  );
+
+  test(
+    'a cancelled queued cache reader never cancels another reader native download',
+    () async {
+      final remote = await upload();
+      final receiverHost = TestTdHost(
+        Directory(p.join(root.path, 'receiver')),
+        cloud: host.cloud,
+      );
+      final receiverAccount = await openTestAccount(
+        receiverHost,
+        TestSecrets(),
+      );
+      accounts.add(receiverAccount);
+      final receiver = TelegramStorageProvider(
+        id: 'receiver',
+        account: receiverAccount,
+        chatId: -100100,
+        workDirectory: Directory(p.join(root.path, 'receiver-work')),
+      );
+      final entered = Completer<void>(), release = Completer<void>();
+      final firstToken = CancellationToken(
+        beforeBytes: (bytes) async {
+          if (bytes >= 256 * 1024 && !entered.isCompleted) {
+            entered.complete();
+            await release.future;
+          }
+        },
+      );
+      final first = receiver.download(
+        key: remote.key,
+        destinationPath: p.join(root.path, 'first.mp4'),
+        cancellation: firstToken,
+        onProgress: (_) {},
+      );
+      try {
+        await entered.future.timeout(const Duration(seconds: 3));
+        final secondToken = CancellationToken();
+        final second = receiver.download(
+          key: remote.key,
+          destinationPath: p.join(root.path, 'second.mp4'),
+          cancellation: secondToken,
+          onProgress: (_) {},
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        secondToken.cancel();
+        await expectLater(second, throwsA(isA<TransferCancellation>()));
+        expect(await File(p.join(root.path, 'second.mp4')).exists(), isFalse);
+        release.complete();
+        await first;
+        expect(
+          await sha256File(File(p.join(root.path, 'first.mp4'))),
+          remote.sha256,
+        );
+        final mediaId = host.cloud.names.keys.singleWhere(
+          (id) => host.cloud.names[id] == 'Part000.mp4',
+        );
+        expect(
+          receiverHost.requests.where(
+            (r) => r['@type'] == 'downloadFile' && r['file_id'] == mediaId,
+          ),
+          hasLength(3),
+        );
+        expect(
+          receiverHost.requests.where(
+            (r) =>
+                r['@type'] == 'cancelDownloadFile' && r['file_id'] == mediaId,
+          ),
+          hasLength(1),
+        );
+      } finally {
+        if (!release.isCompleted) release.complete();
+        await first;
+      }
+    },
+  );
+
+  test(
+    'generation byte pacing cancels before publication and leaves original intact',
+    () async {
+      var fed = 0;
+      late CancellationToken cancellation;
+      cancellation = CancellationToken(
+        beforeBytes: (bytes) async {
+          fed += bytes;
+          if (fed >= 65536) cancellation.cancel();
+        },
+        bytesPerSecond: () => 64000,
+      );
+      final hash = await sha256File(source);
+      await expectLater(
+        upload(cancellation: cancellation),
+        throwsA(isA<TransferCancellation>()),
+      );
+      expect(host.requests.any((r) => r['@type'] == 'sendMessage'), isFalse);
+      expect(
+        host.requests.any((r) => r['@type'] == 'cancelPreliminaryUploadFile'),
+        isTrue,
+      );
+      expect(host.cloud.messages, isEmpty);
+      expect(await sha256File(source), hash);
+    },
+  );
+
+  test(
+    'normal native generation-stop before finish acknowledgement is not a failure',
+    () async {
+      host.beforeRequest = (q) {
+        if (q['@type'] == 'finishFileGeneration' && q['error'] == null) {
+          host.update({
+            '@type': 'updateFileGenerationStop',
+            'generation_id': q['generation_id'],
+          });
+        }
+      };
+      expect((await upload()).bytes, 700000);
+      expect(host.cloud.messages, hasLength(2));
+    },
+  );
+
+  test(
+    'full preliminary payload confirmation precedes dispatch without requiring completed-message flag',
+    () async {
+      host.withholdUploadPayload = true;
+      final sending = upload();
+      final deadline = DateTime.now().add(const Duration(seconds: 3));
+      while (host.completedGeneration.isEmpty) {
+        if (DateTime.now().isAfter(deadline))
+          fail('Native generation did not finish.');
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 75));
+      expect(host.requests.any((r) => r['@type'] == 'sendMessage'), isFalse);
+      final fileId = host.completedGeneration.single;
+      final file = host.files[fileId]!;
+      expect((file['remote'] as Map)['is_uploading_completed'], isFalse);
+      file['remote'] = {...(file['remote'] as Map), 'uploaded_size': 700000};
+      host.withholdUploadPayload = false;
+      host.update({'@type': 'updateFile', 'file': file});
+      expect((await sending).bytes, 700000);
+      expect(host.cloud.messages, hasLength(2));
+    },
+  );
+
+  test(
+    'a fully cached generated file can retry without another generation-start update',
+    () async {
+      host.reuseGeneratedFiles = true;
+      host.failNextDocumentSend = true;
+      await expectLater(upload(), throwsA(isA<ProviderFailure>()));
+      expect(host.cloud.messages, isEmpty);
+      final generationStarts = host.requests
+          .where((r) => r['@type'] == 'finishFileGeneration')
+          .length;
+      final remote = await upload();
+      expect(remote.bytes, 700000);
+      expect(host.cloud.messages, hasLength(2));
+      expect(
+        host.requests.where((r) => r['@type'] == 'finishFileGeneration'),
+        hasLength(generationStarts + 1),
+        reason:
+            'Only the new metadata document requires generation; the media bytes were cached.',
+      );
+    },
+  );
+
+  test(
+    'persistent SQLite transfer queue recovers a paused Telegram upload with confirmed real byte progress',
+    () async {
+      final path = p.join(root.path, 'transfers.sqlite');
+      var database = TransferDatabase.open(path);
+      var queue = TransferQueue(
+        database: database,
+        providers: {provider.id: provider},
+      );
+      final job = queue.enqueueUpload(
+        id: 'durable-telegram-part',
+        providerId: provider.id,
+        sourcePath: source.path,
+        remoteKey: 'capture/Part000.mp4',
+        metadata: {
+          'schemaVersion': 1,
+          'kind': 'sharedFile',
+          'displayName': 'Gameplay.mp4',
+        },
+      );
+      queue.pause(job.id);
+      await queue.close();
+      database.close();
+      database = TransferDatabase.open(path);
+      queue = TransferQueue(
+        database: database,
+        providers: {provider.id: provider},
+      );
+      try {
+        queue.recoverInterrupted();
+        expect(database.get(job.id)!.status, TransferStatus.paused);
+        queue.resume(job.id);
+        queue.start();
+        await queue.awaitCompleted([
+          job.id,
+        ], timeout: const Duration(seconds: 10));
+        final completed = database.get(job.id)!;
+        expect(completed.transferredBytes, await source.length());
+        expect(completed.remoteFile!.sha256, await sha256File(source));
+        expect(host.cloud.messages, hasLength(2));
+        expect(await source.exists(), isTrue);
+      } finally {
+        await queue.close();
+        database.close();
+      }
+    },
+  );
+
+  test(
+    'signed-out account waits for its actual ready event without spending retry attempts',
+    () async {
+      host.nextErrorCode = 401;
+      host.nextErrorMessage = 'SESSION_EXPIRED';
+      await expectLater(
+        provider.checkAvailable(),
+        throwsA(
+          isA<ProviderFailure>().having(
+            (e) => e.requiresAuthentication,
+            'explicit account event required',
+            isTrue,
+          ),
+        ),
+      );
+      host.auth('authorizationStateWaitPhoneNumber');
+      final database = TransferDatabase.open(
+        p.join(root.path, 'auth-transfers.sqlite'),
+      );
+      final queue = TransferQueue(
+        database: database,
+        providers: {provider.id: provider},
+        maximumAttempts: 1,
+        baseRetryDelay: const Duration(milliseconds: 1),
+      );
+      try {
+        final job = queue.enqueueUpload(
+          providerId: provider.id,
+          sourcePath: source.path,
+          remoteKey: 'capture/Part000.mp4',
+          id: 'login-required',
+          metadata: {
+            'schemaVersion': 1,
+            'kind': 'sharedFile',
+            'displayName': 'Gameplay.mp4',
+          },
+        );
+        queue.start();
+        final deadline = DateTime.now().add(const Duration(seconds: 3));
+        while (database.get(job.id)!.status !=
+            TransferStatus.waitingForProvider) {
+          if (DateTime.now().isAfter(deadline))
+            fail('Account authentication wait was not persisted.');
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        final waiting = database.get(job.id)!;
+        expect(waiting.attempts, 0);
+        expect(waiting.nextAttemptUtc, isNull);
+        expect(waiting.status, TransferStatus.waitingForProvider);
+        expect(host.cloud.messages, isEmpty);
+        host.auth('authorizationStateReady');
+        queue.providerAvailable(provider.id);
+        await queue.awaitCompleted([
+          job.id,
+        ], timeout: const Duration(seconds: 5));
+        expect(database.get(job.id)!.attempts, 1);
+        expect(
+          database.get(job.id)!.remoteFile!.sha256,
+          await sha256File(source),
+        );
+        expect(host.cloud.messages, hasLength(2));
+      } finally {
+        await queue.close();
+        database.close();
+      }
+    },
+  );
+
+  test(
+    'same-length source mutation during generation is rejected before send',
+    () async {
+      var mutated = false;
+      final token = CancellationToken(
+        beforeBytes: (_) async {
+          if (!mutated) {
+            mutated = true;
+            await source.writeAsBytes(List.filled(700000, 42), flush: true);
+          }
+        },
+      );
+      await expectLater(
+        upload(cancellation: token),
+        throwsA(isA<ProviderFailure>()),
+      );
+      expect(host.cloud.messages, isEmpty);
+      expect(host.requests.any((r) => r['@type'] == 'sendMessage'), isFalse);
+    },
+  );
+
+  test(
+    'removed original is unavailable even when its metadata message remains',
+    () async {
+      final remote = await upload();
+      final originalId = host.cloud.messages.entries
+          .singleWhere(
+            (e) =>
+                !(((e.value['content'] as Map)['caption'] as Map)['text']
+                        as String)
+                    .startsWith('Studio index'),
+          )
+          .key;
+      host.cloud.messages.remove(originalId);
+      expect(await provider.list().toList(), isEmpty);
+      expect(await provider.metadata(remote.key), isNull);
+      await expectLater(
+        provider.download(
+          key: remote.key,
+          destinationPath: p.join(root.path, 'missing.mp4'),
+          cancellation: CancellationToken(),
+          onProgress: (_) {},
+        ),
+        throwsA(isA<ProviderFailure>()),
+      );
+      expect(await source.exists(), isTrue);
+    },
+  );
+
+  test(
+    'corrupt downloaded bytes fail SHA validation and never replace another local file',
+    () async {
+      final remote = await upload();
+      final dataId = host.cloud.names.keys.singleWhere(
+        (id) => host.cloud.names[id] == 'Part000.mp4',
+      );
+      host.cloud.bytes[dataId] = List.filled(700000, 99);
+      final receiverHost = TestTdHost(
+        Directory(p.join(root.path, 'receiver')),
+        cloud: host.cloud,
+      );
+      final receiverAccount = await openTestAccount(
+        receiverHost,
+        TestSecrets(),
+      );
+      accounts.add(receiverAccount);
+      final receiver = TelegramStorageProvider(
+        id: 'receiver',
+        account: receiverAccount,
+        chatId: -100100,
+        workDirectory: Directory(p.join(root.path, 'receiver-work')),
+      );
+      final target = p.join(root.path, 'corrupt.mp4');
+      await expectLater(
+        receiver.download(
+          key: remote.key,
+          destinationPath: target,
+          cancellation: CancellationToken(),
+          onProgress: (_) {},
+        ),
+        throwsA(isA<ProviderFailure>()),
+      );
+      expect(await File(target).exists(), isFalse);
+      final occupied = await File(
+        p.join(root.path, 'occupied.mp4'),
+      ).writeAsString('Keep my original');
+      await expectLater(
+        receiver.download(
+          key: remote.key,
+          destinationPath: occupied.path,
+          cancellation: CancellationToken(),
+          onProgress: (_) {},
+        ),
+        throwsA(isA<ProviderFailure>()),
+      );
+      expect(await occupied.readAsString(), 'Keep my original');
+    },
+  );
+
+  test(
+    'private destinations and flood waits fail honestly without unrelated account actions',
+    () async {
+      host.readOnly = true;
+      await expectLater(upload(), throwsA(isA<ProviderFailure>()));
+      host.readOnly = false;
+      host.nextErrorCode = 429;
+      host.nextErrorMessage = 'FLOOD_WAIT_42';
+      await expectLater(
+        upload(),
+        throwsA(
+          isA<ProviderFailure>().having(
+            (e) => e.retryAfter,
+            'flood wait',
+            const Duration(seconds: 42),
+          ),
+        ),
+      );
+      expect(host.cloud.messages, isEmpty);
+      expect(
+        host.requests.any(
+          (r) => {
+            'createNewSupergroupChat',
+            'addChatMember',
+            'checkAuthenticationBotToken',
+            'deleteMessages',
+          }.contains(r['@type']),
+        ),
+        isFalse,
+      );
+      await expectLater(
+        provider.upload(
+          sourcePath: source.path,
+          key: '../private.mp4',
+          cancellation: CancellationToken(),
+          onProgress: (_) {},
+        ),
+        throwsA(isA<ProviderFailure>()),
+      );
+    },
+  );
+
+  test(
+    'durable ambiguous-send journal refuses a second send when delivery cannot be confirmed',
+    () async {
+      await provider.workDirectory.create(recursive: true);
+      final hash = await sha256File(source);
+      final token = sha256
+          .convert(utf8.encode('-100100\ncapture/Part000.mp4\n$hash'))
+          .toString();
+      final caption = 'Gameplay.mp4\nStudio file v1 $token $hash';
+      final journal = File(
+        p.join(
+          provider.workDirectory.path,
+          'Delivery-${sha256.convert(utf8.encode('-100100:$token'))}.json',
+        ),
+      );
+      await journal.writeAsString(
+        jsonEncode({
+          'schemaVersion': 1,
+          'chatId': -100100,
+          'conversion': token,
+          'captionHash': sha256.convert(utf8.encode(caption)).toString(),
+          'messageId': null,
+        }),
+      );
+      await expectLater(
+        upload(),
+        throwsA(
+          isA<ProviderFailure>()
+              .having((e) => e.retryable, 'reconcile', isTrue)
+              .having(
+                (e) => e.message,
+                'duplicate withheld',
+                contains('no duplicate'),
+              ),
+        ),
+      );
+      expect(host.requests.any((r) => r['@type'] == 'sendMessage'), isFalse);
+      expect(await journal.exists(), isTrue);
+      expect(await source.exists(), isTrue);
+    },
+  );
+
+  test(
+    'malformed index field types are isolated and cannot select another channel',
+    () async {
+      await upload();
+      await provider.upload(
+        sourcePath: source.path,
+        key: 'capture/Part001.mp4',
+        cancellation: CancellationToken(),
+        onProgress: (_) {},
+        metadata: {
+          'schemaVersion': 1,
+          'kind': 'sharedFile',
+          'displayName': 'Second.mp4',
+        },
+      );
+      final indexes = host.cloud.names.keys
+          .where((id) => host.cloud.names[id]!.endsWith('.json'))
+          .toList();
+      final bad =
+          jsonDecode(utf8.decode(host.cloud.bytes[indexes.first]!)) as Map;
+      (bad['file'] as Map)['providerId'] = 123;
+      (bad['telegram'] as Map)['chatId'] = -100999;
+      host.cloud.bytes[indexes.first] = utf8.encode(jsonEncode(bad));
+      final receiverHost = TestTdHost(
+        Directory(p.join(root.path, 'receiver')),
+        cloud: host.cloud,
+      );
+      final receiverAccount = await openTestAccount(
+        receiverHost,
+        TestSecrets(),
+      );
+      accounts.add(receiverAccount);
+      final receiver = TelegramStorageProvider(
+        id: 'receiver',
+        account: receiverAccount,
+        chatId: -100100,
+        workDirectory: Directory(p.join(root.path, 'receiver-work')),
+      );
+      final errors = <Object>[];
+      final good = await receiver.list().handleError((Object error) {
+        errors.add(error);
+      }).toList();
+      expect(errors, hasLength(1));
+      expect(errors.single, isA<ProviderFailure>());
+      expect(good.single.key, 'capture/Part001.mp4');
+      expect(
+        receiverHost.requests
+            .where((r) => r['@type'] == 'getMessage')
+            .every((r) => r['chat_id'] == -100100),
+        isTrue,
+      );
+    },
+  );
+
+  test(
+    'a real H264 AAC MP4 remains ordinary playable original bytes after sharing',
+    () async {
+      final video = File(p.join(root.path, 'real-gameplay.mp4'));
+      final generated = await Process.run('ffmpeg', [
+        '-v',
+        'error',
+        '-nostdin',
+        '-n',
+        '-f',
+        'lavfi',
+        '-i',
+        'testsrc2=size=64x64:rate=30:duration=0.2',
+        '-f',
+        'lavfi',
+        '-i',
+        'sine=frequency=440:sample_rate=48000:duration=0.2',
+        '-c:v',
+        'libx264',
+        '-threads',
+        '1',
+        '-preset',
+        'ultrafast',
+        '-pix_fmt',
+        'yuv420p',
+        '-c:a',
+        'aac',
+        '-shortest',
+        video.path,
+      ]);
+      expect(generated.exitCode, 0, reason: generated.stderr.toString());
+      final remote = await provider.upload(
+        sourcePath: video.path,
+        key: 'capture/actual.mp4',
+        cancellation: CancellationToken(),
+        onProgress: (_) {},
+        metadata: {
+          'schemaVersion': 1,
+          'kind': 'sharedFile',
+          'displayName': 'Actual gameplay.mp4',
+        },
+      );
+      final dataId = host.cloud.names.keys.singleWhere(
+        (id) => host.cloud.names[id] == 'actual.mp4',
+      );
+      expect(host.cloud.bytes[dataId], await video.readAsBytes());
+      final target = p.join(root.path, 'verified.mp4');
+      await provider.download(
+        key: remote.key,
+        destinationPath: target,
+        cancellation: CancellationToken(),
+        onProgress: (_) {},
+      );
+      final probe = await Process.run('ffprobe', [
+        '-v',
+        'error',
+        '-show_streams',
+        '-of',
+        'json',
+        target,
+      ]);
+      expect(probe.exitCode, 0, reason: probe.stderr.toString());
+      final streams =
+          (jsonDecode(probe.stdout as String) as Map)['streams'] as List;
+      expect(streams.map((s) => (s as Map)['codec_name']), ['h264', 'aac']);
+      expect(await sha256File(File(target)), await sha256File(video));
+      expect(await video.exists(), isTrue);
+    },
+  );
+}

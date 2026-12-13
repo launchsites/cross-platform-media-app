@@ -1,0 +1,12 @@
+{
+  "displayName": "Studio",
+  "accentColor": "5865e8",
+  "fontFamily": "system",
+  "exportFolder": "Studio Exports",
+  "website": "",
+  "repository": "",
+  "logoAsset": "",
+  "windowsIcon": "",
+  "ipadIconDirectory": "",
+  "installerPublisher": "Media Workspace contributors"
+}

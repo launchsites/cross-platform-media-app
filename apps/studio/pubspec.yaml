@@ -1,0 +1,53 @@
+name: studio_app
+description: Local-first recording and collaborative media workspace.
+version: 0.3.1+4
+publish_to: none
+resolution: workspace
+environment:
+  sdk: '>=3.12.0 <4.0.0'
+dependencies:
+  material_ui: 1.12.0
+  flutter:
+    sdk: flutter
+  studio_apple:
+    path: ../../engines/ipados
+  studio_core:
+    path: ../../packages/core
+  studio_database:
+    path: ../../packages/database
+  studio_storage:
+    path: ../../packages/storage
+  studio_telegram:
+    path: ../../packages/telegram
+  studio_stream_services:
+    path: ../../packages/stream_services
+  studio_media:
+    path: ../../packages/media
+  studio_windows:
+    path: ../../engines/windows
+  studio_platform_bridge:
+    path: ../../packages/platform_bridge
+  studio_design_system:
+    path: ../../packages/design_system
+  path: 1.9.1
+  path_provider: 2.1.6
+  file_selector: 1.1.0
+  crypto: 3.0.8
+  uuid: 4.6.0
+  timezone: 0.11.2
+  flutter_timezone: 5.1.1
+  video_player: 2.14.1
+  video_player_win: 3.3.2
+  url_launcher: 6.3.3
+  window_manager: 0.7.2
+dev_dependencies:
+  sqlite3: 3.9.2
+  flutter_test:
+    sdk: flutter
+  flutter_lints: 6.0.0
+flutter:
+  uses-material-design: true
+  # BEGIN GENERATED BRAND ASSETS
+  assets:
+    - assets/brand/
+  # END GENERATED BRAND ASSETS

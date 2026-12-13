@@ -1,0 +1,1155 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
+
+import 'package:crypto/crypto.dart';
+import 'package:path/path.dart' as p;
+import 'package:studio_storage/studio_storage.dart';
+
+import 'account.dart';
+
+/// Ordinary personal-account documents in one explicitly selected private
+/// channel. MP4 bytes are sent as documents without server recompression.
+/// Companion JSON documents are readable metadata, never proprietary chunks.
+final class TelegramStorageProvider implements StorageProvider {
+  TelegramStorageProvider({
+    required this.id,
+    required this.account,
+    required this.chatId,
+    required this.workDirectory,
+    this.maximumHistoryMessages = 20000,
+    this.operationTimeout = const Duration(hours: 12),
+  }) {
+    if (id.isEmpty ||
+        chatId >= 0 ||
+        !p.isAbsolute(workDirectory.path) ||
+        maximumHistoryMessages < 100 ||
+        maximumHistoryMessages > 100000 ||
+        operationTimeout <= Duration.zero)
+      throw ArgumentError(
+        'Choose a private Telegram channel and application working folder.',
+      );
+  }
+  @override
+  final String id;
+  final TelegramAccount account;
+  final int chatId, maximumHistoryMessages;
+  final Directory workDirectory;
+  final Duration operationTimeout;
+  static const maximumFileBytes = 1800000000;
+  @override
+  final ProviderCapabilities capabilities = const ProviderCapabilities(
+    resumable: true,
+    independentIntegrityVerification: false,
+    maximumFileBytes: maximumFileBytes,
+  );
+  static final Set<String> _activeKeys = {};
+  static final Set<String> _downloadOwners = {};
+  static final Map<String, Future<void>> _nativeDownloads = {};
+
+  ProviderFailure _failure(TelegramException error) => ProviderFailure(
+    error.message,
+    retryable: error.retryable,
+    retryAfter: error.retryAfter,
+    networkUnavailable: error.code == 408 || error.code >= 500,
+    requiresAuthentication: error.code == 401,
+  );
+  Future<T> _guard<T>(Future<T> Function() operation) async {
+    try {
+      return await operation();
+    } on TelegramException catch (e) {
+      throw _failure(e);
+    } on FileSystemException {
+      throw const ProviderFailure(
+        'Telegram could not access the local file. Check storage and permissions.',
+      );
+    }
+  }
+
+  @override
+  Future<void> checkAvailable() => _guard(() async {
+    await account.privateDestination(chatId);
+    await _prepareWork();
+  });
+
+  Future<void> _prepareWork() async {
+    final kind = FileSystemEntity.typeSync(
+      workDirectory.path,
+      followLinks: false,
+    );
+    if (kind != FileSystemEntityType.notFound &&
+        kind != FileSystemEntityType.directory)
+      throw const ProviderFailure('The Telegram working folder is invalid.');
+    await workDirectory.create(recursive: true);
+  }
+
+  String _token(String key, String hash) =>
+      sha256.convert(utf8.encode('$chatId\n$key\n$hash')).toString();
+
+  Stream<Map<String, Object?>> _history([
+    CancellationToken? cancellation,
+  ]) async* {
+    var from = 0, seen = 0;
+    final ids = <int>{};
+    while (true) {
+      cancellation?.throwIfCancelled();
+      final page = await account.request('getChatHistory', {
+        'chat_id': chatId,
+        'from_message_id': from,
+        'offset': 0,
+        'limit': 100,
+        'only_local': false,
+      });
+      final rows = page['messages'];
+      if (rows is! List || rows.isEmpty) return;
+      var added = 0;
+      for (final raw in rows) {
+        if (raw is! Map) continue;
+        cancellation?.throwIfCancelled();
+        final value = Map<String, Object?>.from(raw);
+        final messageId = value['id'];
+        if (value['chat_id'] != chatId ||
+            messageId is! int ||
+            !ids.add(messageId))
+          continue;
+        seen++;
+        added++;
+        yield value;
+      }
+      if (added == 0) return;
+      final last = rows.last;
+      if (last is! Map || last['id'] is! int)
+        throw const ProviderFailure(
+          'Telegram returned invalid channel history.',
+        );
+      from = last['id'] as int;
+      if (seen >= maximumHistoryMessages) {
+        throw const ProviderFailure(
+          'This channel has more history than can be checked safely. Use a dedicated recording channel or increase the reviewed history limit.',
+        );
+      }
+    }
+  }
+
+  Future<({Map<String, _Reference> files, List<ProviderFailure> issues})>
+  _scan([CancellationToken? cancellation]) async {
+    await checkAvailable();
+    final files = <String, _Reference>{}, conflicted = <String>{};
+    final issues = <ProviderFailure>[];
+    await for (final message in _history(cancellation)) {
+      final caption = _caption(message);
+      if (!caption.startsWith('Studio index v1 ')) continue;
+      try {
+        final token = caption.substring('Studio index v1 '.length).trim();
+        if (!RegExp(r'^[a-f0-9]{64}$').hasMatch(token))
+          throw const FormatException();
+        final document = _document(message);
+        if (document == null ||
+            document.name != 'Recording Index-$token.json' ||
+            _number(document.file['size']) > 256 * 1024)
+          throw const FormatException();
+        final cached = await _downloadCached(
+          document.file,
+          cancellation ?? CancellationToken(),
+          (_, _) {},
+          maximumBytes: 256 * 1024,
+        );
+        final raw = jsonDecode(await cached.readAsString());
+        _jsonBounds(raw);
+        if (raw is! Map ||
+            raw['schemaVersion'] != 1 ||
+            raw['kind'] != 'studioTelegramFile')
+          throw const FormatException();
+        final envelope = Map<String, Object?>.from(raw);
+        final remote = RemoteFile.fromJson(_map(envelope['file']));
+        LocalFolderProvider.validateKey(remote.key);
+        final reference = _map(envelope['telegram']);
+        if (reference['chatId'] != chatId ||
+            reference['messageId'] is! int ||
+            reference['uniqueId'] is! String ||
+            (reference['uniqueId'] as String).isEmpty ||
+            remote.bytes > maximumFileBytes ||
+            _token(remote.key, remote.sha256) != token ||
+            remote.createdUtc.isUtc == false)
+          throw const FormatException();
+        // A deleted original is unavailable even if its index document remains.
+        Map<String, Object?> actual;
+        try {
+          actual = await account.request('getMessage', {
+            'chat_id': chatId,
+            'message_id': reference['messageId'],
+          });
+        } on TelegramException catch (e) {
+          if (e.code == 404 || e.code == 400) continue;
+          rethrow;
+        }
+        final media = _document(actual);
+        if (actual['chat_id'] != chatId ||
+            actual['can_be_saved'] == false ||
+            media == null ||
+            _remoteUnique(media.file) != reference['uniqueId'] ||
+            _number(media.file['size']) != remote.bytes ||
+            !_caption(
+              actual,
+            ).endsWith('Studio file v1 $token ${remote.sha256}'))
+          throw const FormatException();
+        final entry = _Reference(
+          RemoteFile(
+            providerId: id,
+            key: remote.key,
+            bytes: remote.bytes,
+            sha256: remote.sha256,
+            createdUtc: remote.createdUtc,
+            metadata: remote.metadata,
+          ),
+          actual,
+          media.file,
+        );
+        if (conflicted.contains(remote.key)) continue;
+        final old = files[remote.key];
+        if (old != null &&
+            (old.remote.sha256 != remote.sha256 ||
+                old.remote.bytes != remote.bytes ||
+                jsonEncode(old.remote.metadata) !=
+                    jsonEncode(remote.metadata))) {
+          files.remove(remote.key);
+          conflicted.add(remote.key);
+          issues.add(
+            const ProviderFailure(
+              'Conflicting shared file metadata was excluded from this channel.',
+            ),
+          );
+          continue;
+        }
+        files[remote.key] = entry;
+      } on FormatException {
+        issues.add(
+          const ProviderFailure(
+            'A Telegram recording index is invalid and was excluded.',
+          ),
+        );
+      } on TypeError {
+        issues.add(
+          const ProviderFailure(
+            'A Telegram recording index has invalid field types and was excluded.',
+          ),
+        );
+      } on ProviderFailure catch (e) {
+        if (e.retryable) rethrow;
+        issues.add(e);
+      }
+    }
+    return (files: files, issues: issues);
+  }
+
+  @override
+  Future<RemoteFile?> metadata(String key) => _guard(() async {
+    LocalFolderProvider.validateKey(key);
+    return (await _scan()).files[key]?.remote;
+  });
+  @override
+  Stream<RemoteFile> list({String prefix = ''}) {
+    LocalFolderProvider.validateKey(prefix, allowEmpty: true);
+    late StreamController<RemoteFile> stream;
+    final cancellation = CancellationToken();
+    stream = StreamController(
+      onCancel: cancellation.cancel,
+      onListen: () async {
+        try {
+          final result = await _guard(() => _scan(cancellation));
+          for (final issue in result.issues) {
+            stream.addError(issue);
+          }
+          for (final file in result.files.values) {
+            if (file.remote.key.startsWith(prefix)) stream.add(file.remote);
+          }
+        } catch (e, trace) {
+          stream.addError(e, trace);
+        } finally {
+          await stream.close();
+        }
+      },
+    );
+    return stream.stream;
+  }
+
+  @override
+  Future<RemoteFile> upload({
+    required String sourcePath,
+    required String key,
+    required CancellationToken cancellation,
+    required ProgressCallback onProgress,
+    Map<String, Object?> metadata = const {},
+  }) => _guard(() async {
+    LocalFolderProvider.validateKey(key);
+    final destination = await account.privateDestination(chatId);
+    if (!destination.canPost)
+      throw const ProviderFailure(
+        'Ask a channel administrator to allow you to post recordings.',
+      );
+    await _prepareWork();
+    final source = File(sourcePath);
+    if (FileSystemEntity.typeSync(sourcePath, followLinks: false) !=
+        FileSystemEntityType.file)
+      throw const ProviderFailure('Choose a completed local file to share.');
+    final bytes = await source.length();
+    if (bytes == 0)
+      throw const ProviderFailure(
+        'Telegram cannot send an empty document. Choose a nonempty file.',
+      );
+    if (bytes > maximumFileBytes)
+      throw const ProviderFailure(
+        'This file exceeds the Telegram sharing limit. Prepare smaller playable video parts.',
+      );
+    final digest = await sha256File(source, cancellation: cancellation);
+    final token = _token(key, digest);
+    final ownership =
+        '${account.configuration.sessionDirectory.path}:$chatId:$key';
+    if (!_activeKeys.add(ownership))
+      throw const ProviderFailure(
+        'This file is already being shared.',
+        retryable: true,
+        retryAfter: Duration(seconds: 2),
+      );
+    try {
+      final existing = (await _scan(cancellation)).files[key];
+      if (existing != null) {
+        if (existing.remote.sha256 != digest || existing.remote.bytes != bytes)
+          throw const ProviderFailure(
+            'A different file already uses this shared recording identity.',
+          );
+        onProgress(TransferProgress(bytes, bytes));
+        return existing.remote;
+      }
+      // Resolve ambiguous delivery from actual message history, including a
+      // crash after MP4 acknowledgement but before publishing its JSON index.
+      Map<String, Object?>? sent;
+      await for (final message in _history(cancellation)) {
+        if (_caption(message).endsWith('Studio file v1 $token $digest') &&
+            message['sending_state'] == null) {
+          final media = _document(message);
+          if (media != null && _number(media.file['size']) == bytes) {
+            sent = message;
+            break;
+          }
+        }
+      }
+      final remote = RemoteFile(
+        providerId: id,
+        key: key,
+        bytes: bytes,
+        sha256: digest,
+        createdUtc: sent == null
+            ? DateTime.now().toUtc()
+            : DateTime.fromMillisecondsSinceEpoch(
+                _number(sent['date']) * 1000,
+                isUtc: true,
+              ),
+        metadata: Map<String, Object?>.from(
+          jsonDecode(jsonEncode(metadata)) as Map,
+        ),
+      );
+      _jsonBounds(remote.toJson());
+      if (utf8.encode(jsonEncode(remote.toJson())).length > 250 * 1024)
+        throw const ProviderFailure(
+          'This recording’s metadata is too large to share.',
+        );
+      sent ??= await _sendDocument(
+        source,
+        p.basename(key),
+        token,
+        _humanCaption(key, metadata, token, digest),
+        cancellation,
+        (done, total) => onProgress(TransferProgress(done, total)),
+        expectedSha256: digest,
+      );
+      cancellation.throwIfCancelled();
+      final media = _document(sent);
+      if (media == null || _number(media.file['size']) != bytes)
+        throw const ProviderFailure(
+          'Telegram did not confirm the original file. Refresh and retry.',
+          retryable: true,
+        );
+      final index = File(
+        p.join(workDirectory.path, 'Recording Index-$token.json'),
+      );
+      final envelope = {
+        'schemaVersion': 1,
+        'kind': 'studioTelegramFile',
+        'file': remote.toJson(),
+        'telegram': {
+          'chatId': chatId,
+          'messageId': sent['id'],
+          'uniqueId': _remoteUnique(media.file),
+        },
+      };
+      final content = jsonEncode(envelope);
+      if (utf8.encode(content).length > 256 * 1024)
+        throw const ProviderFailure(
+          'This recording’s metadata is too large to share.',
+        );
+      final indexType = FileSystemEntity.typeSync(
+        index.path,
+        followLinks: false,
+      );
+      if (indexType != FileSystemEntityType.file &&
+          indexType != FileSystemEntityType.notFound)
+        throw const ProviderFailure(
+          'The Telegram working metadata file is invalid.',
+        );
+      await index.writeAsString(content, flush: true);
+      await _sendDocument(
+        index,
+        p.basename(index.path),
+        '$token-index',
+        'Studio index v1 $token',
+        cancellation,
+        (_, _) {},
+      );
+      onProgress(TransferProgress(bytes, bytes));
+      return remote;
+    } finally {
+      _activeKeys.remove(ownership);
+    }
+  });
+
+  String _humanCaption(
+    String key,
+    Map<String, Object?> metadata,
+    String token,
+    String digest,
+  ) {
+    final recording = metadata['recording'];
+    final segment = metadata['segment'];
+    final title = recording is Map
+        ? '${recording['creatorName'] ?? 'Recording'} — ${recording['sourceName'] ?? 'Gameplay'}'
+        : '${metadata['displayName'] ?? p.basename(key)}';
+    final details = <String>[
+      title
+          .replaceAll(RegExp(r'[\x00-\x1f]'), ' ')
+          .substring(0, math.min(400, title.length)),
+    ];
+    if (recording is Map && recording['startUtc'] is String)
+      details.add(recording['startUtc'] as String);
+    if (segment is Map && segment['sequence'] is int)
+      details.add('Part ${(segment['sequence'] as int) + 1}');
+    details.add('Studio file v1 $token $digest');
+    return details.join('\n');
+  }
+
+  File _deliveryJournal(String conversion) => File(
+    p.join(
+      workDirectory.path,
+      'Delivery-${sha256.convert(utf8.encode('$chatId:$conversion'))}.json',
+    ),
+  );
+  Future<void> _saveDelivery(
+    String conversion,
+    String caption, {
+    int? messageId,
+  }) async {
+    final file = _deliveryJournal(conversion);
+    final kind = FileSystemEntity.typeSync(file.path, followLinks: false);
+    if (kind != FileSystemEntityType.file &&
+        kind != FileSystemEntityType.notFound)
+      throw const ProviderFailure('The Telegram delivery journal is invalid.');
+    final stage = File('${file.path}.${newTransferId()}.partial');
+    try {
+      await stage.writeAsString(
+        jsonEncode({
+          'schemaVersion': 1,
+          'chatId': chatId,
+          'conversion': conversion,
+          'captionHash': sha256.convert(utf8.encode(caption)).toString(),
+          'messageId': messageId,
+        }),
+        flush: true,
+      );
+      await stage.rename(file.path);
+    } finally {
+      if (await stage.exists()) await stage.delete();
+    }
+  }
+
+  Future<Map<String, Object?>?> _previousDelivery(
+    String conversion,
+    String caption,
+    CancellationToken cancellation,
+  ) async {
+    final file = _deliveryJournal(conversion);
+    if (!await file.exists()) return null;
+    if (FileSystemEntity.typeSync(file.path, followLinks: false) !=
+            FileSystemEntityType.file ||
+        await file.length() > 16384)
+      throw const ProviderFailure('The Telegram delivery journal is invalid.');
+    final raw = jsonDecode(await file.readAsString());
+    if (raw is! Map ||
+        raw['schemaVersion'] != 1 ||
+        raw['chatId'] != chatId ||
+        raw['conversion'] != conversion ||
+        raw['captionHash'] != sha256.convert(utf8.encode(caption)).toString())
+      throw const ProviderFailure(
+        'The Telegram delivery journal does not match this file.',
+      );
+    final messageId = raw['messageId'];
+    if (messageId is int) {
+      try {
+        final message = await account.request('getMessage', {
+          'chat_id': chatId,
+          'message_id': messageId,
+        });
+        if (message['chat_id'] == chatId && _caption(message) == caption)
+          return message;
+      } on TelegramException catch (e) {
+        if (e.code != 404 && e.code != 400) rethrow;
+      }
+    }
+    await for (final message in _history(cancellation)) {
+      if (_caption(message) == caption) return message;
+    }
+    // TDLib has no application-supplied sendMessage idempotency key. A request
+    // lost before its native response cannot safely be dispatched a second time.
+    throw const ProviderFailure(
+      'A previous Telegram delivery is still unconfirmed. Keep Telegram connected to reconcile it; no duplicate was sent.',
+      retryable: true,
+      retryAfter: Duration(seconds: 30),
+    );
+  }
+
+  Future<Map<String, Object?>> _sendDocument(
+    File source,
+    String filename,
+    String conversion,
+    String caption,
+    CancellationToken cancellation,
+    void Function(int, int) progress, {
+    String? expectedSha256,
+  }) async {
+    final bytes = await source.length();
+    final sourceDigest =
+        expectedSha256 ?? await sha256File(source, cancellation: cancellation);
+    final previous = await _previousDelivery(conversion, caption, cancellation);
+    if (previous != null && previous['sending_state'] == null) return previous;
+    final generated = Completer<void>();
+    Object? generationError;
+    int? fileId, pendingMessageId;
+    final files = <int, Map<String, Object?>>{};
+    final acknowledgements = <int, Map<String, Object?>>{};
+    final failures = <int, TelegramException>{};
+    final generationToken = 'media-workspace-v1:$conversion:$sourceDigest';
+    final generators = <Future<void>>[];
+    final activeGenerations = <Object?>{};
+    final stoppedGenerations = <Object?>{};
+    final finishingGenerations = <Object?>{};
+    var stopped = false;
+    Future<void> generate(Map<String, Object?> update) async {
+      final generationId = update['generation_id'];
+      activeGenerations.add(generationId);
+      try {
+        final target = File(update['destination_path'] as String);
+        await _safeCachedPath(target.path, mayNotExist: true);
+        final handle = await target.open(mode: FileMode.write);
+        var done = 0;
+        try {
+          await for (final chunk in source.openRead(0, bytes)) {
+            if (stopped || stoppedGenerations.contains(generationId))
+              throw const TransferCancellation();
+            await cancellation.checkpoint(bytes: chunk.length);
+            await handle.writeFrom(chunk);
+            done += chunk.length;
+            await handle.flush();
+            await account.request('setFileGenerationProgress', {
+              'generation_id': update['generation_id'],
+              'expected_size': bytes,
+              'local_prefix_size': done,
+            });
+          }
+        } finally {
+          await handle.close();
+        }
+        if (done != bytes ||
+            await sha256File(target, cancellation: cancellation) !=
+                sourceDigest)
+          throw const ProviderFailure(
+            'The file changed while preparing the Telegram upload.',
+          );
+        cancellation.throwIfCancelled();
+        finishingGenerations.add(generationId);
+        await account.request('finishFileGeneration', {
+          'generation_id': update['generation_id'],
+          'error': null,
+        });
+        if (!generated.isCompleted) generated.complete();
+      } catch (e) {
+        generationError = e;
+        try {
+          await account.request('finishFileGeneration', {
+            'generation_id': update['generation_id'],
+            'error': {
+              '@type': 'error',
+              'code': 400,
+              'message': 'Local file preparation cancelled',
+            },
+          });
+        } catch (_) {
+          /* Native cancellation may already have ended it. */
+        }
+        if (!generated.isCompleted) generated.complete();
+      }
+    }
+
+    final listener = account.updates.listen((update) {
+      if (update['@type'] == 'updateFileGenerationStart' &&
+          update['conversion'] == generationToken) {
+        final task = generate(update);
+        generators.add(task);
+      } else if (update['@type'] == 'updateFileGenerationStop' &&
+          activeGenerations.contains(update['generation_id'])) {
+        stoppedGenerations.add(update['generation_id']);
+        if (!generated.isCompleted &&
+            !finishingGenerations.contains(update['generation_id']))
+          generationError = const ProviderFailure(
+            'Telegram interrupted file preparation. Retry to resume it.',
+            retryable: true,
+          );
+      } else if (update['@type'] == 'updateFile') {
+        final file = _map(update['file']);
+        final currentId = file['id'];
+        if (currentId is int && (currentId == fileId || files.length < 32))
+          files[currentId] = file;
+      } else if (update['@type'] == 'updateMessageSendSucceeded' &&
+          update['message'] is Map) {
+        final message = _map(update['message']);
+        if (message['chat_id'] == chatId && update['old_message_id'] is int)
+          acknowledgements[update['old_message_id'] as int] = message;
+      } else if (update['@type'] == 'updateMessageSendFailed' &&
+          update['message'] is Map &&
+          (_map(update['message']))['chat_id'] == chatId &&
+          update['old_message_id'] is int) {
+        failures[update['old_message_id'] as int] =
+            TelegramException.fromResponse(_map(update['error']));
+      }
+    });
+    final deadline = DateTime.now().add(operationTimeout);
+    try {
+      cancellation.throwIfCancelled();
+      Map<String, Object?>? sent = previous;
+      if (sent == null) {
+        var file = await account.request('preliminaryUploadFile', {
+          'file': {
+            '@type': 'inputFileGenerated',
+            'original_path': p.join(workDirectory.path, filename),
+            'conversion': generationToken,
+            'expected_size': bytes,
+          },
+          'file_type': {'@type': 'fileTypeDocument'},
+          'priority': 1,
+        });
+        fileId = _number(file['id']);
+        while (true) {
+          cancellation.throwIfCancelled();
+          if (DateTime.now().isAfter(deadline))
+            throw const TelegramException(
+              408,
+              'The Telegram upload timed out. Retry to reconcile its delivery.',
+            );
+          if (generationError != null) throw generationError!;
+          file = files[fileId] ?? file;
+          final local = _map(file['local']);
+          if (!generated.isCompleted &&
+              local['is_downloading_completed'] == true &&
+              local['path'] is String) {
+            final cachedPath = local['path'] as String;
+            await _safeCachedPath(cachedPath);
+            if (await File(cachedPath).length() != bytes ||
+                await sha256File(
+                      File(cachedPath),
+                      cancellation: cancellation,
+                    ) !=
+                    sourceDigest)
+              throw const ProviderFailure(
+                'The cached Telegram upload does not match the original file.',
+              );
+            generated.complete();
+          }
+          final remote = _map(file['remote']);
+          final uploaded = _number(remote['uploaded_size']).clamp(0, bytes);
+          progress(uploaded, bytes);
+          if (generated.isCompleted && uploaded >= bytes) break;
+          await Future.any([
+            Future<void>.delayed(const Duration(milliseconds: 50)),
+            cancellation.whenCancelled,
+          ]);
+        }
+        await _saveDelivery(conversion, caption);
+        try {
+          sent = await account.request('sendMessage', {
+            'chat_id': chatId,
+            'topic_id': null,
+            'reply_to': null,
+            'reply_markup': null,
+            'options': {
+              '@type': 'messageSendOptions',
+              'disable_notification': true,
+              'from_background': false,
+              'protect_content': false,
+              'allow_paid_broadcast': false,
+              'paid_message_star_count': 0,
+              'only_preview': false,
+            },
+            'input_message_content': {
+              '@type': 'inputMessageDocument',
+              'document': {
+                '@type': 'inputDocument',
+                'document': {'@type': 'inputFileId', 'id': fileId},
+                'thumbnail': null,
+                'disable_content_type_detection': true,
+              },
+              'caption': {
+                '@type': 'formattedText',
+                'text': caption,
+                'entities': <Object>[],
+              },
+            },
+          });
+        } on TelegramException catch (e) {
+          // A returned TDLib error confirms that this dispatch did not create a
+          // pending message. Timeouts remain ambiguous and preserve the journal.
+          if (e.code != 408) await _deliveryJournal(conversion).delete();
+          rethrow;
+        }
+      } else if (sent['sending_state'] is Map &&
+          (sent['sending_state'] as Map)['@type'] ==
+              'messageSendingStateFailed') {
+        final state = _map(sent['sending_state']);
+        if (state['can_retry'] != true)
+          throw TelegramException.fromResponse(_map(state['error']));
+        final resent = await account.request('resendMessages', {
+          'chat_id': chatId,
+          'message_ids': [sent['id']],
+          'quote': null,
+          'paid_message_star_count': 0,
+        });
+        final messages = resent['messages'];
+        if (messages is! List || messages.isEmpty || messages.first is! Map)
+          throw const ProviderFailure(
+            'Telegram did not confirm the retried message.',
+            retryable: true,
+          );
+        sent = _map(messages.first);
+      }
+      pendingMessageId = _number(sent['id']);
+      await _saveDelivery(conversion, caption, messageId: pendingMessageId);
+      if (sent['sending_state'] == null) {
+        progress(bytes, bytes);
+        return sent;
+      }
+      while (true) {
+        final acknowledged = acknowledgements[pendingMessageId];
+        if (acknowledged != null) {
+          await _saveDelivery(
+            conversion,
+            caption,
+            messageId: _number(acknowledged['id']),
+          );
+          progress(bytes, bytes);
+          return acknowledged;
+        }
+        final error = failures[pendingMessageId];
+        if (error != null) throw error;
+        if (fileId != null && files[fileId] != null) {
+          final remote = _map(files[fileId]!['remote']);
+          progress(_number(remote['uploaded_size']).clamp(0, bytes), bytes);
+        }
+        cancellation.throwIfCancelled();
+        if (DateTime.now().isAfter(deadline))
+          throw const TelegramException(
+            408,
+            'Telegram delivery is unconfirmed. Retry to reconcile it before sending another copy.',
+          );
+        await Future.any([
+          Future<void>.delayed(const Duration(milliseconds: 50)),
+          cancellation.whenCancelled,
+        ]);
+      }
+    } finally {
+      stopped = true;
+      if (fileId != null) {
+        try {
+          await account.request('cancelPreliminaryUploadFile', {
+            'file_id': fileId,
+          });
+        } catch (_) {
+          /* A sent file no longer has a preliminary upload. */
+        }
+      }
+      // Never delete delivered channel content to implement cancellation.
+      // A pending send may finish; the deterministic token reconciles retries.
+      await listener.cancel();
+      await Future.wait(generators);
+    }
+  }
+
+  Future<void> _safeCachedPath(String path, {bool mayNotExist = false}) async {
+    final root = await account.configuration.filesDirectory
+        .resolveSymbolicLinks();
+    final absolute = p.normalize(p.absolute(path));
+    if (!p.isWithin(root, absolute))
+      throw const ProviderFailure(
+        'Telegram returned an unsafe local cache path.',
+      );
+    var current = absolute;
+    while (p.isWithin(root, current)) {
+      final kind = FileSystemEntity.typeSync(current, followLinks: false);
+      if (kind == FileSystemEntityType.link ||
+          (current == absolute &&
+              !mayNotExist &&
+              kind != FileSystemEntityType.file))
+        throw const ProviderFailure(
+          'Telegram returned an unsafe local cache file.',
+        );
+      current = p.dirname(current);
+    }
+  }
+
+  Future<File> _downloadCached(
+    Map<String, Object?> initial,
+    CancellationToken cancellation,
+    void Function(int, int) progress, {
+    int maximumBytes = maximumFileBytes,
+  }) {
+    final key =
+        '${account.configuration.sessionDirectory.path}:${_number(initial['id'])}';
+    final previous = _nativeDownloads[key] ?? Future<void>.value();
+    var entered = false;
+    final operation = previous.then((_) {
+      cancellation.throwIfCancelled();
+      entered = true;
+      return _downloadCachedOwned(
+        initial,
+        cancellation,
+        progress,
+        maximumBytes: maximumBytes,
+      );
+    });
+    late final Future<void> tail;
+    tail = operation.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    _nativeDownloads[key] = tail;
+    unawaited(
+      tail.then((_) {
+        if (identical(_nativeDownloads[key], tail))
+          _nativeDownloads.remove(key);
+      }),
+    );
+    return Future.any([
+      operation,
+      cancellation.whenCancelled.then<File>((_) {
+        // A queued cancellation owns no native request. An entered operation must
+        // finish its own cancellation/finally before the caller may close TDLib.
+        if (!entered) throw const TransferCancellation();
+        return operation;
+      }),
+    ]);
+  }
+
+  Future<File> _downloadCachedOwned(
+    Map<String, Object?> initial,
+    CancellationToken cancellation,
+    void Function(int, int) progress, {
+    int maximumBytes = maximumFileBytes,
+  }) async {
+    final fileId = _number(initial['id']), bytes = _number(initial['size']);
+    if (fileId <= 0 || bytes < 0 || bytes > maximumBytes)
+      throw const ProviderFailure(
+        'This Telegram file exceeds the supported size.',
+      );
+    Map<String, Object?> file = initial;
+    var updateVersion = 0;
+    final listener = account.updates.listen((update) {
+      if (update['@type'] == 'updateFile' &&
+          update['file'] is Map &&
+          (update['file'] as Map)['id'] == fileId) {
+        file = _map(update['file']);
+        updateVersion++;
+      }
+    });
+    final timeout =
+        maximumBytes <= 256 * 1024 &&
+            operationTimeout > const Duration(seconds: 30)
+        ? const Duration(seconds: 30)
+        : operationTimeout;
+    final deadline = DateTime.now().add(timeout);
+    void acceptResponse(Map<String, Object?> response, int requestedVersion) {
+      if (response['@type'] != 'file' ||
+          _number(response['id']) != fileId ||
+          _number(response['size']) != bytes) {
+        throw const ProviderFailure(
+          'Telegram returned an inconsistent shared file. Refresh the library.',
+        );
+      }
+      // Native updates in the same receive batch can be newer than the awaited
+      // request snapshot. Never overwrite their completed/range state with an
+      // older response. A completed response is itself definitive local state.
+      if (updateVersion == requestedVersion ||
+          _map(response['local'])['is_downloading_completed'] == true)
+        file = response;
+    }
+
+    try {
+      final refreshVersion = updateVersion;
+      final refreshed = await account.request('getFile', {'file_id': fileId});
+      acceptResponse(refreshed, refreshVersion);
+      cancellation.throwIfCancelled();
+      final before = _map(file['local']);
+      if (before['is_downloading_completed'] != true) {
+        // TDLib resumes its own verified ranges. Limit requests release bounded
+        // network chunks only as the queue's shared byte budget permits.
+        var offset = _number(before['download_offset']) == 0
+            ? _number(before['downloaded_prefix_size']).clamp(0, bytes)
+            : 0;
+        while (offset < bytes || bytes == 0) {
+          cancellation.throwIfCancelled();
+          final remaining = bytes - offset;
+          final chunk = math.min(256 * 1024, remaining);
+          await cancellation.checkpoint(bytes: chunk);
+          final requestedVersion = updateVersion;
+          final requested = await account.request('downloadFile', {
+            'file_id': fileId,
+            'priority': 1,
+            'offset': offset,
+            'limit': chunk,
+            'synchronous': false,
+          });
+          acceptResponse(requested, requestedVersion);
+          while (true) {
+            cancellation.throwIfCancelled();
+            if (DateTime.now().isAfter(deadline))
+              throw const TelegramException(
+                408,
+                'The Telegram download timed out. It can resume when you retry.',
+              );
+            final local = _map(file['local']);
+            progress(_number(local['downloaded_size']).clamp(0, bytes), bytes);
+            if (local['is_downloading_completed'] == true) {
+              offset = bytes;
+              break;
+            }
+            final prefix = _number(local['downloaded_prefix_size']);
+            if (_number(local['download_offset']) == offset &&
+                prefix >= chunk &&
+                chunk > 0) {
+              offset += chunk;
+              break;
+            }
+            if (local['is_downloading_active'] == false)
+              throw const ProviderFailure(
+                'Telegram paused this download. It can resume when you retry.',
+                retryable: true,
+              );
+            await Future.any([
+              Future<void>.delayed(const Duration(milliseconds: 50)),
+              cancellation.whenCancelled,
+            ]);
+          }
+          if (offset >= bytes) break;
+        }
+      }
+      final local = _map(file['local']);
+      if (local['is_downloading_completed'] != true || local['path'] is! String)
+        throw const ProviderFailure(
+          'Telegram did not confirm the downloaded file.',
+        );
+      final path = local['path'] as String;
+      await _safeCachedPath(path);
+      final result = File(path);
+      if (await result.length() != bytes)
+        throw const ProviderFailure(
+          'The Telegram download is incomplete. Retry it.',
+        );
+      progress(bytes, bytes);
+      return result;
+    } finally {
+      await listener.cancel();
+      try {
+        await account.request('cancelDownloadFile', {
+          'file_id': fileId,
+          'only_if_pending': false,
+        });
+      } catch (_) {
+        /* Completed/missing file requests require no further cancellation. */
+      }
+    }
+  }
+
+  @override
+  Future<RemoteFile> download({
+    required String key,
+    required String destinationPath,
+    required CancellationToken cancellation,
+    required ProgressCallback onProgress,
+  }) => _guard(() async {
+    LocalFolderProvider.validateKey(key);
+    final reference = (await _scan(cancellation)).files[key];
+    if (reference == null)
+      throw const ProviderFailure(
+        'This recording was removed or is no longer accessible in Telegram.',
+      );
+    final target = File(destinationPath);
+    if (!p.isAbsolute(destinationPath))
+      throw const ProviderFailure('Choose a local download destination.');
+    var ancestor = target.path;
+    while (p.dirname(ancestor) != ancestor) {
+      if (FileSystemEntity.typeSync(ancestor, followLinks: false) ==
+          FileSystemEntityType.link)
+        throw const ProviderFailure(
+          'The download destination must not contain symbolic links.',
+        );
+      ancestor = p.dirname(ancestor);
+    }
+    await target.parent.create(recursive: true);
+    final canonicalParent = await target.parent.resolveSymbolicLinks();
+    final ownership = p.join(canonicalParent, p.basename(target.path));
+    if (!_downloadOwners.add(ownership))
+      throw const ProviderFailure(
+        'This download destination is already in use.',
+        retryable: true,
+        retryAfter: Duration(seconds: 2),
+      );
+    RandomAccessFile? owner;
+    try {
+      final marker = File(
+        p.join(
+          canonicalParent,
+          '.media-workspace-telegram-${sha256.convert(utf8.encode(p.basename(target.path)))}.lock',
+        ),
+      );
+      final markerType = FileSystemEntity.typeSync(
+        marker.path,
+        followLinks: false,
+      );
+      if (markerType != FileSystemEntityType.file &&
+          markerType != FileSystemEntityType.notFound)
+        throw const ProviderFailure('The download ownership file is invalid.');
+      owner = await marker.open(mode: FileMode.append);
+      try {
+        await owner.lock(FileLock.exclusive);
+      } on FileSystemException {
+        throw const ProviderFailure(
+          'This download destination is open in another application instance.',
+          retryable: true,
+          retryAfter: Duration(seconds: 2),
+        );
+      }
+      if (await target.exists()) {
+        if (await target.length() == reference.remote.bytes &&
+            await sha256File(target, cancellation: cancellation) ==
+                reference.remote.sha256) {
+          onProgress(
+            TransferProgress(reference.remote.bytes, reference.remote.bytes),
+          );
+          return reference.remote;
+        }
+        throw const ProviderFailure(
+          'Another local file already uses this destination. It was kept.',
+        );
+      }
+      final cached = await _downloadCached(
+        reference.file,
+        cancellation,
+        (done, total) => onProgress(TransferProgress(done, total)),
+      );
+      if (await sha256File(cached, cancellation: cancellation) !=
+          reference.remote.sha256)
+        throw const ProviderFailure(
+          'The downloaded recording failed its integrity check. The original was kept.',
+        );
+      await target.parent.create(recursive: true);
+      final staged = File('${target.path}.telegram-${newTransferId()}.partial');
+      try {
+        await cached.copy(staged.path);
+        cancellation.throwIfCancelled();
+        if (await sha256File(staged, cancellation: cancellation) !=
+            reference.remote.sha256)
+          throw const ProviderFailure(
+            'The local download copy failed its integrity check.',
+          );
+        if (await target.exists())
+          throw const ProviderFailure(
+            'The local destination changed during download. Its file was kept.',
+          );
+        await staged.rename(target.path);
+      } finally {
+        if (await staged.exists()) await staged.delete();
+      }
+      return reference.remote;
+    } finally {
+      await owner?.close();
+      _downloadOwners.remove(ownership);
+    }
+  });
+}
+
+final class _Reference {
+  const _Reference(this.remote, this.message, this.file);
+  final RemoteFile remote;
+  final Map<String, Object?> message, file;
+}
+
+({String name, Map<String, Object?> file})? _document(
+  Map<String, Object?> message,
+) {
+  final content = message['content'];
+  if (content is! Map) return null;
+  final object = switch (content['@type']) {
+    'messageDocument' => content['document'],
+    'messageVideo' => content['video'],
+    _ => null,
+  };
+  if (object is! Map) return null;
+  final file = object['document'] ?? object['video'];
+  if (file is! Map || object['file_name'] is! String) return null;
+  return (
+    name: object['file_name'] as String,
+    file: Map<String, Object?>.from(file),
+  );
+}
+
+String _caption(Map<String, Object?> message) {
+  final content = message['content'];
+  if (content is Map &&
+      content['caption'] is Map &&
+      (content['caption'] as Map)['text'] is String)
+    return (content['caption'] as Map)['text'] as String;
+  return '';
+}
+
+String _remoteUnique(Map<String, Object?> file) =>
+    _map(file['remote'])['unique_id'] as String? ?? '';
+int _number(Object? value) {
+  if (value is int) return value;
+  if (value is String) return int.tryParse(value) ?? 0;
+  return 0;
+}
+
+Map<String, Object?> _map(Object? value) =>
+    value is Map ? Map<String, Object?>.from(value) : const {};
+void _jsonBounds(Object? value) {
+  final stack = <({Object? value, int depth})>[(value: value, depth: 0)];
+  var count = 0;
+  while (stack.isNotEmpty) {
+    final current = stack.removeLast();
+    if (++count > 50000 || current.depth > 32)
+      throw const FormatException('Metadata exceeds supported bounds.');
+    if (current.value is Map) {
+      for (final entry in (current.value as Map).entries) {
+        if (entry.key is! String) throw const FormatException();
+        stack.add((value: entry.value, depth: current.depth + 1));
+      }
+    } else if (current.value is List) {
+      for (final item in current.value as List) {
+        stack.add((value: item, depth: current.depth + 1));
+      }
+    }
+  }
+}
