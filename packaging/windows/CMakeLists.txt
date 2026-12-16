@@ -13,4 +13,11 @@ if(MSVC)
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
 target_compile_definitions(media_workspace_launcher PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)
-install(TARGETS media_workspace_launcher RUNTIME DESTINATION . COMPONENT Runtime)
+# Embedded Flutter builds pass an explicit destination so their cached
+# target-directory expression is evaluated here. Standalone installs retain
+# their normal relative destination and caller-supplied install prefix.
+set(LAUNCHER_RUNTIME_INSTALL_DIR ".")
+if(DEFINED STUDIO_WINDOWS_BUNDLE_INSTALL_DIR)
+  set(LAUNCHER_RUNTIME_INSTALL_DIR "${STUDIO_WINDOWS_BUNDLE_INSTALL_DIR}")
+endif()
+install(TARGETS media_workspace_launcher RUNTIME DESTINATION "${LAUNCHER_RUNTIME_INSTALL_DIR}" COMPONENT Runtime)

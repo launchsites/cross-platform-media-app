@@ -21,7 +21,7 @@ jobs:
       - name: Install native fixture tools
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y ffmpeg build-essential liblua5.4-0
+          sudo apt-get install --no-install-recommends -y ffmpeg build-essential cmake ninja-build liblua5.4-0
           ffmpeg -version
       - name: Install pinned Flutter source
         shell: bash
@@ -52,6 +52,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install pinned Flutter source
+        id: windows_sdk
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -69,12 +70,14 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or (git -C $sdk rev-parse HEAD) -ne $revision) { throw 'SDK revision mismatch.' }
           (Join-Path $sdk 'bin') | Out-File -Append -FilePath $env:GITHUB_PATH
       - name: Resolve locked dependencies
+        id: windows_dependencies
         shell: pwsh
         run: |
           flutter config --no-analytics
           flutter pub get --enforce-lockfile
           if ($LASTEXITCODE -ne 0) { throw 'Dependency resolution failed.' }
       - name: Install pinned host media fixture tools
+        id: windows_media_tools
         shell: pwsh
         run: |
           choco install ffmpeg --version=9.0.2 --source=https://community.chocolatey.org/api/v2/ --yes --no-progress
@@ -86,6 +89,8 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $ffprobeInfo[0] -notmatch '^ffprobe version 9\.0\.2(?:[-\s]|$)') { throw 'Host FFprobe pin mismatch.' }
           $ffprobeInfo | Write-Output
       - name: Qualify shared native assets and OBS protocol
+        id: windows_packages
+        if: ${{ !cancelled() && steps.windows_dependencies.outcome == 'success' && steps.windows_media_tools.outcome == 'success' }}
         shell: pwsh
         run: |
           foreach ($package in @('packages/core','packages/database','packages/storage','packages/telegram','packages/stream_services','engines/windows')) {
@@ -95,16 +100,52 @@ jobs:
               if ($LASTEXITCODE -ne 0) { throw "Tests failed in $package" }
             } finally { Pop-Location }
           }
-      - name: Smoke-test and compile Windows application source
+      - name: Qualify Windows CPU media export and recovery
+        id: windows_media
+        if: ${{ !cancelled() && steps.windows_dependencies.outcome == 'success' && steps.windows_media_tools.outcome == 'success' }}
+        working-directory: packages/media
+        shell: pwsh
+        run: |
+          dart test --compiler=source --concurrency=1 test
+          if ($LASTEXITCODE -ne 0) { throw 'Windows media tests failed.' }
+      - name: Smoke-test Windows application source
+        id: windows_smoke
+        if: ${{ !cancelled() && steps.windows_dependencies.outcome == 'success' && steps.windows_media_tools.outcome == 'success' }}
         working-directory: apps/studio
         shell: pwsh
         run: |
-          # Full real-media ingestion coverage runs in the shared Linux job.
-          # Host FFmpeg above supports codec fixtures; it is not an app payload.
           flutter test --no-pub test/widget_test.dart test/apple_bridge_test.dart test/workspace_destination_test.dart
           if ($LASTEXITCODE -ne 0) { throw 'Native smoke tests failed.' }
+      - name: Compile Windows application source
+        id: windows_build
+        if: ${{ !cancelled() && steps.windows_dependencies.outcome == 'success' && steps.windows_media_tools.outcome == 'success' }}
+        working-directory: apps/studio
+        shell: pwsh
+        run: |
           flutter build windows --debug --no-pub --verbose
           if ($LASTEXITCODE -ne 0) { throw 'Windows compilation failed.' }
+      - name: Retain unconfigured Windows x64 source Debug bundle (not release)
+        if: ${{ !cancelled() && steps.windows_build.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: studio-windows-x64-source-debug-unconfigured-not-release-${{ github.sha }}-${{ github.run_attempt }}
+          path: apps/studio/build/windows/x64/runner/Debug/
+          if-no-files-found: error
+          retention-days: 7
+      # Optional bounded standalone diagnostic. No OBS frontend or recording.
+      - name: Observe hosted Windows libobs capability
+        id: windows_obs_capability
+        if: ${{ !cancelled() && steps.windows_dependencies.outcome == 'success' && steps.windows_media_tools.outcome == 'success' }}
+        shell: pwsh
+        run: ./scripts/test-windows-obs-capability.ps1
+      - name: Retain exact hosted libobs diagnostic receipt
+        if: ${{ !cancelled() && hashFiles('build/qa-probe/capability-result.json') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2, reviewed by parent
+        with:
+          name: studio-windows-x64-libobs-capability-not-hardware-${{ github.sha }}-${{ github.run_attempt }}
+          path: build/qa-probe/capability-result.json
+          if-no-files-found: error
+          retention-days: 7
 
   ipados-source-build:
     # Unsigned physical-device compilation cannot establish capture compatibility.

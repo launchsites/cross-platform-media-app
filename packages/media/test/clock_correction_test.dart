@@ -105,6 +105,37 @@ void main() {
   });
 
   test(
+    'generated tool tracer preserves the executable PID and version output',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'clock-tool-trace-',
+      );
+      try {
+        final trace = await _exportToolTrace(directory);
+        for (final tool in [
+          (name: 'ffmpeg', wrapper: trace.ffmpeg),
+          (name: 'ffprobe', wrapper: trace.ffprobe),
+        ]) {
+          final expected = await _run(tool.name, [
+            '-version',
+          ], stage: 'direct ${tool.name} version');
+          final actual = await _runProcess(tool.wrapper, [
+            '-version',
+          ], stage: 'traced ${tool.name} version');
+          expect(utf8.decode(actual.stdout as List<int>), expected);
+          final row = jsonDecode((await trace.trace.readAsLines()).last) as Map;
+          expect(row['pid'], actual.pid);
+          expect(row['args'], ['-version']);
+          expect(p.basename(row['tool'] as String), tool.name);
+        }
+      } finally {
+        await directory.delete(recursive: true);
+      }
+    },
+    skip: Platform.isWindows,
+  );
+
+  test(
     'known 500ppm media clock is actually retimed in video and PCM around a preserved anchor',
     () async {
       final directory = await Directory.systemTemp.createTemp(
@@ -260,7 +291,51 @@ void main() {
   );
 }
 
+// This tracer is only for the generated host fixture. execv preserves the child
+// PID, media streams and cancellation ownership; it never proxies a subprocess.
+Future<({String ffmpeg, String ffprobe, File trace})> _exportToolTrace(
+  Directory directory,
+) async {
+  final trace = File(p.join(directory.path, 'export-command-trace.jsonl'));
+  await trace.writeAsString('');
+  final wrappers = <String>[];
+  for (final tool in ['ffmpeg', 'ffprobe']) {
+    final wrapper = File(p.join(directory.path, 'trace-$tool'));
+    await wrapper.writeAsString('''#!/usr/bin/env python3
+import json, os, shutil, sys, time
+tool = shutil.which(${jsonEncode(tool)})
+if tool is None or os.path.samefile(tool, __file__):
+    raise RuntimeError('Actual fixture tool unavailable or recursive')
+entry = json.dumps({'tool': tool, 'pid': os.getpid(),
+                    'monotonicNs': time.monotonic_ns(), 'args': sys.argv[1:]}) + '\\n'
+fd = os.open(${jsonEncode(trace.path)}, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
+try:
+    if os.fstat(fd).st_size + len(entry.encode()) > 131072:
+        raise RuntimeError('Generated fixture command trace exceeded bound')
+    data = entry.encode()
+    if os.write(fd, data) != len(data):
+        raise RuntimeError('Generated fixture command trace write incomplete')
+    os.fsync(fd)
+finally:
+    os.close(fd)
+os.execv(tool, [tool, *sys.argv[1:]])
+''');
+    wrappers.add(wrapper.path);
+  }
+  await _run('chmod', [
+    '700',
+    ...wrappers,
+  ], stage: 'prepare generated tool tracers');
+  await _run('chmod', [
+    '600',
+    trace.path,
+  ], stage: 'protect generated command trace');
+  return (ffmpeg: wrappers[0], ffprobe: wrappers[1], trace: trace);
+}
+
 Future<ExportResult> _prepareExport(ExportRequest request) async {
+  final fixture = Directory(p.dirname(request.destinationDirectory));
+  final trace = Platform.isWindows ? null : await _exportToolTrace(fixture);
   print('Clock fixture stage start: prepareExport');
   final watch = Stopwatch()..start();
   final cancellation = MediaCancellation();
@@ -271,10 +346,10 @@ Future<ExportResult> _prepareExport(ExportRequest request) async {
   });
   addTearDown(cancellation.cancel);
   try {
-    final result = await MediaProcessor().prepareExport(
-      request,
-      cancellation: cancellation,
-    );
+    final result = await MediaProcessor(
+      ffmpegPath: trace?.ffmpeg ?? 'ffmpeg',
+      ffprobePath: trace?.ffprobe ?? 'ffprobe',
+    ).prepareExport(request, cancellation: cancellation);
     print('Clock fixture stage complete: prepareExport (${watch.elapsed})');
     return result;
   } on MediaCancelled {
@@ -286,6 +361,20 @@ Future<ExportResult> _prepareExport(ExportRequest request) async {
     rethrow;
   } finally {
     timer.cancel();
+    if (trace != null) {
+      final length = await trace.trace.length();
+      if (length > 131072) {
+        throw StateError('Generated fixture command trace exceeded bound.');
+      }
+      // These are generated-media arguments only. A start record is never a
+      // completion acknowledgement; the last entry identifies the last tool
+      // invocation, not independently proven successful media work.
+      final commands = (await trace.trace.readAsString()).replaceAll(
+        fixture.path,
+        r'$FIXTURE',
+      );
+      print('Clock export command starts (completion unobserved):\n$commands');
+    }
   }
 }
 

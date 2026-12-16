@@ -54,6 +54,14 @@ add_subdirectory(${FLUTTER_MANAGED_DIR})
 
 # Application build; see runner/CMakeLists.txt.
 add_subdirectory("runner")
+# Resolve the default bundle root as an install destination in each helper.
+# A cached generator expression used as the prefix of a relative destination
+# stays literal in a subdirectory's install script on Windows.
+set(BUILD_BUNDLE_DIR "$<TARGET_FILE_DIR:${BINARY_NAME}>")
+if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
+  set(CMAKE_INSTALL_PREFIX "${BUILD_BUNDLE_DIR}" CACHE PATH "..." FORCE)
+endif()
+set(STUDIO_WINDOWS_BUNDLE_INSTALL_DIR "${CMAKE_INSTALL_PREFIX}")
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../../packaging/windows" "${CMAKE_CURRENT_BINARY_DIR}/desktop-launcher")
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../../engines/windows/native" "${CMAKE_CURRENT_BINARY_DIR}/engine-probe")
 
@@ -67,12 +75,8 @@ include(flutter/generated_plugins.cmake)
 # Support files are copied into place next to the executable, so that it can
 # run in place. This is done instead of making a separate bundle (as on Linux)
 # so that building and running from within Visual Studio will work.
-set(BUILD_BUNDLE_DIR "$<TARGET_FILE_DIR:${BINARY_NAME}>")
 # Make the "install" step default, as it's required to run.
 set(CMAKE_VS_INCLUDE_INSTALL_TO_DEFAULT_BUILD 1)
-if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
-  set(CMAKE_INSTALL_PREFIX "${BUILD_BUNDLE_DIR}" CACHE PATH "..." FORCE)
-endif()
 
 set(INSTALL_BUNDLE_DATA_DIR "${CMAKE_INSTALL_PREFIX}/data")
 set(INSTALL_BUNDLE_LIB_DIR "${CMAKE_INSTALL_PREFIX}")
