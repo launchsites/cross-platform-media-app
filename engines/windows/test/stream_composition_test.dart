@@ -62,8 +62,13 @@ void main() {
             'error': peer.streaming && !bindingWorks ? 'bindingRefused' : '',
             'obsSessionNonce': 'test-session',
           }),
+          flush: true,
         );
-        await next.rename('${policy.path}.stream-view.json');
+        await _replaceCheckpoint(
+          next,
+          '${policy.path}.stream-view.json',
+          windows: Platform.isWindows,
+        );
       }().whenComplete(() => nativeBusy = false);
     });
   });
@@ -483,6 +488,61 @@ void main() {
       expect(peer.calls.any((c) => c['type'] == 'CreateScene'), isFalse);
     },
   );
+  test(
+    'checkpoint fixture retries transient Windows denials with identical prepared bytes',
+    () async {
+      for (final code in [5, 32, 33]) {
+        final destination = File('${root.path}/checkpoint-$code.json');
+        final prepared = File('${destination.path}.next');
+        await destination.writeAsString('{"sequence":1}', flush: true);
+        await prepared.writeAsString('{"sequence":2}', flush: true);
+        final stage = _CheckpointStage(prepared, code: code, failures: 2);
+        await _replaceCheckpoint(stage, destination.path, windows: true);
+        expect(stage.attempts, 3);
+        expect(stage.prepared.toSet(), {'{"sequence":2}'});
+        expect(await destination.readAsString(), '{"sequence":2}');
+        expect(await prepared.exists(), false);
+      }
+    },
+  );
+
+  test(
+    'checkpoint fixture persistent denial preserves old checkpoint and full stage',
+    () async {
+      final destination = File('${root.path}/checkpoint-denied.json');
+      final prepared = File('${destination.path}.next');
+      await destination.writeAsString('{"sequence":1}', flush: true);
+      await prepared.writeAsString('{"sequence":2}', flush: true);
+      final stage = _CheckpointStage(prepared, code: 5, failures: 99);
+      await expectLater(
+        _replaceCheckpoint(stage, destination.path, windows: true),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(stage.attempts, 8);
+      expect(stage.prepared.toSet(), {'{"sequence":2}'});
+      expect(await destination.readAsString(), '{"sequence":1}');
+      expect(await prepared.readAsString(), '{"sequence":2}');
+    },
+  );
+
+  test(
+    'checkpoint fixture does not retry other errors or non-Windows access denial',
+    () async {
+      for (final spec in [(2, true), (5, false)]) {
+        final prepared = File(
+          '${root.path}/checkpoint-unrelated-${spec.$1}-${spec.$2}.next',
+        );
+        await prepared.writeAsString('{"sequence":2}', flush: true);
+        final stage = _CheckpointStage(prepared, code: spec.$1, failures: 99);
+        await expectLater(
+          _replaceCheckpoint(stage, '${prepared.path}.json', windows: spec.$2),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(stage.attempts, 1);
+        expect(await prepared.exists(), true);
+      }
+    },
+  );
 }
 
 class _Secrets implements EngineSecretStore {
@@ -498,4 +558,49 @@ class _Secrets implements EngineSecretStore {
   Future<void> remove(String id) async {
     values.remove(id);
   }
+}
+
+Future<void> _replaceCheckpoint(
+  File prepared,
+  String destination, {
+  required bool windows,
+}) async {
+  // A synthetic native writer must survive the same short Windows reader lock
+  // as the real safe-JSON writer. Keep the old checkpoint and this exact stage;
+  // persistent denial is a visible test failure, never an invented ACK.
+  for (var attempt = 0; ; attempt++) {
+    try {
+      await prepared.rename(destination);
+      return;
+    } on FileSystemException catch (error) {
+      if (!windows ||
+          !{5, 32, 33}.contains(error.osError?.errorCode) ||
+          attempt >= 7)
+        rethrow;
+      await Future<void>.delayed(Duration(milliseconds: 25 * (attempt + 1)));
+    }
+  }
+}
+
+final class _CheckpointStage implements File {
+  _CheckpointStage(this.delegate, {required this.code, required this.failures});
+  final File delegate;
+  final int code;
+  int failures, attempts = 0;
+  final prepared = <String>[];
+  @override
+  Future<File> rename(String destination) async {
+    attempts++;
+    prepared.add(await delegate.readAsString());
+    if (failures-- > 0)
+      throw FileSystemException(
+        'Synthetic checkpoint replacement denial',
+        delegate.path,
+        OSError('Access denied', code),
+      );
+    return delegate.rename(destination);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
