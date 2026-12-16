@@ -73,19 +73,17 @@ final class TransferJob {
       status == TransferStatus.cancelled;
 }
 
-/// An OS file lock enforces one owner per database file. A crash releases the
+/// An OS file lock enforces one owner per disk database. A crash releases the
 /// lock; call recoverInterrupted once on the new queue to recover jobs.
+/// Each literal :memory: database is independent and has no filesystem owner.
 final class TransferDatabase {
   TransferDatabase._(this._database, this._ownerLock, this._ownerPath);
   static final Set<String> _owners = {};
   factory TransferDatabase.open(String path) {
+    if (path == ':memory:') return _openOwned(path, null, null);
     final (ownerLock, ownerPath) = _acquireOwner(path);
     try {
-      return _openOwned(
-        path == ':memory:' ? path : ownerPath,
-        ownerLock,
-        ownerPath,
-      );
+      return _openOwned(ownerPath, ownerLock, ownerPath);
     } catch (_) {
       _releaseOwner(ownerLock, ownerPath);
       rethrow;
@@ -135,8 +133,8 @@ final class TransferDatabase {
 
   static TransferDatabase _openOwned(
     String path,
-    RandomAccessFile ownerLock,
-    String ownerPath,
+    RandomAccessFile? ownerLock,
+    String? ownerPath,
   ) {
     Database? database;
     try {
@@ -181,17 +179,17 @@ final class TransferDatabase {
     }
   }
 
-  static void _releaseOwner(RandomAccessFile ownerLock, String ownerPath) {
+  static void _releaseOwner(RandomAccessFile? ownerLock, String? ownerPath) {
     try {
-      ownerLock.closeSync();
+      ownerLock?.closeSync();
     } finally {
-      _owners.remove(ownerPath);
+      if (ownerPath != null) _owners.remove(ownerPath);
     }
   }
 
   final Database _database;
-  final RandomAccessFile _ownerLock;
-  final String _ownerPath;
+  final RandomAccessFile? _ownerLock;
+  final String? _ownerPath;
   bool _closed = false;
   void close() {
     if (_closed) return;
