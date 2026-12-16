@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:studio_storage/studio_storage.dart';
 
 import 'account.dart';
+import 'cache_path.dart';
 import 'video_presentation.dart';
 
 /// Ordinary personal-account documents in one explicitly selected private
@@ -846,24 +847,16 @@ final class TelegramStorageProvider implements StorageProvider {
   }
 
   Future<void> _safeCachedPath(String path, {bool mayNotExist = false}) async {
-    final root = await account.configuration.filesDirectory
-        .resolveSymbolicLinks();
-    final absolute = p.normalize(p.absolute(path));
-    if (!p.isWithin(root, absolute))
-      throw const ProviderFailure(
-        'Telegram returned an unsafe local cache path.',
+    try {
+      await validateTelegramCachePath(
+        account.configuration.filesDirectory,
+        path,
+        mayNotExist: mayNotExist,
       );
-    var current = absolute;
-    while (p.isWithin(root, current)) {
-      final kind = FileSystemEntity.typeSync(current, followLinks: false);
-      if (kind == FileSystemEntityType.link ||
-          (current == absolute &&
-              !mayNotExist &&
-              kind != FileSystemEntityType.file))
-        throw const ProviderFailure(
-          'Telegram returned an unsafe local cache file.',
-        );
-      current = p.dirname(current);
+    } on TelegramCachePathException {
+      throw const ProviderFailure(
+        'Telegram returned an unsafe local cache file.',
+      );
     }
   }
 

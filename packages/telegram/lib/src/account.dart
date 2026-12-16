@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:studio_storage/studio_storage.dart';
 
 import 'native_transport.dart';
+import 'cache_path.dart';
 
 /// Implement with Apple Keychain or Windows user-scoped DPAPI. Values must never
 /// be written to plaintext application settings or included in diagnostics.
@@ -808,22 +809,14 @@ final class TelegramAccount {
         503,
         'Telegram sponsored media is still downloading. Retry before displaying it.',
       );
-    final path = p.normalize(p.absolute(local['path'] as String));
-    final root = await configuration.filesDirectory.resolveSymbolicLinks();
-    if (!p.isWithin(root, path))
+    final path = local['path'] as String;
+    try {
+      await validateTelegramCachePath(configuration.filesDirectory, path);
+    } on TelegramCachePathException {
       throw const TelegramException(
         500,
-        'Telegram returned an unsafe sponsored-media path.',
+        'Telegram returned an unsafe sponsored-media file.',
       );
-    var current = path;
-    while (p.isWithin(root, current)) {
-      if (FileSystemEntity.typeSync(current, followLinks: false) ==
-          FileSystemEntityType.link)
-        throw const TelegramException(
-          500,
-          'Telegram returned an unsafe sponsored-media file.',
-        );
-      current = p.dirname(current);
     }
     final source = File(path);
     if (!await source.exists() || await source.length() != file['size'])
