@@ -4,9 +4,9 @@
 
 Use Flutter **3.50.1** (revision `ae9b586f34`) and Dart **3.14.0**, the toolchain installed for this implementation. Record any future upgrade explicitly; a dependency lockfile does not pin the Flutter SDK itself. All Dart workspace members share one dependency resolution; use the repository root for `flutter pub get`. Commit `pubspec.lock` after intentional dependency changes. Package manifests use exact versions. Do not install system-wide SDKs from an unverified mirror or float native release dependencies.
 
-The Cloud implementation machine is Linux x64. It can run Dart/Flutter analysis, widget tests, SQLite/provider integration tests and FFmpeg fixture checks. It cannot produce or verify Windows binaries, sign an IPA, enumerate a physical iPad's USB devices, or validate a gaming workload.
+Qualification now uses the M4 Mac/Xcode environment as well as real Linux and Windows x64 GitHub runners. Linux shared checks, Windows execution, native Simulator checks, unsigned device compilation, personal-service acceptance and physical-device behavior are distinct evidence. Use the latest generated receipt for the exact source and inputs; retained older results do not qualify subsequent changes.
 
-Current source is **0.3.1+4**. Its full shared check passed **525 Dart/widget tests with one Windows-only skip**, plus **31 Python tests**, clean analysis/formatting and media/OBS policy fixtures. Use [implementation status](IMPLEMENTATION_STATUS.md) and the [versioned receipt](docs/VERIFICATION_RESULTS.json) for scope/evidence. Native builds, genuine accounts and physical acceptance remain separate checks.
+Current source is **0.3.1+4**. [Implementation status](IMPLEMENTATION_STATUS.md) records the current QA scope, known blockers and pending acceptance. The latest completed whole-recipe Mac result is run05; current controller, publication and resource changes require a new matching generated qualification receipt. The older [versioned receipt](docs/VERIFICATION_RESULTS.json) remains historical evidence for its source snapshot.
 
 ```sh
 cd /path/to/studio
@@ -52,13 +52,13 @@ Windows `scripts/build-windows.ps1` accepts `-AccountConfiguration` (or `STUDIO_
 
 Windows OAuth binds a local loopback listener before opening the system browser. Google Desktop uses an allowed ephemeral port; Twitch requires its exactly registered redirect. iPad uses the native external authorization session and registered custom callback scheme. Twitch console acceptance of the chosen iPad redirect remains a real registration/device check, not something local protocol tests can prove. See the [streaming-service integration guide](packages/stream_services/README.md) and [reviewed API decisions](packages/stream_services/UPSTREAM_REVIEW.md).
 
-For a credential smoke test, connect only a consenting test account/destination, verify selected-channel posting rights and normal official-client MP4 playback, then exercise token/session restoration, permissions, flood waits, logout and interrupted transfers. Do not publish test credentials or real private channel history as evidence. No real account integration has been verified on this host.
+For a credential smoke test, connect only a consenting test account/destination, verify selected-channel posting rights and normal official-client MP4 playback, then exercise token/session restoration, permissions, flood waits, logout and interrupted transfers. Do not publish test credentials or real private channel history as evidence. Consented generated-media checks have verified the earlier Telegram protocol on the reserved Simulator and in Telegram Web. The new JSON-first publication layout requires fresh real-service acceptance. Keep account/channel identifiers, keys and raw service evidence private; publish only sanitized receipts.
 
 ## iPad development and signing
 
 A Mac with a compatible Xcode installation, its iOS SDK and an installed **iOS 17+ iPad Simulator** is required for full native qualification. Source tests also need host FFmpeg/ffprobe; these tools are not bundled into the app. Follow [Flutter's iOS setup](https://docs.flutter.dev/platform-integration/ios/setup). Open `apps/studio/ios/Runner.xcworkspace`, select the intended team/development identifier, and configure legitimate signing for device installation. The plugin uses Swift 5 language mode, while pinned HaishinKit 2.3.3 requires a Swift 6-capable compiler. Retain resolver output as described in [SWIFT_DEPENDENCIES.md](docs/SWIFT_DEPENDENCIES.md).
 
-The current optional TDJson payload supplies arm64 device and arm64 Simulator slices. Telegram-enabled hosted Simulator tests therefore require an Apple Silicon Mac; an Intel Mac needs an additional x86_64 Simulator slice before that workflow can be qualified. This is a build-host limitation, not another supported application platform. The offline unsigned device build has passed on an M4 Mac with Xcode 27.2; Telegram-enabled linking and real account tests remain separate checks. See [implementation status](IMPLEMENTATION_STATUS.md) for current evidence.
+The current optional TDJson payload supplies arm64 device and arm64 Simulator slices. Telegram-enabled hosted Simulator tests therefore require an Apple Silicon Mac; an Intel Mac needs an additional x86_64 Simulator slice before that workflow can be qualified. This is a build-host limitation, not another supported application platform. Both offline and configured TDLib unsigned device linking have passed on an M4 Mac with Xcode 27.2. Real account checks are recorded separately and never supplied to automated qualification. See [implementation status](IMPLEMENTATION_STATUS.md) for current evidence.
 
 ```sh
 cd apps/studio
@@ -87,6 +87,14 @@ The unsigned qualification receipt binds source, hashed registered configuration
 That command checks compilation only on a Mac. It does not produce an installable signed application. Configure legitimate signing and export through Xcode Archive/Organizer or a reviewed `ExportOptions.plist`, then use `flutter build ipa --release --export-options-plist=/absolute/path/ExportOptions.plist`. Signing profiles, certificates and Apple credentials must not be committed.
 
 The project needs camera/microphone permission and ordinary foreground capture. It must not request unsupported background audio, private entitlements, app groups or increased-memory entitlements merely to keep a recorder alive. Validate the actual entitlements in the archived binary against the intended signing account. See [native engine notes](docs/IPADOS_ENGINE.md) and [hardware verification](docs/HARDWARE_VALIDATION.md).
+
+## Resource and publication qualification
+
+The full Mac shared suite explicitly skips one Windows native media-priority check and two Windows held-reader policy-replacement regressions; their actual target outcomes belong to Windows CI. The ordinary CaptureCore suite skips the two opt-in native resource workloads explicitly. Run a separate bounded workload with `STUDIO_NATIVE_STRESS=30`, `60`, `smoke` or `smoke60` forwarded to the test runner; the test records its exact production writer configuration, generated workload, frame/audio integrity, actual encoded byte windows, process footprint and source hashes. A Simulator result does not establish physical-device throughput or available RAM. In particular, the retained complex 60 fps diagnostic exceeds the callback admission limit despite accepted encoder bitrate settings; do not relax the guard or treat settings acceptance as enforcement.
+
+The slow-receiver fixture additionally requires `STUDIO_RTMP_STRESS=slow-receiver` and its generated-source/control directory. Use the QA host orchestrator with its independent bounded pause/resume watchdog; do not manually stop an unrelated server or leave a process paused. Default qualification never accesses real streaming endpoints, accounts or the reserved live Simulator. A timeout or an unobserved queue trip is inconclusive, not a passing retry test.
+
+New Telegram publications send the durable JSON details first and link the later playable video/document to the acknowledged JSON post using one **File details** text-URL caption. Version-one history remains readable. Do not infer association from adjacent posts, accept foreign publication state as locally owned, or resend ambiguous media. Full native TDLib and browser acceptance must use the current qualified build and generated consented content; synthetic protocol peers establish request/receiver contracts only.
 
 ## SideStore private installation
 
