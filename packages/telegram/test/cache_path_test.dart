@@ -10,6 +10,9 @@ void main() {
   late Directory sandbox, configured, canonical;
   setUp(() async {
     sandbox = await Directory.systemTemp.createTemp('telegram-cache-alias-');
+    // Resolve any real outer Temp alias before injecting the distinct model
+    // alias below (Windows8.3 user paths, or macOS /var versus /private/var).
+    sandbox = Directory(await sandbox.resolveSymbolicLinks());
     configured = await Directory(
       p.join(sandbox.path, 'RUNNER~1', 'files'),
     ).create(recursive: true);
