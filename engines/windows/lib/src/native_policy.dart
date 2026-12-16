@@ -30,7 +30,23 @@ class NativeRecordingPolicy {
       await file.parent.create(recursive: true);
       final next = File('${file.path}.next');
       await next.writeAsString(jsonEncode(settings), flush: true);
-      await next.rename(file.path);
+      // Windows readers/antivirus can briefly deny replacement of the existing
+      // policy. Retry only this already-flushed stage; never delete the current
+      // policy or expose an in-place partial JSON write.
+      for (var attempt = 0; ; attempt++) {
+        try {
+          await next.rename(file.path);
+          break;
+        } on FileSystemException catch (error) {
+          if (!Platform.isWindows ||
+              !{5, 32, 33}.contains(error.osError?.errorCode) ||
+              attempt >= 7)
+            rethrow;
+          await Future<void>.delayed(
+            Duration(milliseconds: 25 * (attempt + 1)),
+          );
+        }
+      }
     });
     final tail = operation.then<void>(
       (_) {},

@@ -65,6 +65,8 @@ void main() {
     () async {
       final first = await footage('first.mkv');
       final next = await footage('second.mkv');
+      final firstPhysical = await first.resolveSymbolicLinks();
+      final nextPhysical = await next.resolveSymbolicLinks();
       final files = observer();
       addTearDown(files.dispose);
       final closed = <ClosedObsFile>[];
@@ -78,9 +80,9 @@ void main() {
         'outputPath': first.path,
       });
       peer.emit('RecordFileChanged', {'newOutputPath': next.path});
-      await waitUntil(() => probe.checked.contains(first.path));
+      await waitUntil(() => probe.checked.contains(firstPhysical));
       expect(closed, isEmpty);
-      expect(probe.checked, isNot(contains(next.path)));
+      expect(probe.checked, isNot(contains(nextPhysical)));
       probe.closed = true;
       await waitUntil(() => closed.isNotEmpty);
       expect(closed.single.path, first.path);
