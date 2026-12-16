@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -74,6 +75,35 @@ void main() {
     },
   );
 
+  test('fixture command deadline reaps its owned hanging child', () async {
+    final directory = await Directory.systemTemp.createTemp(
+      'clock-child-deadline-',
+    );
+    try {
+      final script = File(p.join(directory.path, 'hanging_fixture.dart'));
+      await script.writeAsString(
+        "import 'dart:async'; void main() { Timer(const Duration(minutes: 1), () {}); }",
+      );
+      await expectLater(
+        _runProcess(
+          Platform.resolvedExecutable,
+          [script.path],
+          stage: 'synthetic hanging child',
+          deadline: const Duration(milliseconds: 250),
+        ),
+        throwsA(
+          isA<StateError>().having(
+            (error) => error.message,
+            'diagnostic',
+            contains('timed out and was reaped'),
+          ),
+        ),
+      );
+    } finally {
+      await directory.delete(recursive: true);
+    }
+  });
+
   test(
     'known 500ppm media clock is actually retimed in video and PCM around a preserved anchor',
     () async {
@@ -112,7 +142,7 @@ void main() {
           'aac',
           '-shortest',
           reference,
-        ]);
+        ], stage: 'generate 96s reference');
         await _run('ffmpeg', [
           '-nostdin',
           '-v',
@@ -140,14 +170,14 @@ void main() {
           '-c:a',
           'aac',
           candidate,
-        ]);
+        ], stage: 'generate 500ppm candidate');
         final beforeVideo = await _whiteEvent(candidate);
         // Prove the encoded fixture contains an observable video-clock error
         // before testing its correction, rather than trusting the filter text.
         expect(beforeVideo, lessThan(92 - 1 / 60));
         final originalHash = await File(candidate).readAsBytes();
         final epoch = DateTime.utc(2026, 12, 3, 12);
-        final result = await MediaProcessor().prepareExport(
+        final result = await _prepareExport(
           ExportRequest(
             destinationDirectory: p.join(directory.path, 'Corrected'),
             recordings: [
@@ -230,10 +260,103 @@ void main() {
   );
 }
 
-Future<String> _run(String executable, List<String> arguments) async {
-  final result = await Process.run(executable, arguments, runInShell: false);
-  if (result.exitCode != 0) throw StateError('${result.stderr}');
-  return result.stdout as String;
+Future<ExportResult> _prepareExport(ExportRequest request) async {
+  print('Clock fixture stage start: prepareExport');
+  final watch = Stopwatch()..start();
+  final cancellation = MediaCancellation();
+  var timedOut = false;
+  final timer = Timer(const Duration(seconds: 30), () {
+    timedOut = true;
+    cancellation.cancel();
+  });
+  addTearDown(cancellation.cancel);
+  try {
+    final result = await MediaProcessor().prepareExport(
+      request,
+      cancellation: cancellation,
+    );
+    print('Clock fixture stage complete: prepareExport (${watch.elapsed})');
+    return result;
+  } on MediaCancelled {
+    if (timedOut) {
+      throw StateError(
+        'Clock fixture stage timed out: prepareExport (30s); owned media work cancelled.',
+      );
+    }
+    rethrow;
+  } finally {
+    timer.cancel();
+  }
+}
+
+// A package:test timeout cannot own/reap Process.run's child. Give each fixture
+// command its own earlier deadline and drain both pipes while it is running.
+Future<ProcessResult> _runProcess(
+  String executable,
+  List<String> arguments, {
+  required String stage,
+  Duration deadline = const Duration(seconds: 30),
+}) async {
+  print('Clock fixture stage start: $stage');
+  final watch = Stopwatch()..start();
+  final child = await Process.start(executable, arguments, runInShell: false);
+  var exited = false;
+  addTearDown(() async {
+    if (!exited) {
+      child.kill(ProcessSignal.sigkill);
+      await child.exitCode;
+    }
+  });
+  final stdout = child.stdout.fold<BytesBuilder>(
+    BytesBuilder(copy: false),
+    (bytes, chunk) => bytes..add(chunk),
+  );
+  final stderr = child.stderr.transform(utf8.decoder).join();
+  var timedOut = false;
+  Timer? escalation;
+  final timer = Timer(deadline, () {
+    timedOut = true;
+    child.kill();
+    escalation = Timer(const Duration(seconds: 2), () {
+      if (!exited) child.kill(ProcessSignal.sigkill);
+    });
+  });
+  try {
+    final code = await child.exitCode;
+    exited = true;
+    final output = await stdout;
+    final diagnostic = await stderr;
+    if (timedOut) {
+      throw StateError(
+        'Clock fixture command timed out and was reaped: $stage '
+        '(deadline=$deadline, exit=$code). $diagnostic',
+      );
+    }
+    if (code != 0) {
+      throw StateError(
+        'Clock fixture command failed: $stage (exit=$code). $diagnostic',
+      );
+    }
+    print('Clock fixture stage complete: $stage (${watch.elapsed})');
+    return ProcessResult(child.pid, code, output.takeBytes(), diagnostic);
+  } finally {
+    timer.cancel();
+    escalation?.cancel();
+    if (!exited) {
+      child.kill(ProcessSignal.sigkill);
+      await child.exitCode;
+      exited = true;
+    }
+  }
+}
+
+Future<String> _run(
+  String executable,
+  List<String> arguments, {
+  required String stage,
+}) async {
+  final result = await _runProcess(executable, arguments, stage: stage);
+  return utf8.decode(result.stdout as List<int>);
 }
 
 Future<double> _whiteEvent(String path, {double windowStart = 90}) async {
@@ -253,7 +376,7 @@ Future<double> _whiteEvent(String path, {double windowStart = 90}) async {
     '-f',
     'null',
     '-',
-  ]);
+  ], stage: 'measure white cue ${p.basename(path)} at $windowStart');
   var time = 0.0;
   for (final line in text.split('\n')) {
     final timestamp = RegExp(r'pts_time:(\S+)').firstMatch(line);
@@ -266,7 +389,7 @@ Future<double> _whiteEvent(String path, {double windowStart = 90}) async {
 }
 
 Future<double> _audioEvent(String path, {double windowStart = 90}) async {
-  final result = await Process.run('ffmpeg', [
+  final result = await _runProcess('ffmpeg', [
     '-nostdin',
     '-v',
     'error',
@@ -285,8 +408,7 @@ Future<double> _audioEvent(String path, {double windowStart = 90}) async {
     '-f',
     'f32le',
     '-',
-  ], stdoutEncoding: null);
-  if (result.exitCode != 0) throw StateError('${result.stderr}');
+  ], stage: 'measure audio cue ${p.basename(path)} at $windowStart');
   final data = ByteData.sublistView(
     Uint8List.fromList(result.stdout as List<int>),
   );

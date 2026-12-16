@@ -272,9 +272,29 @@ void main() {
       expect(packets.first['duration'], 1024);
       expect(firstSideData.single['skip_samples'], 1024);
       expect(packets.last['pts'], 63488);
-      expect(packets.last['duration'], 688);
+      final lastDuration = packets.last['duration'] as int;
+      final lastSideData = (packets.last['side_data_list'] as List? ?? [])
+          .cast<Map>();
+      final finalDiscard = lastSideData.fold<int>(
+        0,
+        (total, item) => total + (item['discard_padding'] as int? ?? 0),
+      );
+      // MOV demuxers may expose a partial last packet or a full AAC block
+      // with equivalent discard metadata. Require the exact known logical
+      // endpoint in both representations, not just a nominal packet duration.
+      // Discard counts refer to the full decoded 1024-sample codec block,
+      // even when the demuxer also reports a shortened packet duration.
       expect(
-        (packets.last['pts'] as int) + (packets.last['duration'] as int),
+        (lastDuration == 688 && {0, 336}.contains(finalDiscard)) ||
+            (lastDuration == 1024 && finalDiscard == 336),
+        true,
+        reason:
+            'Expected partial packet (optional exact discard) or full block with exact 336-sample discard.',
+      );
+      expect(
+        (packets.last['pts'] as int) +
+            (finalDiscard == 0 ? lastDuration : 1024) -
+            finalDiscard,
         (stream['start_pts'] as int) + (stream['duration_ts'] as int),
       );
       // Real-codec control: retain the complete decoded AAC blocks but remove
@@ -325,10 +345,6 @@ void main() {
         }),
       );
 
-      expect(
-        packets.last['duration'],
-        lessThan(1024),
-      ); // Partial final AAC packet.
       final result = await PcmTimelineExporter(tools).extract(
         segments: [
           PcmTimelineSegment(
