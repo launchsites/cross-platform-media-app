@@ -117,7 +117,8 @@ jobs:
           $mediaBin | Out-File -Append -FilePath $env:GITHUB_PATH
           foreach ($tool in @('ffmpeg','ffprobe')) {
             $expected = Join-Path $mediaBin "$tool.exe"
-            $resolved = (Get-Command $tool -CommandType Application -ErrorAction Stop).Source
+            $resolved = (Get-Command $tool -CommandType Application -TotalCount 1 -ErrorAction Stop).Source
+            Write-Output "$tool direct fixture path: $resolved"
             if (![string]::Equals([IO.Path]::GetFullPath($resolved),$expected,[StringComparison]::OrdinalIgnoreCase)) { throw 'Media command does not resolve to the expected direct binary.' }
           }
           $ffmpegInfo = @(& (Join-Path $mediaBin 'ffmpeg.exe') -version)
