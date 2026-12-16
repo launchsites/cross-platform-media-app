@@ -103,7 +103,7 @@ jobs:
           # Host FFmpeg above supports codec fixtures; it is not an app payload.
           flutter test --no-pub test/widget_test.dart test/apple_bridge_test.dart test/workspace_destination_test.dart
           if ($LASTEXITCODE -ne 0) { throw 'Native smoke tests failed.' }
-          flutter build windows --debug --no-pub
+          flutter build windows --debug --no-pub --verbose
           if ($LASTEXITCODE -ne 0) { throw 'Windows compilation failed.' }
 
   ipados-source-build:
