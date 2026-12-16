@@ -18,6 +18,10 @@ final class FragmentStore: NSObject, AVAssetWriterDelegate {
     private var bytes: Int64 = 0
     private var start: Double?
     private var end: Double = 0
+    private var presentationOrigin: CMTime?
+    private var sourceStart: Double = 0
+    private var sourceAudioStart: Double?
+    private var previousFragment: (data: Data, videoStart: Double, audioStart: Double?)?
     private var failed = false
 
     init(directory: URL, duration: Double, requiresAudio: Bool, event: @escaping ([String: Any]) -> Void) {
@@ -44,17 +48,43 @@ final class FragmentStore: NSObject, AVAssetWriterDelegate {
                 guard let video = reports.first(where: { $0.mediaType == .video }) else {
                     throw CaptureFailure.writer("No video timing report in the completed fragment")
                 }
+                // A final flush can contain only delayed AAC packets. Keep those
+                // bytes with the current part without inventing another video
+                // interval or dropping the encoder's audio tail.
+                if video.firstVideoSampleInformation == nil,
+                   !video.duration.isNumeric || video.duration == .zero {
+                    guard handle != nil else {
+                        throw CaptureFailure.writer("A completed fragment has no video samples")
+                    }
+                    try appendFragment(data)
+                    return
+                }
                 if requiresAudio, !reports.contains(where: { $0.mediaType == .audio && $0.duration > .zero }) {
                     throw CaptureFailure.writer("No HDMI audio arrived in the completed fragment")
                 }
-                let fragmentStart = video.earliestPresentationTimeStamp.seconds
-                let fragmentEnd = fragmentStart + video.duration.seconds
+                guard video.earliestPresentationTimeStamp.isNumeric, video.duration.isNumeric else {
+                    throw CaptureFailure.writer("Invalid media timestamps")
+                }
+                // HLS reports include the encoder's initial presentation offset.
+                // Subtract it in rational CMTime before converting to seconds;
+                // subtracting rounded Doubles can miss an exact rotation edge.
+                if presentationOrigin == nil { presentationOrigin = video.earliestPresentationTimeStamp }
+                let relativeStart = CMTimeSubtract(video.earliestPresentationTimeStamp, presentationOrigin!)
+                let fragmentStart = relativeStart.seconds
+                let fragmentEnd = CMTimeAdd(relativeStart, video.duration).seconds
+                let audioStart = reports.first(where: { $0.mediaType == .audio })
+                    .flatMap { $0.earliestPresentationTimeStamp.isNumeric
+                        ? $0.earliestPresentationTimeStamp.seconds : nil }
                 guard fragmentStart.isFinite, fragmentEnd.isFinite, fragmentEnd > fragmentStart else {
                     throw CaptureFailure.writer("Invalid media timestamps")
                 }
                 if handle != nil, CapturePolicy.shouldRotate(
                     elapsed: fragmentStart - (start ?? fragmentStart), bytes: bytes,
                     nextFragmentBytes: Int64(data.count), segmentSeconds: duration) {
+                    // AAC packets straddle video edges. A bounded lookahead
+                    // fragment completes the previous part's audio, while its
+                    // extra video is excluded by the finalizer's exact range.
+                    try appendFragment(data)
                     try closeCurrent()
                 }
                 if handle == nil {
@@ -72,21 +102,35 @@ final class FragmentStore: NSObject, AVAssetWriterDelegate {
                     try handle?.seekToEnd()
                     bytes = Int64(initialization.count)
                     start = fragmentStart
+                    sourceStart = previousFragment?.videoStart ?? fragmentStart
+                    sourceAudioStart = previousFragment?.audioStart ?? audioStart
+                    if let previousFragment {
+                        // Decoder preroll must precede the requested cut. Without
+                        // it each independent AAC open reapplies priming inside
+                        // the visible part and loses real audio samples.
+                        try handle?.write(contentsOf: previousFragment.data)
+                        bytes += Int64(previousFragment.data.count)
+                    }
                 }
-                try handle?.write(contentsOf: data)
-                try handle?.synchronize()
-                bytes += Int64(data.count)
                 end = fragmentEnd
-                // The journal commits only after the fragment is flushed. Recovery truncates
-                // any bytes beyond this boundary before parsing an interrupted file.
-                try writeJournal()
-                if bytes >= CapturePolicy.maximumSegmentBytes {
-                    throw CaptureFailure.writer("A media fragment exceeded the safe segment size")
-                }
+                try appendFragment(data)
+                previousFragment = (data, fragmentStart, audioStart)
             } catch {
                 failed = true
                 event(["type": "captureFailure", "message": error.localizedDescription])
             }
+        }
+    }
+
+    private func appendFragment(_ data: Data) throws {
+        try handle?.write(contentsOf: data)
+        try handle?.synchronize()
+        bytes += Int64(data.count)
+        // The journal commits only after the fragment is flushed. Recovery
+        // truncates any bytes beyond this boundary before parsing a partial.
+        try writeJournal()
+        if bytes >= CapturePolicy.maximumSegmentBytes {
+            throw CaptureFailure.writer("A media fragment exceeded the safe segment size")
         }
     }
 
@@ -105,9 +149,11 @@ final class FragmentStore: NSObject, AVAssetWriterDelegate {
 
     private func writeJournal() throws {
         guard let partialURL, let start else { return }
-        let body: [String: Any] = ["schemaVersion": 1, "sequence": sequence,
+        var body: [String: Any] = ["schemaVersion": 1, "sequence": sequence,
             "file": partialURL.lastPathComponent, "committedBytes": bytes,
-            "startSeconds": start, "endSeconds": end, "requiresAudio": requiresAudio]
+            "startSeconds": start, "endSeconds": end, "requiresAudio": requiresAudio,
+            "sourceStartSeconds": sourceStart]
+        if let sourceAudioStart { body["sourceAudioStartSeconds"] = sourceAudioStart }
         try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
             .write(to: partialURL.appendingPathExtension("json"), options: .atomic)
     }
@@ -126,13 +172,16 @@ final class FragmentStore: NSObject, AVAssetWriterDelegate {
         }
         let currentSequence = sequence
         let currentEnd = end
+        let currentSourceStart = sourceStart
+        let currentAudioStart = sourceAudioStart
         event(["type": "segmentClosed", "recordingId": directory.lastPathComponent.lowercased(), "path": closed.path, "sequence": sequence,
                "startSeconds": start, "endSeconds": end, "bytes": bytes,
                "shareable": false])
         let recordingId = directory.lastPathComponent.lowercased()
         FragmentPreparationTracker.begin(recordingId)
         Task { await finalizer.enqueue(source: closed, sequence: currentSequence,
-            start: start, end: currentEnd, requiresAudio: requiresAudio, event: event,
+            start: start, end: currentEnd, sourceStart: currentSourceStart,
+            audioStart: currentAudioStart, requiresAudio: requiresAudio, event: event,
             onComplete: { FragmentPreparationTracker.end(recordingId) }) }
         self.partialURL = nil
         self.start = nil
@@ -152,9 +201,14 @@ final class FragmentStore: NSObject, AVAssetWriterDelegate {
                           let start = journal["startSeconds"] as? Double,
                           let end = journal["endSeconds"] as? Double,
                           start.isFinite, end.isFinite, end > start else { continue }
+                    guard let sourceStart = journal["sourceStartSeconds"] as? Double,
+                          sourceStart.isFinite, sourceStart <= start else {
+                        throw CaptureFailure.writer("The fragment timing needs manual recovery; original footage was kept")
+                    }
                     let recordingId = directory.lastPathComponent.lowercased()
                     FragmentPreparationTracker.begin(recordingId)
                     await SegmentFinalizer.shared.enqueue(source: source, sequence: sequence, start: start, end: end,
+                        sourceStart: sourceStart, audioStart: journal["sourceAudioStartSeconds"] as? Double,
                         requiresAudio: journal["requiresAudio"] as? Bool ?? true, event: event,
                         onComplete: { FragmentPreparationTracker.end(recordingId) })
                     } catch { event(["type": "segmentNeedsRecovery", "path": source.path,
@@ -204,16 +258,19 @@ final class FragmentStore: NSObject, AVAssetWriterDelegate {
 private actor SegmentFinalizer {
     struct Job {
         let source: URL; let sequence: Int; let start: Double; let end: Double
+        let sourceStart: Double; let audioStart: Double?
         let requiresAudio: Bool; let event: ([String: Any]) -> Void; let onComplete: () -> Void
     }
     static let shared = SegmentFinalizer()
     private var pending: [Job] = []
     private var running = false
     private var queued: Set<String> = []
-    func enqueue(source: URL, sequence: Int, start: Double, end: Double, requiresAudio: Bool,
+    func enqueue(source: URL, sequence: Int, start: Double, end: Double,
+                 sourceStart: Double, audioStart: Double?, requiresAudio: Bool,
                  event: @escaping ([String: Any]) -> Void, onComplete: @escaping () -> Void) async {
         guard queued.insert(source.path).inserted else { onComplete(); return }
         pending.append(Job(source: source, sequence: sequence, start: start, end: end,
+                           sourceStart: sourceStart, audioStart: audioStart,
                            requiresAudio: requiresAudio, event: event, onComplete: onComplete))
         guard !running else { return }
         running = true
@@ -247,17 +304,39 @@ private actor SegmentFinalizer {
         if job.requiresAudio, !allTracks.contains(where: { $0.mediaType == .audio }) {
             throw CaptureFailure.writer("The saved segment has no audio")
         }
-        // All tracks share ONE timeline offset. Do not independently align audio and video.
-        let origin = CMTime(seconds: job.start, preferredTimescale: 60_000)
+        // Map track origins into the same capture timeline, preserving their
+        // actual offset instead of independently aligning their first samples.
+        // AVFoundation exposes each independently opened HLS fragment file on a
+        // local presentation timeline. The journal's start is a global capture
+        // position, so using it as an asset offset trims later parts a second
+        // time (or requests a range beyond the end of the file).
+        let videoOrigin = try await tracks[0].load(.timeRange).start
+        let origin = CMTimeAdd(videoOrigin,
+            CMTime(seconds: job.start - job.sourceStart, preferredTimescale: 6_000_000))
         let range = CMTimeRange(start: origin,
             duration: CMTime(seconds: job.end - job.start, preferredTimescale: 60_000))
         for track in allTracks {
             guard let target = composition.addMutableTrack(withMediaType: track.mediaType,
                 preferredTrackID: kCMPersistentTrackID_Invalid) else { continue }
             let sourceRange = try await track.load(.timeRange)
-            let intersection = CMTimeRangeGetIntersection(range, otherRange: sourceRange)
+            let offset: CMTime
+            if track.mediaType == .audio {
+                guard let audioStart = job.audioStart, audioStart.isFinite else {
+                    throw CaptureFailure.writer("The saved audio timing needs recovery")
+                }
+                offset = CMTime(seconds: audioStart - job.sourceStart, preferredTimescale: 6_000_000)
+            } else { offset = .zero }
+            let mappedRange = CMTimeRange(start: CMTimeAdd(sourceRange.start, offset),
+                duration: sourceRange.duration)
+            let intersection = CMTimeRangeGetIntersection(range, otherRange: mappedRange)
+            if track.mediaType == .audio, job.requiresAudio,
+               abs(intersection.duration.seconds - range.duration.seconds) > 2.0 / 48_000 {
+                throw CaptureFailure.writer("The saved audio has not reached the video boundary; original footage was kept")
+            }
             if intersection.duration > .zero {
-                try target.insertTimeRange(intersection, of: track,
+                let localRange = CMTimeRange(start: CMTimeSubtract(intersection.start, offset),
+                    duration: intersection.duration)
+                try target.insertTimeRange(localRange, of: track,
                     at: CMTimeSubtract(intersection.start, origin))
             }
         }
@@ -292,6 +371,17 @@ private actor SegmentFinalizer {
         let finishedAudio = try await finished.loadTracks(withMediaType: .audio)
         if job.requiresAudio, finishedAudio.isEmpty {
             throw CaptureFailure.writer("The completed MP4 has no audio")
+        }
+        if job.requiresAudio {
+            let expected = job.end - job.start
+            for track in finishedAudio {
+                let range = try await track.load(.timeRange)
+                guard range.start.seconds.isFinite, range.duration.seconds.isFinite,
+                      range.start.seconds <= 2.0 / 48_000,
+                      CMTimeRangeGetEnd(range).seconds >= expected - 2.0 / 48_000 else {
+                    throw CaptureFailure.writer("The completed MP4 has an incomplete audio timeline; original footage was kept")
+                }
+            }
         }
         guard playable, !video.isEmpty, actual.isFinite, actual > 0,
               abs(actual - (job.end - job.start)) < 0.25 else {

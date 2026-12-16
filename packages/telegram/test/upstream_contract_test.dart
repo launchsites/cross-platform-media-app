@@ -56,6 +56,25 @@ void main() {
           metadata: {'schemaVersion': 1, 'kind': 'sharedFile'},
         );
         await provider.list().toList();
+        // Protocol-shape coverage, not codec evidence: actual MP4 inspection
+        // and native codec fixtures live in the app and CaptureCore suites.
+        await provider.upload(
+          sourcePath: original.path,
+          key: 'shared-files/protocol-video.mp4',
+          cancellation: CancellationToken(),
+          onProgress: (_) {},
+          metadata: {
+            'schemaVersion': 1,
+            'kind': 'sharedFile',
+            telegramVideoPresentationKey: TelegramVideoPresentation(
+              sourceBytes: await original.length(),
+              sourceSha256: await sha256File(original),
+              width: 64,
+              height: 48,
+              durationSeconds: 1,
+            ).toJson(),
+          },
+        );
         final receipt =
             jsonDecode(
                   await File('upstream/td_api.selected.json').readAsString(),

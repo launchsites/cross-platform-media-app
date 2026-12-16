@@ -121,13 +121,14 @@ void main() {
           '-i',
           reference,
           '-vf',
-          'setpts=(PTS-STARTPTS)*0.9995',
+          // Quantize the deliberate clock change explicitly. Output -r/cfr
+          // has a separate frame-drop threshold and can leave this small
+          // video's late cue at its original PTS, erasing the test stimulus.
+          'setpts=(PTS-STARTPTS)*0.9995,fps=30:round=near',
           '-af',
           'asetrate=48024,aresample=48000',
-          '-r',
-          '30',
           '-fps_mode',
-          'cfr',
+          'passthrough',
           '-c:v',
           'libx264',
           '-threads',
@@ -140,6 +141,10 @@ void main() {
           'aac',
           candidate,
         ]);
+        final beforeVideo = await _whiteEvent(candidate);
+        // Prove the encoded fixture contains an observable video-clock error
+        // before testing its correction, rather than trusting the filter text.
+        expect(beforeVideo, lessThan(92 - 1 / 60));
         final originalHash = await File(candidate).readAsBytes();
         final epoch = DateTime.utc(2026, 12, 3, 12);
         final result = await MediaProcessor().prepareExport(
@@ -181,13 +186,9 @@ void main() {
           result.directory.path,
           corrected['videoFile'] as String,
         );
-        final beforeVideo = await _whiteEvent(candidate);
         final afterVideo = await _whiteEvent(correctedVideo);
         expect((afterVideo - 92).abs(), lessThanOrEqualTo(1 / 30 + .001));
-        expect(
-          (afterVideo - 92).abs(),
-          lessThan((beforeVideo - 92).abs() + .001),
-        );
+        expect((afterVideo - 92).abs(), lessThan((beforeVideo - 92).abs()));
         final track = (corrected['audioTracks'] as List).single as Map;
         expect(track['timeStretching'], true);
         final correctedAudio = p.join(

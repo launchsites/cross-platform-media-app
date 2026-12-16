@@ -221,18 +221,26 @@ final class NativeFinishedMediaSplitter {
             reader.add(output); try control.start(reader: reader)
             defer { reader.cancelReading(); control.reader(nil) }
             while let sample = output.copyNextSampleBuffer() {
-                try control.check(); packets += 1
-                guard packets <= 2_000_000 else { throw SplitFailure.unsupported }
-                let pts = CMSampleBufferGetPresentationTimeStamp(sample)
-                let count = CMSampleBufferGetTotalSampleSize(sample)
-                guard pts.isNumeric, pts.seconds.isFinite, count >= 0 else { throw SplitFailure.invalid }
-                let next = payload.addingReportingOverflow(Int64(count))
-                guard !next.overflow, next.partialValue <= Int64(sourceBytes) * 2 + 67_108_864 else { throw SplitFailure.invalid }
-                payload = next.partialValue
-                let index = bucket(pts, in: sync)
-                groups[index].bytes += Int64(count)
-                if packets % 240 == 0 { progress(operationId, "Inspecting media track \(trackIndex + 1)",
-                    value: min(1, max(0, pts.seconds / duration.seconds))) }
+                try control.check()
+                // AVAssetReader may batch compressed packets, including packets
+                // on opposite sides of a GOP boundary. Account for each packet's
+                // own timing and byte size rather than the whole buffer at its first PTS.
+                let count = CMSampleBufferGetNumSamples(sample)
+                // Reader boundary/flush markers contain no packets and may have invalid PTS.
+                if count == 0 { continue }
+                guard count > 0, count <= 2_000_000 - packets else { throw SplitFailure.unsupported }
+                for sampleIndex in 0..<count {
+                    try control.check(); packets += 1
+                    let pts = try sampleTime(sample, at: sampleIndex)
+                    let bytes = CMSampleBufferGetSampleSize(sample, at: sampleIndex)
+                    let next = payload.addingReportingOverflow(Int64(bytes))
+                    guard !next.overflow, next.partialValue <= Int64(sourceBytes) * 2 + 67_108_864 else { throw SplitFailure.invalid }
+                    payload = next.partialValue
+                    let index = bucket(pts, in: sync)
+                    groups[index].bytes += Int64(bytes)
+                    if packets % 240 == 0 { progress(operationId, "Inspecting media track \(trackIndex + 1)",
+                        value: min(1, max(0, pts.seconds / duration.seconds))) }
+                }
             }
             try control.check()
             guard reader.status == .completed else { throw reader.error ?? SplitFailure.decode }
@@ -251,19 +259,23 @@ final class NativeFinishedMediaSplitter {
         var result: [CMTime] = [.zero]
         var packets = 0
         while let sample = output.copyNextSampleBuffer() {
-            try control.check(); packets += 1
-            guard packets <= 2_000_000 else { throw SplitFailure.unsupported }
-            let time = CMSampleBufferGetPresentationTimeStamp(sample)
-            guard time.isNumeric, time.seconds.isFinite else { throw SplitFailure.invalid }
-            guard CMSampleBufferGetNumSamples(sample) == 1 else { throw SplitFailure.unsupported }
+            try control.check()
+            let count = CMSampleBufferGetNumSamples(sample)
+            if count == 0 { continue }
+            guard count > 0, count <= 2_000_000 - packets else { throw SplitFailure.unsupported }
             let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[String: Any]]
-            let notSync = attachments?.first?[kCMSampleAttachmentKey_NotSync as String] as? Bool ?? false
-            if packets == 1, notSync || abs(time.seconds) > 0.000001 { throw SplitFailure.unsupported }
-            if !notSync, time > .zero, time < duration {
-                guard result.count < 100_000 else { throw SplitFailure.unsupported }
-                result.append(time)
+            guard attachments == nil || attachments?.count == count else { throw SplitFailure.invalid }
+            for sampleIndex in 0..<count {
+                try control.check(); packets += 1
+                let time = try sampleTime(sample, at: sampleIndex)
+                let notSync = attachments?[sampleIndex][kCMSampleAttachmentKey_NotSync as String] as? Bool ?? false
+                if packets == 1, notSync || abs(time.seconds) > 0.000001 { throw SplitFailure.unsupported }
+                if !notSync, time > .zero, time < duration {
+                    guard result.count < 100_000 else { throw SplitFailure.unsupported }
+                    result.append(time)
+                }
+                if packets % 240 == 0 { progress(operationId, "Finding playable boundaries", value: min(1, max(0, time.seconds / duration.seconds))) }
             }
-            if packets % 240 == 0 { progress(operationId, "Finding playable boundaries", value: min(1, max(0, time.seconds / duration.seconds))) }
         }
         try control.check()
         guard reader.status == .completed else { throw reader.error ?? SplitFailure.decode }
@@ -272,6 +284,14 @@ final class NativeFinishedMediaSplitter {
         for point in result where unique.last.map({ CMTimeCompare($0, point) != 0 }) ?? true { unique.append(point) }
         guard unique.count <= 100_000 else { throw SplitFailure.unsupported }
         return unique
+    }
+
+    private func sampleTime(_ sample: CMSampleBuffer, at index: Int) throws -> CMTime {
+        var timing = CMSampleTimingInfo()
+        guard CMSampleBufferGetSampleTimingInfo(sample, at: index, timingInfoOut: &timing) == noErr,
+              timing.presentationTimeStamp.isNumeric,
+              timing.presentationTimeStamp.seconds.isFinite else { throw SplitFailure.invalid }
+        return timing.presentationTimeStamp
     }
 
     private func plan(groups: [SplitGOP], duration: CMTime, maxBytes: Int64, seconds: Double) throws -> [SplitRange] {
@@ -357,6 +377,7 @@ final class NativeFinishedMediaSplitter {
             var previousPTS = CMTime.invalid
             while let sample = output.copyNextSampleBuffer() {
                 try control.check()
+                if CMSampleBufferGetNumSamples(sample) == 0 { continue }
                 guard CMSampleBufferDataIsReady(sample), CMSampleBufferGetNumSamples(sample) > 0 else { throw SplitFailure.decode }
                 if track.mediaType == .video {
                     guard CMSampleBufferGetImageBuffer(sample) != nil else { throw SplitFailure.decode }

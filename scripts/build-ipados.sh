@@ -14,6 +14,10 @@ python3 scripts/apply_branding.py --check-version
 xcode-select -p >/dev/null
 xcrun --find swift >/dev/null
 xcodebuild -version
+# Shared transfer fixtures reject symbolic-link ancestors. Use macOS's physical
+# temporary root without relaxing the production path validation.
+studio_test_tmpdir="$(python3 -c 'import pathlib,tempfile; print(pathlib.Path(tempfile.gettempdir()).resolve(strict=True))')"
+export TMPDIR="$studio_test_tmpdir"
 # Host-only tools exercise ingestion tests; these are never bundled into iPadOS.
 ffmpeg -version
 ffprobe -version
@@ -49,8 +53,8 @@ flutter pub get --enforce-lockfile
 # source hashes, so a first build can retain its genuine locks without failing
 # solely because Xcode generated them during compilation.
 (cd apps/studio && flutter build ios --config-only --release --no-codesign --no-pub --dart-define-from-file="$account_defines")
-xcodebuild -workspace "$repo_dir/apps/studio/ios/Runner.xcworkspace" -scheme Runner -resolvePackageDependencies
-(cd engines/ipados && xcodebuild -resolvePackageDependencies)
+xcodebuild -hideShellScriptEnvironment -workspace "$repo_dir/apps/studio/ios/Runner.xcworkspace" -scheme Runner -resolvePackageDependencies
+(cd engines/ipados && xcodebuild -hideShellScriptEnvironment -resolvePackageDependencies)
 input_snapshot="$repo_dir/.dart_tool/apple-build-inputs.json"
 python3 scripts/apple_build_receipt.py snapshot --root "$repo_dir" --snapshot "$input_snapshot"
 source_before="$(python3 scripts/distribution_sources.py --fingerprint-only)"

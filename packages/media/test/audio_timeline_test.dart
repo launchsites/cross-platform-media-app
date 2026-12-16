@@ -197,7 +197,6 @@ void main() {
         raw,
       ]);
       final naiveFrames = await File(raw).length() ~/ 2;
-      expect(naiveFrames, 385024);
       final result = await PcmTimelineExporter(tools).extract(
         segments: parts,
         audioStreamIndex: 0,
@@ -206,7 +205,102 @@ void main() {
         destinationPath: p.join(directory.path, 'exact.wav'),
       );
       expect(result.sampleFrames, 384000);
-      expect(naiveFrames - result.sampleFrames, 1024);
+      // MP4 demuxer versions expose different portions of the final AAC packet.
+      // Measure that baseline rather than requiring one historical decoder's
+      // 1024-sample tail; the application must still produce exactly 8 seconds.
+      final extraFrames = naiveFrames - result.sampleFrames;
+      expect(extraFrames, inInclusiveRange(1, 1024));
+      print('Measured AAC copy-concat tail: $extraFrames sample frames.');
+    },
+  );
+
+  test(
+    'independently encoded AAC retains delayed signal and honors genuine priming and final padding',
+    () async {
+      final independent = p.join(directory.path, 'independent-aac.mp4');
+      await _run('ffmpeg', [
+        '-nostdin',
+        '-v',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        'testsrc2=size=160x90:rate=30:duration=2',
+        '-f',
+        'lavfi',
+        '-i',
+        'sine=frequency=997:sample_rate=48000:duration=1.087',
+        '-af',
+        'adelay=250:all=1',
+        '-c:v',
+        'libx264',
+        '-threads',
+        '1',
+        '-preset',
+        'ultrafast',
+        '-c:a',
+        'aac',
+        independent,
+      ]);
+      final original = await File(independent).readAsBytes();
+      final probe =
+          jsonDecode(
+                await _run('ffprobe', [
+                  '-v',
+                  'error',
+                  '-select_streams',
+                  'a:0',
+                  '-show_packets',
+                  '-show_streams',
+                  '-of',
+                  'json',
+                  independent,
+                ]),
+              )
+              as Map;
+      final packets = (probe['packets'] as List).cast<Map>();
+      final firstSideData = (packets.first['side_data_list'] as List)
+          .cast<Map>();
+      expect(
+        firstSideData.any((item) => (item['skip_samples'] as int? ?? 0) > 0),
+        true,
+      );
+      final stream = (probe['streams'] as List).single as Map;
+      expect(stream['duration_ts'], 64176); // 1.087s tone + 0.25s delay.
+      expect(
+        packets.last['duration'],
+        lessThan(1024),
+      ); // Partial final AAC packet.
+      final result = await PcmTimelineExporter(tools).extract(
+        segments: [
+          PcmTimelineSegment(
+            path: independent,
+            videoStartSeconds: 0,
+            videoDurationSeconds: 2,
+          ),
+        ],
+        audioStreamIndex: 0,
+        sampleRate: 48000,
+        channelCount: 1,
+        destinationPath: p.join(directory.path, 'independent-aac.wav'),
+      );
+      expect(result.sampleFrames, 96000);
+      final bytes = ByteData.sublistView(await File(result.path).readAsBytes());
+      // Lossy AAC can ring near the deliberate onset; silence well before it
+      // must remain, and final encoder padding must not become new content.
+      for (var frame = 0; frame < 11000; frame++) {
+        expect(bytes.getInt16(44 + frame * 2, Endian.little), 0);
+      }
+      var energy = 0.0;
+      for (var frame = 16000; frame < 20000; frame++) {
+        final sample = bytes.getInt16(44 + frame * 2, Endian.little);
+        energy += sample * sample;
+      }
+      expect(sqrt(energy / 4000), greaterThan(500));
+      for (var frame = 64176; frame < 96000; frame++) {
+        expect(bytes.getInt16(44 + frame * 2, Endian.little), 0);
+      }
+      expect(await File(independent).readAsBytes(), original);
     },
   );
 

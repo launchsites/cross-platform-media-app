@@ -139,25 +139,50 @@ void main() {
   );
   test('a SQLite busy lock never authorizes quarantine', () async {
     final seeded = StudioDatabase.open(path);
+    seeded.writeSetting('busy-lock-preserved', 'original metadata');
     seeded.close();
+    final before = await File(path).readAsBytes();
     final held = sqlite3.open(path);
     held.execute('BEGIN IMMEDIATE');
     try {
       await expectLater(
         openRecoverableDatabase(path),
         throwsA(
-          isA<SqliteException>().having(
-            (e) => e.resultCode,
-            'resultCode',
-            anyOf(5, 6),
-          ),
+          anyOf([
+            isA<SqliteException>().having(
+              (e) => e.resultCode,
+              'resultCode',
+              anyOf(5, 6),
+            ),
+            // Windows may deny the safety snapshot's SHM copy before SQLite
+            // reports BUSY/LOCKED. Both paths must preserve the original DB.
+            if (Platform.isWindows)
+              isA<FileSystemException>().having(
+                (error) => error.osError?.errorCode,
+                'Windows sharing/lock violation',
+                anyOf(32, 33),
+              ),
+          ]),
         ),
       );
       expect(await File(path).exists(), isTrue);
+      expect(await File(path).readAsBytes(), before);
       expect(quarantines(), isEmpty);
     } finally {
       held.execute('ROLLBACK');
       held.close();
+    }
+    final retry = await openRecoverableDatabase(path);
+    try {
+      expect(retry.recovered, isFalse);
+      expect(retry.recoveryBackupPath, isNull);
+      expect(
+        retry.database.readSetting('busy-lock-preserved'),
+        'original metadata',
+      );
+      expect(quarantines(), isEmpty);
+    } finally {
+      retry.database.close();
     }
   });
   test('read-only files never authorize quarantine', () async {

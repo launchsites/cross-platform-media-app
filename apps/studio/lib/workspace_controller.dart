@@ -7,6 +7,7 @@ import 'account_connections.dart';
 import 'application_secrets.dart';
 import 'application_version.dart';
 import 'overlay_feeds.dart';
+import 'telegram_video_presentation.dart';
 import 'package:studio_stream_services/studio_stream_services.dart';
 import 'package:studio_telegram/studio_telegram.dart';
 import 'branding.dart';
@@ -39,6 +40,10 @@ class WorkspaceController extends ChangeNotifier {
   final Directory? applicationDirectory;
   final ApplicationSecrets? accountSecrets;
   final StorageProvider Function(WorkspaceRecord)? storageProviderFactory;
+  final AccountConnections Function(Directory, StudioDatabase)?
+  accountConnectionsFactory;
+  final TelegramVideoInspector Function(MediaToolchain)?
+  telegramVideoInspectorFactory;
   final int maximumPendingTransfers;
   final RecordingEngine Function(Directory)? recordingEngineFactory;
   WorkspaceController({
@@ -47,6 +52,8 @@ class WorkspaceController extends ChangeNotifier {
     this.applicationDirectory,
     this.accountSecrets,
     this.storageProviderFactory,
+    this.accountConnectionsFactory,
+    this.telegramVideoInspectorFactory,
     this.maximumPendingTransfers = 512,
     this.recordingEngineFactory,
   }) {
@@ -162,6 +169,9 @@ class WorkspaceController extends ChangeNotifier {
           transfers?.providerAvailable(w.id);
         }
       }
+      if (!_shuttingDown && workspace?.storageProviderId == 'telegram') {
+        _track(synchronizeLibrary());
+      }
     }
     _telegramAccountReady = ready;
     final signature = StreamPlatform.values
@@ -256,6 +266,13 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   bool indexing = false;
+  bool _sharedIndexRefreshPending = false;
+  static const _sharedIndexUnavailableNotice =
+      'The sharing folder is unavailable. Showing your last-known shared files.';
+  static const _sharedIndexIncompleteNotice =
+      'Some shared files could not be indexed. Your saved offline index and original files were kept.';
+  static const _sharedIndexUnsupportedNotice =
+      'This sharing destination is unavailable on this device. Showing last-known shared files.';
   bool _queueRebuilding = false;
   String workspaceSettingKey(String prefix, String id) =>
       '$prefix.${sha256.convert(utf8.encode(id))}';
@@ -535,12 +552,15 @@ class WorkspaceController extends ChangeNotifier {
       _restoreSharedIndex();
       recoverEditingRequests();
       recoverSharedVideoPreparations();
-      connections = AccountConnections(
-        support: support,
-        secretStore: accountSecrets,
-        readSetting: database!.readSetting,
-        writeSetting: database!.writeSetting,
-      )..addListener(_connectionsChanged);
+      connections =
+          accountConnectionsFactory?.call(support, database!) ??
+          AccountConnections(
+            support: support,
+            secretStore: accountSecrets,
+            readSetting: database!.readSetting,
+            writeSetting: database!.writeSetting,
+          );
+      connections!.addListener(_connectionsChanged);
       _buildQueue();
       await _bindEngine(_createEngine());
       if (_shuttingDown) return;
@@ -2377,7 +2397,11 @@ class WorkspaceController extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    if (indexing || _shuttingDown) return;
+    if (_shuttingDown) return;
+    if (indexing) {
+      _sharedIndexRefreshPending = true;
+      return;
+    }
     bool stillSelected() =>
         workspace?.id == selected.id &&
         workspace?.destinationPath == selected.destinationPath &&
@@ -2392,8 +2416,7 @@ class WorkspaceController extends ChangeNotifier {
         // A disconnected drive is not evidence of deletion. Keep the previously
         // loaded last-known index and its original observation timestamp.
         sharedIndexOffline = true;
-        notice =
-            'The sharing folder is unavailable. Showing your last-known shared files.';
+        notice = _sharedIndexUnavailableNotice;
         return;
       }
       remoteRecordings = result.recordings;
@@ -2490,22 +2513,28 @@ class WorkspaceController extends ChangeNotifier {
         }
       }
       if (incomplete) {
-        notice =
-            'Some shared files could not be indexed. Your saved offline index and original files were kept.';
+        notice = _sharedIndexIncompleteNotice;
+      } else if ({
+        _sharedIndexUnavailableNotice,
+        _sharedIndexIncompleteNotice,
+        _sharedIndexUnsupportedNotice,
+      }.contains(notice)) {
+        notice = null;
       }
     } on UnsupportedError {
       if (!_shuttingDown && stillSelected()) {
         sharedIndexOffline = true;
-        notice =
-            'This sharing destination is unavailable on this device. Showing last-known shared files.';
+        notice = _sharedIndexUnsupportedNotice;
       }
     } finally {
       indexing = false;
+      final refreshRequested = _sharedIndexRefreshPending;
+      _sharedIndexRefreshPending = false;
       notifyListeners();
-      // A workspace switch during a slow scan discards the old result and then
-      // refreshes the newly selected destination rather than rebinding its data.
+      // Coalesce refresh requests arriving during this scan. Workspace switches
+      // still discard old results and refresh only the newly selected destination.
       if (!_shuttingDown &&
-          !stillSelected() &&
+          (refreshRequested || !stillSelected()) &&
           workspace != null &&
           sharingConfigured(workspace!)) {
         _track(synchronizeLibrary());
@@ -3190,6 +3219,44 @@ class WorkspaceController extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    TelegramVideoPresentation? presentation;
+    // Preview is optional. Preserve ordinary document sharing while capture,
+    // streaming, exports or other media work already have priority.
+    if (w.storageProviderId == 'telegram' &&
+        !busy &&
+        !streamingBusy &&
+        !recording &&
+        !broadcastHealth.active &&
+        exportPhase == null &&
+        !_preparingFinishedMedia &&
+        !_sourceConfiguring &&
+        !_sourceInspecting &&
+        phase != CapturePhase.starting) {
+      busy = true;
+      notifyListeners();
+      try {
+        final tools = MediaToolchain(
+          ffmpegPath: ffmpegPath,
+          ffprobePath: ffprobePath,
+        );
+        presentation =
+            await (telegramVideoInspectorFactory?.call(tools) ??
+                    TelegramVideoInspector(tools: tools))
+                .inspect(path, cancellation: _mediaCancellation);
+      } finally {
+        busy = false;
+        if (!_shuttingDown) notifyListeners();
+      }
+    }
+    if (_shuttingDown ||
+        workspace?.id != w.id ||
+        workspace?.storageProviderId != w.storageProviderId ||
+        workspace?.storageDestinationId != w.storageDestinationId ||
+        workspace?.destinationPath != w.destinationPath) {
+      throw StateError(
+        'The sharing destination changed. Choose the file again.',
+      );
+    }
     transfers!.enqueueUpload(
       providerId: w.id,
       sourcePath: path,
@@ -3200,6 +3267,8 @@ class WorkspaceController extends ChangeNotifier {
         'displayName': displayName,
         'creatorName': creatorName,
         if (identity != null) 'creatorId': identity!.participantId,
+        if (presentation != null)
+          telegramVideoPresentationKey: presentation.toJson(),
       },
     );
     notifyListeners();

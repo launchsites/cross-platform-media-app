@@ -36,6 +36,7 @@ final class TestTdHost implements TdJsonTransport {
   final generationFiles = <String, int>{};
   final generationPaths = <int, String>{};
   final generationNames = <int, String>{};
+  final generationTypes = <int, String>{};
   final completedGeneration = <int>{};
   String version = '1.8.71';
   String state = 'authorizationStateWaitTdlibParameters';
@@ -193,6 +194,7 @@ final class TestTdHost implements TdJsonTransport {
         generationFiles[generation] = id;
         generationPaths[id] = target;
         generationNames[id] = p.basename(input['original_path'] as String);
+        generationTypes[id] = (q['file_type'] as Map)['@type'] as String;
         final file = _file(
           id,
           input['expected_size'] as int,
@@ -245,8 +247,18 @@ final class TestTdHost implements TdJsonTransport {
             'id': cloud.nextMessageId++,
             'chat_id': q['chat_id'],
           };
-        final document = input['document'] as Map;
-        final fileId = (document['document'] as Map)['id'] as int;
+        final isVideo = input['@type'] == 'inputMessageVideo';
+        final object = input[isVideo ? 'video' : 'document'] as Map;
+        final fileId =
+            (object[isVideo ? 'video' : 'document'] as Map)['id'] as int;
+        if (generationTypes[fileId] !=
+            (isVideo ? 'fileTypeVideo' : 'fileTypeDocument')) {
+          return {
+            '@type': 'error',
+            'code': 400,
+            'message': 'TEST_FILE_TYPE_MISMATCH',
+          };
+        }
         final caption = ((input['caption'] as Map)['text']) as String;
         if (failNextDocumentSend) {
           failNextDocumentSend = false;
@@ -288,19 +300,25 @@ final class TestTdHost implements TdJsonTransport {
           'date': 1796306400,
           'sending_state': null,
           'content': {
-            '@type': 'messageDocument',
+            '@type': isVideo ? 'messageVideo' : 'messageDocument',
             'caption': {
               '@type': 'formattedText',
               'text': caption,
               'entities': <Object>[],
             },
-            'document': {
-              '@type': 'document',
+            (isVideo ? 'video' : 'document'): {
+              '@type': isVideo ? 'video' : 'document',
               'file_name': cloud.names[fileId],
               'mime_type': cloud.names[fileId]!.endsWith('.json')
                   ? 'application/json'
                   : 'video/mp4',
-              'document': files[fileId],
+              if (isVideo) ...{
+                'duration': object['duration'],
+                'width': object['width'],
+                'height': object['height'],
+                'supports_streaming': object['supports_streaming'],
+              },
+              (isVideo ? 'video' : 'document'): files[fileId],
             },
           },
         };
@@ -370,11 +388,13 @@ final class TestTdHost implements TdJsonTransport {
       jsonDecode(jsonEncode(message)) as Map,
     );
     final content = copied['content'];
-    if (content is Map && content['document'] is Map) {
-      final document = content['document'] as Map;
-      final file = document['document'] as Map;
+    if (content is Map &&
+        (content['document'] is Map || content['video'] is Map)) {
+      final kind = content['@type'] == 'messageVideo' ? 'video' : 'document';
+      final document = content[kind] as Map;
+      final file = document[kind] as Map;
       final id = file['id'] as int;
-      document['document'] = files[id] ?? _file(id, cloud.bytes[id]!.length);
+      document[kind] = files[id] ?? _file(id, cloud.bytes[id]!.length);
     }
     return copied;
   }

@@ -24,13 +24,13 @@ python3 "$repo_dir/scripts/apple_build_receipt.py" verify --root "$repo_dir" --r
 mkdir -p "$(dirname -- "$output_dir")"
 archive_stage="$(mktemp -d "$(dirname -- "$output_dir")/.ipad-archive.XXXXXXXX")"
 trap 'rm -rf -- "$archive_stage"' EXIT
-xcodebuild -workspace "$repo_dir/apps/studio/ios/Runner.xcworkspace" -scheme Runner \
+xcodebuild -hideShellScriptEnvironment -workspace "$repo_dir/apps/studio/ios/Runner.xcworkspace" -scheme Runner \
   -configuration Release -destination 'generic/platform=iOS' \
   -archivePath "$archive_stage/Runner.xcarchive" \
   DEVELOPMENT_TEAM="$team_id" CODE_SIGN_STYLE=Automatic archive
 # Account provisioning is configured in Xcode. No automatic credential entry,
 # API key files, account downloads or entitlement changes are performed here.
-xcodebuild -exportArchive -archivePath "$archive_stage/Runner.xcarchive" \
+xcodebuild -hideShellScriptEnvironment -exportArchive -archivePath "$archive_stage/Runner.xcarchive" \
   -exportOptionsPlist "$export_options" -exportPath "$archive_stage/export"
 app_path="$archive_stage/Runner.xcarchive/Products/Applications/Runner.app"
 codesign --verify --deep --strict "$app_path"

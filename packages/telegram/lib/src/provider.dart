@@ -8,9 +8,11 @@ import 'package:path/path.dart' as p;
 import 'package:studio_storage/studio_storage.dart';
 
 import 'account.dart';
+import 'video_presentation.dart';
 
 /// Ordinary personal-account documents in one explicitly selected private
-/// channel. MP4 bytes are sent as documents without server recompression.
+/// channel. Original bytes are never silently transcoded. New explicit shares
+/// with locally probed, hash-bound video facts may use video presentation.
 /// Companion JSON documents are readable metadata, never proprietary chunks.
 final class TelegramStorageProvider implements StorageProvider {
   TelegramStorageProvider({
@@ -146,7 +148,7 @@ final class TelegramStorageProvider implements StorageProvider {
           throw const FormatException();
         final document = _document(message);
         if (document == null ||
-            document.name != 'Recording Index-$token.json' ||
+            !_isIndexFilename(document.name, token) ||
             _number(document.file['size']) > 256 * 1024)
           throw const FormatException();
         final cached = await _downloadCached(
@@ -163,6 +165,9 @@ final class TelegramStorageProvider implements StorageProvider {
           throw const FormatException();
         final envelope = Map<String, Object?>.from(raw);
         final remote = RemoteFile.fromJson(_map(envelope['file']));
+        if (remote.metadata.containsKey(telegramVideoPresentationKey)) {
+          throw const FormatException();
+        }
         LocalFolderProvider.validateKey(remote.key);
         final reference = _map(envelope['telegram']);
         if (reference['chatId'] != chatId ||
@@ -303,6 +308,27 @@ final class TelegramStorageProvider implements StorageProvider {
         'This file exceeds the Telegram sharing limit. Prepare smaller playable video parts.',
       );
     final digest = await sha256File(source, cancellation: cancellation);
+    TelegramVideoPresentation? video;
+    if (metadata.containsKey(telegramVideoPresentationKey)) {
+      try {
+        video = TelegramVideoPresentation.fromJson(
+          metadata[telegramVideoPresentationKey],
+        );
+      } on FormatException {
+        throw const ProviderFailure(
+          'The local video check is invalid. Choose the file again before sharing.',
+        );
+      }
+      if (video.sourceBytes != bytes || video.sourceSha256 != digest) {
+        throw const ProviderFailure(
+          'The video changed after it was checked. Choose the file again before sharing.',
+        );
+      }
+    }
+    // Received metadata must never manufacture a trusted local presentation
+    // hint. Keep these facts only in this device's durable outbox.
+    final publicMetadata = Map<String, Object?>.from(metadata)
+      ..remove(telegramVideoPresentationKey);
     final token = _token(key, digest);
     final ownership =
         '${account.configuration.sessionDirectory.path}:$chatId:$key';
@@ -347,7 +373,7 @@ final class TelegramStorageProvider implements StorageProvider {
                 isUtc: true,
               ),
         metadata: Map<String, Object?>.from(
-          jsonDecode(jsonEncode(metadata)) as Map,
+          jsonDecode(jsonEncode(publicMetadata)) as Map,
         ),
       );
       _jsonBounds(remote.toJson());
@@ -355,14 +381,15 @@ final class TelegramStorageProvider implements StorageProvider {
         throw const ProviderFailure(
           'This recording’s metadata is too large to share.',
         );
-      sent ??= await _sendDocument(
+      sent ??= await _sendFile(
         source,
         p.basename(key),
         token,
-        _humanCaption(key, metadata, token, digest),
+        _humanCaption(key, publicMetadata, token, digest),
         cancellation,
         (done, total) => onProgress(TransferProgress(done, total)),
         expectedSha256: digest,
+        video: video,
       );
       cancellation.throwIfCancelled();
       final media = _document(sent);
@@ -372,7 +399,7 @@ final class TelegramStorageProvider implements StorageProvider {
           retryable: true,
         );
       final index = File(
-        p.join(workDirectory.path, 'Recording Index-$token.json'),
+        p.join(workDirectory.path, 'StudioIndex${token.substring(0, 32)}.json'),
       );
       final envelope = {
         'schemaVersion': 1,
@@ -399,7 +426,7 @@ final class TelegramStorageProvider implements StorageProvider {
           'The Telegram working metadata file is invalid.',
         );
       await index.writeAsString(content, flush: true);
-      await _sendDocument(
+      await _sendFile(
         index,
         p.basename(index.path),
         '$token-index',
@@ -517,7 +544,7 @@ final class TelegramStorageProvider implements StorageProvider {
     );
   }
 
-  Future<Map<String, Object?>> _sendDocument(
+  Future<Map<String, Object?>> _sendFile(
     File source,
     String filename,
     String conversion,
@@ -525,6 +552,7 @@ final class TelegramStorageProvider implements StorageProvider {
     CancellationToken cancellation,
     void Function(int, int) progress, {
     String? expectedSha256,
+    TelegramVideoPresentation? video,
   }) async {
     final bytes = await source.length();
     final sourceDigest =
@@ -643,7 +671,9 @@ final class TelegramStorageProvider implements StorageProvider {
             'conversion': generationToken,
             'expected_size': bytes,
           },
-          'file_type': {'@type': 'fileTypeDocument'},
+          'file_type': {
+            '@type': video == null ? 'fileTypeDocument' : 'fileTypeVideo',
+          },
           'priority': 1,
         });
         fileId = _number(file['id']);
@@ -698,20 +728,44 @@ final class TelegramStorageProvider implements StorageProvider {
               'paid_message_star_count': 0,
               'only_preview': false,
             },
-            'input_message_content': {
-              '@type': 'inputMessageDocument',
-              'document': {
-                '@type': 'inputDocument',
-                'document': {'@type': 'inputFileId', 'id': fileId},
-                'thumbnail': null,
-                'disable_content_type_detection': true,
-              },
-              'caption': {
-                '@type': 'formattedText',
-                'text': caption,
-                'entities': <Object>[],
-              },
-            },
+            'input_message_content': video == null
+                ? {
+                    '@type': 'inputMessageDocument',
+                    'document': {
+                      '@type': 'inputDocument',
+                      'document': {'@type': 'inputFileId', 'id': fileId},
+                      'thumbnail': null,
+                      'disable_content_type_detection': true,
+                    },
+                    'caption': {
+                      '@type': 'formattedText',
+                      'text': caption,
+                      'entities': <Object>[],
+                    },
+                  }
+                : {
+                    '@type': 'inputMessageVideo',
+                    'video': {
+                      '@type': 'inputVideo',
+                      'video': {'@type': 'inputFileId', 'id': fileId},
+                      'thumbnail': null,
+                      'cover': null,
+                      'start_timestamp': 0,
+                      'added_sticker_file_ids': <int>[],
+                      'duration': video.durationSeconds,
+                      'width': video.width,
+                      'height': video.height,
+                      'supports_streaming': false,
+                    },
+                    'caption': {
+                      '@type': 'formattedText',
+                      'text': caption,
+                      'entities': <Object>[],
+                    },
+                    'show_caption_above_media': false,
+                    'self_destruct_type': null,
+                    'has_spoiler': false,
+                  },
           });
         } on TelegramException catch (e) {
           // A returned TDLib error confirms that this dispatch did not create a
@@ -1088,6 +1142,19 @@ final class TelegramStorageProvider implements StorageProvider {
       _downloadOwners.remove(ownership);
     }
   });
+}
+
+bool _isIndexFilename(String name, String token) {
+  if (name == 'StudioIndex${token.substring(0, 32)}.json') return true;
+  // Older long filenames may be shortened and their separators normalized by
+  // native/client file handling. These exact aliases only classify a candidate;
+  // its full caption token, envelope and media reference remain mandatory.
+  for (final prefix in ['Recording Index-', 'Recording_Index_']) {
+    for (final length in [64, 48, 47]) {
+      if (name == '$prefix${token.substring(0, length)}.json') return true;
+    }
+  }
+  return false;
 }
 
 final class _Reference {

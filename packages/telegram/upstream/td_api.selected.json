@@ -85,6 +85,10 @@
       "fields": {},
       "returnType": "FileType"
     },
+    "fileTypeVideo": {
+      "fields": {},
+      "returnType": "FileType"
+    },
     "finishFileGeneration": {
       "fields": {
         "generation_id": "int64",
@@ -193,6 +197,30 @@
         "clear_draft": "Bool"
       },
       "returnType": "InputMessageContent"
+    },
+    "inputMessageVideo": {
+      "fields": {
+        "video": "inputVideo",
+        "caption": "formattedText",
+        "show_caption_above_media": "Bool",
+        "self_destruct_type": "MessageSelfDestructType",
+        "has_spoiler": "Bool"
+      },
+      "returnType": "InputMessageContent"
+    },
+    "inputVideo": {
+      "fields": {
+        "video": "InputFile",
+        "thumbnail": "inputThumbnail",
+        "cover": "InputFile",
+        "start_timestamp": "int32",
+        "added_sticker_file_ids": "vector<int32>",
+        "duration": "int32",
+        "width": "int32",
+        "height": "int32",
+        "supports_streaming": "Bool"
+      },
+      "returnType": "InputVideo"
     },
     "loadChats": {
       "fields": {

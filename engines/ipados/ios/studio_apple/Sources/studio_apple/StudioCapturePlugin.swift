@@ -22,6 +22,7 @@ public final class StudioCapturePlugin: NSObject, FlutterPlugin, FlutterStreamHa
     }
     private var recoveryOperationId: String?
     private var recoveryTask: Task<Void, Never>?
+    private var validationTasks: [String: Task<Void, Never>] = [:]
     private var folderPickerResult: FlutterResult?
     private var streamDestinationId: String?
     private let streamAuthorization = NativeOAuthSession()
@@ -352,16 +353,33 @@ public final class StudioCapturePlugin: NSObject, FlutterPlugin, FlutterStreamHa
             guard let path = args["path"] as? String else {
                 result(FlutterError(code: "arguments", message: "Choose a video saved inside the app.", details: nil)); return
             }
-            Task {
+            let operationId = args["operationId"] as? String
+            if args["operationId"] != nil && (operationId == nil || UUID(uuidString: operationId!) == nil) {
+                result(FlutterError(code: "arguments", message: "Choose a valid video-check operation.", details: nil)); return
+            }
+            if let operationId, validationTasks[operationId] != nil {
+                result(FlutterError(code: "arguments", message: "This video check is already running.", details: nil)); return
+            }
+            let task = Task { @MainActor in
+                defer { if let operationId { self.validationTasks.removeValue(forKey: operationId) } }
                 do {
                     let metadata = try await SandboxMediaValidator.validate(path: path)
-                    DispatchQueue.main.async { result(metadata) }
+                    result(metadata)
+                } catch is CancellationError {
+                    result(FlutterError(code: "mediaCancelled", message: "Video check cancelled. The original file was kept.", details: nil))
                 } catch {
-                    DispatchQueue.main.async {
-                        result(FlutterError(code: "invalidMedia", message: error.localizedDescription, details: nil))
-                    }
+                    if Task.isCancelled {
+                        result(FlutterError(code: "mediaCancelled", message: "Video check cancelled. The original file was kept.", details: nil))
+                    } else { result(FlutterError(code: "invalidMedia", message: error.localizedDescription, details: nil)) }
                 }
             }
+            if let operationId { validationTasks[operationId] = task }
+        case "cancelFileValidation":
+            guard let operationId = args["operationId"] as? String, UUID(uuidString: operationId) != nil else {
+                result(FlutterError(code: "arguments", message: "Choose a valid video-check operation.", details: nil)); return
+            }
+            validationTasks[operationId]?.cancel()
+            result(nil)
         case "recover":
             engine.recover(root: recordingRoot) { recovered in
                 DispatchQueue.main.async {

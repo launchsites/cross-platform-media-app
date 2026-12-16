@@ -679,6 +679,10 @@ public final class CaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBuffer
         lastAudioArrival = nil
         audioSessionPrepared = false
         audioMeter.reset()
+        // Lifecycle notifications also arrive before a source is configured or
+        // any capture has started. Invalidate preview readiness above, but do
+        // not claim a recording or livestream was interrupted while idle.
+        guard recording || streamingRequested else { return }
         emit(["type": "interruption", "message": message])
         if streamingRequested { stopStreaming { _ in } }
         if recording { finish { [weak self] result in

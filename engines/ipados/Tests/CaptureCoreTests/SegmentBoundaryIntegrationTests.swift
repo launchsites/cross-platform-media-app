@@ -50,7 +50,9 @@ final class SegmentBoundaryIntegrationTests: XCTestCase {
         writer.movieTimeScale = rate
         writer.initialSegmentStartTime = .zero
         writer.preferredOutputSegmentInterval = CMTime(value: 1, timescale: 1)
-        writer.delegate = store
+        let delegate = ReportedFragments(store: store, events: collected)
+        writer.delegate = delegate
+        defer { withExtendedLifetime(delegate) {} }
         let video = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 320, AVVideoHeightKey: 180,
             AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 4_000_000,
@@ -149,10 +151,6 @@ final class SegmentBoundaryIntegrationTests: XCTestCase {
             let head = bestMatch(audioTrace.values, windowStart: 4_096, referenceStart: referenceStart, source: samples)
             let tail = bestMatch(audioTrace.values, windowStart: audioTrace.values.count - 5_120,
                 referenceStart: referenceStart, source: samples)
-            try require(head.correlation > 0.95 && tail.correlation > 0.95,
-                "Decoded AAC waveform does not match its known source")
-            try require(abs(head.lag) <= 48 && abs(tail.lag) <= 48,
-                "The decoded waveform is shifted by more than 1 ms from its actual capture PTS")
             let metrics: [String: Any] = ["sequence": part["sequence"] ?? 0,
                 "file": URL(fileURLWithPath: path).lastPathComponent,
                 "startSeconds": start, "endSeconds": end,
@@ -165,6 +163,10 @@ final class SegmentBoundaryIntegrationTests: XCTestCase {
                 "headCorrelation": head.correlation, "headReferenceLagSamples": head.lag,
                 "tailCorrelation": tail.correlation, "tailReferenceLagSamples": tail.lag]
             measurements.append(metrics)
+            try require(head.correlation > 0.95 && tail.correlation > 0.95,
+                "Decoded AAC waveform does not match its known source")
+            try require(abs(head.lag) <= 48 && abs(tail.lag) <= 48,
+                "The decoded waveform is shifted by more than 1 ms from its actual capture PTS")
             allIndices += videoTrace.indices
             totalAudioSamples += audioTrace.values.count
             traces.append(audioTrace)
@@ -302,6 +304,9 @@ final class SegmentBoundaryIntegrationTests: XCTestCase {
         var first: Double?
         var maximum: Double = 0
         while let sample = output.copyNextSampleBuffer() {
+            // AVAssetReader also emits zero-sample boundary markers. They are
+            // not decoded video frames and may carry an invalid timestamp.
+            if CMSampleBufferGetNumSamples(sample) == 0 { continue }
             let pts = CMSampleBufferGetPresentationTimeStamp(sample).seconds
             try require(pts.isFinite, "Decoded video has invalid PTS")
             if let previous { maximum = max(maximum, abs((pts - previous) - 1.0 / Double(fps))) }
@@ -352,6 +357,7 @@ final class SegmentBoundaryIntegrationTests: XCTestCase {
         while let sample = output.copyNextSampleBuffer() {
             let pts = CMSampleBufferGetPresentationTimeStamp(sample).seconds
             let count = CMSampleBufferGetNumSamples(sample)
+            if count == 0 { continue }
             try require(pts.isFinite && count > 0 && count <= 1_048_576, "Decoded PCM has invalid timing/count")
             trace.rawSamples += count
             let data = try XCTUnwrap(CMSampleBufferGetDataBuffer(sample))
@@ -439,6 +445,26 @@ final class SegmentBoundaryIntegrationTests: XCTestCase {
         let message: String
         init(_ message: String) { self.message = message }
         var errorDescription: String? { message }
+    }
+    private final class ReportedFragments: NSObject, AVAssetWriterDelegate {
+        let store: FragmentStore
+        let events: BoundaryEvents
+        init(store: FragmentStore, events: BoundaryEvents) {
+            self.store = store; self.events = events
+        }
+        func assetWriter(_ writer: AVAssetWriter, didOutputSegmentData data: Data,
+                         segmentType: AVAssetSegmentType, segmentReport: AVAssetSegmentReport?) {
+            events.record(["type": "fixtureFragmentReport", "bytes": data.count,
+                "tracks": (segmentReport?.trackReports ?? []).map { report -> [String: Any] in
+                    ["mediaType": report.mediaType.rawValue,
+                     "startSeconds": report.earliestPresentationTimeStamp.isNumeric
+                        ? report.earliestPresentationTimeStamp.seconds as Any : NSNull(),
+                     "durationSeconds": report.duration.isNumeric ? report.duration.seconds as Any : NSNull(),
+                     "hasVideoSample": report.firstVideoSampleInformation != nil]
+                }])
+            store.assetWriter(writer, didOutputSegmentData: data,
+                segmentType: segmentType, segmentReport: segmentReport)
+        }
     }
     private final class BoundaryEvents {
         private let lock = NSLock()

@@ -144,6 +144,22 @@ void main() {
   );
 
   test(
+    'Optional video validation cancellation targets one explicit operation',
+    () async {
+      const path = '/app/Library/Application Support/imports/Generated.mp4';
+      const operation = 'cd8cad12-d726-40a0-a2d8-20e3fec06a97';
+      await AppleRecordingEngine.validateFile(path, operationId: operation);
+      await AppleRecordingEngine.cancelFileValidation(operation);
+      expect(calls.map((call) => call.method), [
+        'validateFile',
+        'cancelFileValidation',
+      ]);
+      expect(calls.first.arguments, {'path': path, 'operationId': operation});
+      expect(calls.last.arguments, {'operationId': operation});
+    },
+  );
+
+  test(
     'A failed native structural validation is never treated as playable',
     () async {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger

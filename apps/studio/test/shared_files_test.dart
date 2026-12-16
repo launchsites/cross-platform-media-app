@@ -233,6 +233,26 @@ void main() {
   );
 
   test(
+    'clean shared refresh clears its stale provider notice and preserves unrelated guidance',
+    () async {
+      await shared.rename(p.join(root.path, 'offline'));
+      await receiver.model.synchronizeLibrary();
+      expect(receiver.model.sharedIndexOffline, isTrue);
+      expect(receiver.model.notice, contains('sharing folder is unavailable'));
+      await Directory(p.join(root.path, 'offline')).rename(shared.path);
+      await receiver.model.synchronizeLibrary();
+      expect(receiver.model.sharedIndexOffline, isFalse);
+      expect(receiver.model.notice, isNull);
+      receiver.model.notice = 'Recording stopped. Completed footage is safe.';
+      await receiver.model.synchronizeLibrary();
+      expect(
+        receiver.model.notice,
+        'Recording stopped. Completed footage is safe.',
+      );
+    },
+  );
+
+  test(
     'portable sharing filename normalization preserves the original project and its extension',
     () async {
       final source = await project(name: 'Final:rough?cut.prproj');

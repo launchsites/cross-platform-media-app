@@ -3,6 +3,7 @@ library;
 export 'src/export.dart';
 export 'src/models.dart';
 export 'src/probe.dart';
+export 'src/mp4_container.dart';
 export 'src/toolchain.dart';
 
 export 'src/alignment.dart';

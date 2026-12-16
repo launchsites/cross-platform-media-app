@@ -170,11 +170,12 @@ final class PcmTimelineExporter {
         final initial = await source.stat();
         final segmentStart = leadingFrames + (elapsed * sampleRate).round();
         final remaining = totalFrames - segmentStart;
-        final firstPts = await _firstAudioPts(
+        final decodePlan = await _audioDecodePlan(
           source.path,
           audioStreamIndex,
           cancellation,
         );
+        final firstPts = decodePlan.firstPts;
         final firstLocalFrame = math.max(
           0,
           ((firstPts - part.videoStartSeconds) * sampleRate).round(),
@@ -184,6 +185,7 @@ final class PcmTimelineExporter {
         // async=1 performs hard filling/trimming only. max_soft_comp=0 forbids
         // time-stretching. A sample-sized threshold retains timestamp gaps.
         final filter =
+            '${decodePlan.manualTrim}'
             'asetpts=PTS-($sourceStart)/TB,'
             'aresample=$sampleRate:async=1:first_pts=0:min_hard_comp=${(1 / sampleRate).toStringAsFixed(12)}:max_soft_comp=0,'
             'atrim=end_sample=$remaining';
@@ -195,6 +197,7 @@ final class PcmTimelineExporter {
           '-xerror',
           '-n',
           '-copyts',
+          if (decodePlan.recoverMovTail) ...['-flags2:a', '+skip_manual'],
           ...safeMediaInputOptions,
           '-i',
           source.path,
@@ -443,12 +446,17 @@ final class PcmTimelineExporter {
     }
   }
 
-  Future<double> _firstAudioPts(
+  Future<_AudioDecodePlan> _audioDecodePlan(
     String path,
     int index,
     MediaCancellation? cancellation,
   ) async {
     double? first;
+    Map<String, String>? stream, lastPacket;
+    String? format;
+    var packetSkips = false, interiorDiscard = false;
+    int sideValue(Map<String, String> fields, String name) =>
+        int.tryParse(fields[name] ?? '') ?? 0;
     await tools.run(
       tools.ffprobePath,
       [
@@ -458,26 +466,48 @@ final class PcmTimelineExporter {
         '-select_streams',
         'a:$index',
         '-show_frames',
+        '-show_packets',
+        '-show_streams',
+        '-show_format',
         '-show_entries',
-        'frame=pts_time,best_effort_timestamp_time',
+        'frame=pts_time,best_effort_timestamp_time:'
+            'stream=codec_name,profile,sample_rate,time_base,start_pts,duration_ts:'
+            'packet=pts,duration:packet_side_data=skip_samples,discard_padding:'
+            'format=format_name',
         '-of',
-        'compact=p=0:nk=0',
+        'compact=p=1:nk=0',
         path,
       ],
       cancellation: cancellation,
       onStdoutLine: (line) {
-        if (first != null) return;
-        for (final field in line.split('|')) {
+        final fields = <String, String>{};
+        for (final field in line.split('|').skip(1)) {
           final equal = field.indexOf('=');
           if (equal < 0) continue;
-          final key = field.substring(0, equal);
-          if (key == 'pts_time' || key == 'best_effort_timestamp_time') {
-            final value = double.tryParse(field.substring(equal + 1));
+          // Compact packet side-data names include a section prefix.
+          fields[field.substring(0, equal).split(':').last] = field.substring(
+            equal + 1,
+          );
+        }
+        if (line.startsWith('frame|') && first == null) {
+          for (final name in ['pts_time', 'best_effort_timestamp_time']) {
+            final value = double.tryParse(fields[name] ?? '');
             if (value != null && value.isFinite) {
               first = value;
               break;
             }
           }
+        } else if (line.startsWith('packet|')) {
+          if (lastPacket != null &&
+              sideValue(lastPacket!, 'discard_padding') != 0) {
+            interiorDiscard = true;
+          }
+          packetSkips |= sideValue(fields, 'skip_samples') != 0;
+          lastPacket = fields;
+        } else if (line.startsWith('stream|')) {
+          stream = fields;
+        } else if (line.startsWith('format|')) {
+          format = fields['format_name'];
         }
       },
     );
@@ -485,8 +515,67 @@ final class PcmTimelineExporter {
       throw const MediaException(
         'This recording has no decodable samples in the selected audio track.',
       );
-    return first!;
+    // FFmpeg 9's MOV demuxer can treat a positive stream start as part of
+    // trailing padding: it compares the last packet against duration rather
+    // than start + duration. Recover only that exact contradictory pattern.
+    // Genuine priming, interior edits and actual trailing padding keep the
+    // ordinary decoder path. Packet/frame probing retains bounded state.
+    final info = stream ?? const <String, String>{};
+    final packet = lastPacket ?? const <String, String>{};
+    final rate = int.tryParse(info['sample_rate'] ?? '');
+    final base = (info['time_base'] ?? '').split('/');
+    final numerator = base.length == 2 ? int.tryParse(base[0]) : null;
+    final denominator = base.length == 2 ? int.tryParse(base[1]) : null;
+    final start = int.tryParse(info['start_pts'] ?? '');
+    final duration = int.tryParse(info['duration_ts'] ?? '');
+    final lastPts = int.tryParse(packet['pts'] ?? '');
+    final lastDuration = int.tryParse(packet['duration'] ?? '');
+    final discard = sideValue(packet, 'discard_padding');
+    if (format?.split(',').contains('mov') == true &&
+        info['codec_name'] == 'aac' &&
+        info['profile'] == 'LC' &&
+        !packetSkips &&
+        !interiorDiscard &&
+        rate != null &&
+        rate > 0 &&
+        numerator != null &&
+        numerator > 0 &&
+        denominator != null &&
+        denominator > 0 &&
+        start != null &&
+        start > 0 &&
+        duration != null &&
+        duration > 0 &&
+        lastPts != null &&
+        lastDuration != null &&
+        lastDuration > 0 &&
+        lastPts + lastDuration == start + duration &&
+        discard > 0 &&
+        discard < 1024) {
+      final secondsPerTick = numerator / denominator;
+      final startSamples = start * secondsPerTick * rate;
+      final packetSamples = lastDuration * secondsPerTick * rate;
+      if ((startSamples - discard).abs() <= 1 &&
+          (packetSamples - 1024).abs() <= 1 &&
+          (first! - start * secondsPerTick).abs() <= 1 / rate) {
+        return _AudioDecodePlan(
+          first!,
+          endPts: (start + duration) * secondsPerTick,
+        );
+      }
+    }
+    return _AudioDecodePlan(first!);
   }
+}
+
+final class _AudioDecodePlan {
+  const _AudioDecodePlan(this.firstPts, {this.endPts});
+  final double firstPts;
+  final double? endPts;
+  bool get recoverMovTail => endPts != null;
+  String get manualTrim => endPts == null
+      ? ''
+      : 'atrim=start=${firstPts.toStringAsFixed(9)}:end=${endPts!.toStringAsFixed(9)},';
 }
 
 Uint8List _header(int rate, int channels, int dataBytes) {

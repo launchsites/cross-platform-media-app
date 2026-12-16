@@ -6,6 +6,13 @@ cd "$repo_dir"
 for executable in flutter dart python3 ffmpeg ffprobe; do
   command -v "$executable" >/dev/null || { echo "Missing developer tool: $executable" >&2; exit 1; }
 done
+# macOS exposes its default temporary folder through /var, a system symlink.
+# Use the existing physical test root; injected symlinks inside fixtures must
+# still be rejected by the production transfer-path checks.
+if [[ "$(uname -s)" == Darwin ]]; then
+  studio_test_tmpdir="$(python3 -c 'import pathlib,tempfile; print(pathlib.Path(tempfile.gettempdir()).resolve(strict=True))')"
+  export TMPDIR="$studio_test_tmpdir"
+fi
 python3 scripts/apply_branding.py --check-version
 flutter --version --machine | python3 -c '
 import json,sys

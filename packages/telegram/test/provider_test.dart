@@ -53,6 +53,167 @@ void main() {
         },
       );
 
+  Future<({TestTdHost host, TelegramStorageProvider provider})> receiverFor(
+    String name,
+  ) async {
+    final peer = TestTdHost(
+      Directory(p.join(root.path, name)),
+      cloud: host.cloud,
+    )..readOnly = true;
+    final peerAccount = await openTestAccount(peer, TestSecrets());
+    accounts.add(peerAccount);
+    return (
+      host: peer,
+      provider: TelegramStorageProvider(
+        id: name,
+        account: peerAccount,
+        chatId: -100100,
+        workDirectory: Directory(p.join(root.path, '$name-work')),
+      ),
+    );
+  }
+
+  test(
+    'independent peers index normalized truncated legacy names and download exact originals',
+    () async {
+      final remote = await upload();
+      final indexMessage = host.cloud.messages.values.singleWhere(
+        (message) =>
+            (((message['content'] as Map)['caption'] as Map)['text'] as String)
+                .startsWith('Studio index v1 '),
+      );
+      final content = indexMessage['content'] as Map;
+      final document = content['document'] as Map;
+      final fileId = (document['document'] as Map)['id'] as int;
+      final token = ((content['caption'] as Map)['text'] as String).substring(
+        'Studio index v1 '.length,
+      );
+      final names = [
+        'Recording_Index_${token.substring(0, 47)}.json',
+        'Recording Index-${token.substring(0, 48)}.json',
+        'Recording Index-${token.substring(0, 47)}.json',
+        'Recording_Index_${token.substring(0, 48)}.json',
+        'Recording Index-$token.json',
+        'Recording_Index_$token.json',
+        'StudioIndex${token.substring(0, 32)}.json',
+      ];
+      for (var i = 0; i < names.length; i++) {
+        // The received message field is authoritative, not the sender's local
+        // filename. Model the real normalized/truncated native response here.
+        document['file_name'] = names[i];
+        host.cloud.names[fileId] = names[i];
+        final peer = await receiverFor('legacy-peer-$i');
+        final errors = <Object>[];
+        final listed = await peer.provider.list().handleError((Object error) {
+          errors.add(error);
+        }).toList();
+        expect(errors, isEmpty, reason: names[i]);
+        expect(listed.single.sha256, remote.sha256, reason: names[i]);
+        final target = p.join(root.path, 'legacy-download-$i.mp4');
+        await peer.provider.download(
+          key: remote.key,
+          destinationPath: target,
+          cancellation: CancellationToken(),
+          onProgress: (_) {},
+        );
+        expect(await sha256File(File(target)), await sha256File(source));
+      }
+      expect(host.cloud.messages, hasLength(2));
+      expect(await source.length(), 700000);
+    },
+  );
+
+  test('index names accept only bounded caption-derived aliases', () async {
+    await upload();
+    final indexMessage = host.cloud.messages.values.singleWhere(
+      (message) =>
+          (((message['content'] as Map)['caption'] as Map)['text'] as String)
+              .startsWith('Studio index v1 '),
+    );
+    final content = indexMessage['content'] as Map;
+    final document = content['document'] as Map;
+    final token = ((content['caption'] as Map)['text'] as String).substring(
+      'Studio index v1 '.length,
+    );
+    final otherToken = '${token[0] == 'a' ? 'b' : 'a'}${token.substring(1)}';
+    final names = [
+      for (final length in [0, 31, 32, 46, 49, 63])
+        'Recording_Index_${token.substring(0, length)}.json',
+      'Recording_Index_${otherToken.substring(0, 47)}.json',
+      'Recording Index-$token.JSON',
+      '../Recording Index-$token.json',
+      'OtherIndex${token.substring(0, 32)}.json',
+      'StudioIndex${token.substring(0, 31)}.json',
+      'StudioIndex${otherToken.substring(0, 32)}.json',
+    ];
+    for (var i = 0; i < names.length; i++) {
+      document['file_name'] = names[i];
+      final peer = await receiverFor('invalid-name-peer-$i');
+      final errors = <Object>[];
+      final listed = await peer.provider.list().handleError((Object error) {
+        errors.add(error);
+      }).toList();
+      expect(listed, isEmpty, reason: names[i]);
+      expect(errors, hasLength(1), reason: names[i]);
+      expect(errors.single, isA<ProviderFailure>());
+      expect(
+        peer.host.requests.any((r) => r['@type'] == 'downloadFile'),
+        isFalse,
+        reason: 'Reject an unknown filename before downloading its contents.',
+      );
+    }
+  });
+
+  test(
+    'legacy index aliases still require the full caption token and exact media reference',
+    () async {
+      await upload();
+      final indexMessage = host.cloud.messages.values.singleWhere(
+        (message) =>
+            (((message['content'] as Map)['caption'] as Map)['text'] as String)
+                .startsWith('Studio index v1 '),
+      );
+      final content = indexMessage['content'] as Map;
+      final document = content['document'] as Map;
+      final fileId = (document['document'] as Map)['id'] as int;
+      final token = ((content['caption'] as Map)['text'] as String).substring(
+        'Studio index v1 '.length,
+      );
+      final originalEnvelope = utf8.decode(host.cloud.bytes[fileId]!);
+      document['file_name'] = 'Recording_Index_${token.substring(0, 47)}.json';
+      final caption = content['caption'] as Map;
+      final otherToken =
+          '${token.substring(0, 63)}${token[63] == 'a' ? 'b' : 'a'}';
+      for (var i = 0; i < 4; i++) {
+        caption['text'] = 'Studio index v1 ${i == 0 ? otherToken : token}';
+        final envelope = jsonDecode(originalEnvelope) as Map;
+        if (i == 1)
+          (envelope['telegram'] as Map)['uniqueId'] = 'wrong-unique-id';
+        if (i == 2) (envelope['telegram'] as Map)['chatId'] = -100999;
+        if (i == 3) {
+          final file = envelope['file'] as Map;
+          final hash = file['sha256'] as String;
+          file['sha256'] = '${hash[0] == 'a' ? 'b' : 'a'}${hash.substring(1)}';
+        }
+        host.cloud.bytes[fileId] = utf8.encode(jsonEncode(envelope));
+        final peer = await receiverFor('invalid-binding-peer-$i');
+        final errors = <Object>[];
+        final listed = await peer.provider.list().handleError((Object error) {
+          errors.add(error);
+        }).toList();
+        expect(listed, isEmpty, reason: 'Binding mutation $i');
+        expect(errors, hasLength(1), reason: 'Binding mutation $i');
+        expect(errors.single, isA<ProviderFailure>());
+        expect(
+          peer.host.requests
+              .where((r) => r['@type'] == 'getMessage')
+              .every((r) => r['chat_id'] == -100100),
+          isTrue,
+        );
+      }
+    },
+  );
+
   test(
     'confirmed ordinary documents and readable JSON survive independent peer indexing and exact download',
     () async {
@@ -95,6 +256,12 @@ void main() {
       final jsonId = host.cloud.names.keys.singleWhere(
         (id) => host.cloud.names[id]!.endsWith('.json'),
       );
+      final indexName = host.cloud.names[jsonId]!;
+      expect(
+        p.basenameWithoutExtension(indexName).length,
+        lessThanOrEqualTo(64),
+      );
+      expect(indexName, matches(RegExp(r'^[A-Za-z0-9]+\.json$')));
       final envelope =
           jsonDecode(utf8.decode(host.cloud.bytes[jsonId]!)) as Map;
       expect(envelope['kind'], 'studioTelegramFile');

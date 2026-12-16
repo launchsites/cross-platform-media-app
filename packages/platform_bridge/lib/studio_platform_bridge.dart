@@ -147,16 +147,22 @@ class AppleRecordingEngine
       channel.invokeMethod<void>('shareFile', {'path': path});
 
   /// Structural AVFoundation metadata validation; this does not fully decode a file.
-  static Future<Map<String, dynamic>> validateFile(String path) async {
+  static Future<Map<String, dynamic>> validateFile(
+    String path, {
+    String? operationId,
+  }) async {
     final metadata = await channel.invokeMapMethod<String, dynamic>(
       'validateFile',
-      {'path': path},
+      {'path': path, if (operationId != null) 'operationId': operationId},
     );
     if (metadata == null || metadata['playable'] != true) {
       throw StateError('This shared video did not pass media validation.');
     }
     return metadata;
   }
+
+  static Future<void> cancelFileValidation(String operationId) => channel
+      .invokeMethod<void>('cancelFileValidation', {'operationId': operationId});
 
   Map<String, dynamic> diagnostics = {};
   @override
