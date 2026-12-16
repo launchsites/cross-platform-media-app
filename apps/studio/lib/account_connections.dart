@@ -673,7 +673,8 @@ class _TelegramOpening {
 }
 
 /// Keeps durable jobs attached to their configured account while it reconnects.
-class _ConnectedTelegramProvider implements StorageProvider {
+class _ConnectedTelegramProvider
+    implements StorageProvider, RelocatedUploadProvider {
   _ConnectedTelegramProvider({
     required this.id,
     required this.account,
@@ -725,6 +726,20 @@ class _ConnectedTelegramProvider implements StorageProvider {
     required ProgressCallback onProgress,
     Map<String, Object?> metadata = const {},
   }) async => _provider.upload(
+    sourcePath: sourcePath,
+    key: key,
+    cancellation: cancellation,
+    onProgress: onProgress,
+    metadata: metadata,
+  );
+  @override
+  Future<RemoteFile> uploadRelocated({
+    required String sourcePath,
+    required String key,
+    required CancellationToken cancellation,
+    required ProgressCallback onProgress,
+    Map<String, Object?> metadata = const {},
+  }) async => _provider.uploadRelocated(
     sourcePath: sourcePath,
     key: key,
     cancellation: cancellation,

@@ -17,7 +17,8 @@ part 'publication.dart';
 /// channel. Original bytes are never silently transcoded. New explicit shares
 /// with locally probed, hash-bound video facts may use video presentation.
 /// Companion JSON documents are readable metadata, never proprietary chunks.
-final class TelegramStorageProvider implements StorageProvider {
+final class TelegramStorageProvider
+    implements StorageProvider, RelocatedUploadProvider {
   TelegramStorageProvider({
     required this.id,
     required this.account,
@@ -151,6 +152,7 @@ final class TelegramStorageProvider implements StorageProvider {
       Map<String, _Reference> files,
       List<ProviderFailure> issues,
       Set<String> v2Tokens,
+      List<RemoteFile> v2Details,
     })
   >
   _scan([CancellationToken? cancellation]) async {
@@ -376,7 +378,12 @@ final class TelegramStorageProvider implements StorageProvider {
       }
       add(index.remote, media.file);
     }
-    return (files: files, issues: issues, v2Tokens: v2Tokens);
+    return (
+      files: files,
+      issues: issues,
+      v2Tokens: v2Tokens,
+      v2Details: pending.map((index) => index.remote).toList(growable: false),
+    );
   }
 
   @override
@@ -417,6 +424,38 @@ final class TelegramStorageProvider implements StorageProvider {
     required CancellationToken cancellation,
     required ProgressCallback onProgress,
     Map<String, Object?> metadata = const {},
+  }) => _upload(
+    sourcePath: sourcePath,
+    key: key,
+    cancellation: cancellation,
+    onProgress: onProgress,
+    metadata: metadata,
+    relocated: false,
+  );
+
+  @override
+  Future<RemoteFile> uploadRelocated({
+    required String sourcePath,
+    required String key,
+    required CancellationToken cancellation,
+    required ProgressCallback onProgress,
+    Map<String, Object?> metadata = const {},
+  }) => _upload(
+    sourcePath: sourcePath,
+    key: key,
+    cancellation: cancellation,
+    onProgress: onProgress,
+    metadata: metadata,
+    relocated: true,
+  );
+
+  Future<RemoteFile> _upload({
+    required String sourcePath,
+    required String key,
+    required CancellationToken cancellation,
+    required ProgressCallback onProgress,
+    Map<String, Object?> metadata = const {},
+    required bool relocated,
   }) => _guard(() async {
     LocalFolderProvider.validateKey(key);
     final destination = await account.privateDestination(chatId);
@@ -471,7 +510,34 @@ final class TelegramStorageProvider implements StorageProvider {
       );
     try {
       final scan = await _scan(cancellation);
+      // Preserve an acknowledged JSON-first identity before its media exists.
+      // Relocated/replaced generic bytes must not create a second publication.
+      if (scan.v2Details.any(
+        (remote) =>
+            remote.key == key &&
+            (remote.sha256 != digest ||
+                remote.bytes != bytes ||
+                _canonicalJson(remote.metadata) !=
+                    _canonicalJson(publicMetadata)),
+      )) {
+        throw const ProviderFailure(
+          'This file changed after its details were shared. Original files and publication proof were kept.',
+        );
+      }
       final plan = await _readPublication(token);
+      final segment = metadata['segment'];
+      final segmentBound =
+          segment is Map &&
+          segment['sha256'] == digest &&
+          segment['sizeBytes'] == bytes;
+      // Only this validated local plan authorizes a moved generic source;
+      // matching remote details alone never establish local ownership.
+      final previouslyBound = plan != null;
+      if (relocated && video == null && !segmentBound && !previouslyBound) {
+        throw const ProviderFailure(
+          'Choose this moved local file again before sharing. Its original and saved publication evidence were kept.',
+        );
+      }
       final existing = scan.files[key];
       if (existing != null) {
         if (existing.remote.sha256 != digest || existing.remote.bytes != bytes)

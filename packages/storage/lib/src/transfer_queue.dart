@@ -17,6 +17,7 @@ final class TransferQueue {
     this.maximumAttempts = 6,
     this.baseRetryDelay = const Duration(seconds: 2),
     this.maximumPendingJobs = 512,
+    this.localPathForIO,
     int? bytesPerSecond,
   }) {
     _userBytesPerSecond = bytesPerSecond;
@@ -36,6 +37,7 @@ final class TransferQueue {
     }
   }
   final TransferDatabase database;
+  final String Function(String)? localPathForIO;
   final Map<String, StorageProvider> providers;
   final int concurrency;
   final int maximumAttempts;
@@ -445,6 +447,7 @@ final class TransferQueue {
     );
     _emit();
     try {
+      final localPath = localPathForIO?.call(job.localPath) ?? job.localPath;
       await provider.checkAvailable();
       token.throwIfCancelled();
       RemoteFile? expected;
@@ -499,9 +502,21 @@ final class TransferQueue {
         _emit();
       }
 
+      final movedUpload =
+          job.direction == TransferDirection.upload &&
+          job.storedLocalPath != null &&
+          job.storedLocalPath != job.localPath;
+      if (movedUpload && provider is! RelocatedUploadProvider) {
+        throw const ProviderFailure(
+          'Choose the moved local file again to share. Original files and completed transfers were kept.',
+        );
+      }
+      final upload = movedUpload
+          ? (provider as RelocatedUploadProvider).uploadRelocated
+          : provider.upload;
       final remote = job.direction == TransferDirection.upload
-          ? await provider.upload(
-              sourcePath: job.localPath,
+          ? await upload(
+              sourcePath: localPath,
               key: job.remoteKey,
               cancellation: token,
               onProgress: progress,
@@ -509,7 +524,7 @@ final class TransferQueue {
             )
           : await provider.download(
               key: job.remoteKey,
-              destinationPath: job.localPath,
+              destinationPath: localPath,
               cancellation: token,
               onProgress: progress,
             );

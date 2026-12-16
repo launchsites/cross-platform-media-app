@@ -512,6 +512,15 @@ final class ManifestRecoveryReport {
 
 final class StudioDatabase {
   StudioDatabase._(this._db);
+  String Function(String)? _localPathResolver;
+
+  /// Configure before reading local media. No stored or remote fields are rewritten.
+  void useLocalPathResolver(String Function(String) resolver) {
+    if (_localPathResolver != null)
+      throw StateError('Local path resolver already configured.');
+    _localPathResolver = resolver;
+  }
+
   factory StudioDatabase.open(String path) {
     final db = sqlite3.open(path);
     try {
@@ -1006,16 +1015,20 @@ final class StudioDatabase {
     return resumed;
   }
 
-  SegmentRecord _segment(Row r) => SegmentRecord.fromJson({
-    'id': r['id'],
-    'recordingId': r['recording_id'],
-    'sequence': r['sequence'],
-    'startOffsetUs': r['start_offset_us'],
-    'endOffsetUs': r['end_offset_us'],
-    'sizeBytes': r['size_bytes'],
-    'sha256': r['sha256'],
-    ...metadataObject(jsonDecode(r['media_json'] as String)),
-  }, localPath: r['path'] as String);
+  SegmentRecord _segment(Row r) => SegmentRecord.fromJson(
+    {
+      'id': r['id'],
+      'recordingId': r['recording_id'],
+      'sequence': r['sequence'],
+      'startOffsetUs': r['start_offset_us'],
+      'endOffsetUs': r['end_offset_us'],
+      'sizeBytes': r['size_bytes'],
+      'sha256': r['sha256'],
+      ...metadataObject(jsonDecode(r['media_json'] as String)),
+    },
+    localPath:
+        _localPathResolver?.call(r['path'] as String) ?? r['path'] as String,
+  );
   List<SegmentRecord> segments(String recordingId) => _db
       .select('SELECT * FROM segments WHERE recording_id=? ORDER BY sequence', [
         recordingId,

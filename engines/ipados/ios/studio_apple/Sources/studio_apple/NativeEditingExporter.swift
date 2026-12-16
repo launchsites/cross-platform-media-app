@@ -129,7 +129,7 @@ final class NativeEditingExporter {
             "recordings": rawRecordings, "inputs": inputs])
         let recovery = try NativeExportRecovery(exportRoot: exportRoot).open(exportId: exportId,
             target: target, fingerprint: fingerprint, inputs: inputs,
-            recordingIds: recordings.map(\.id), expectedFiles: expectedFiles, check: { try control.check() })
+            recordingIds: recordings.map(\.id), expectedFiles: expectedFiles, rawRecordings: rawRecordings, check: { try control.check() })
         var published = recovery.published
         defer {
             if !published {

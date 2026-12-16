@@ -30,6 +30,7 @@ final class TransferJob {
     required this.providerId,
     required this.direction,
     required this.localPath,
+    this.storedLocalPath,
     required this.remoteKey,
     required this.status,
     required this.transferredBytes,
@@ -47,6 +48,9 @@ final class TransferJob {
   final String providerId;
   final TransferDirection direction;
   final String localPath;
+
+  /// Read-only origin of the path projection; never serialized into metadata.
+  final String? storedLocalPath;
   final String remoteKey;
   final TransferStatus status;
   final int transferredBytes;
@@ -188,6 +192,15 @@ final class TransferDatabase {
   }
 
   final Database _database;
+  String Function(String)? _localPathResolver;
+
+  /// Configure before starting a queue; durable metadata/identity stays untouched.
+  void useLocalPathResolver(String Function(String) resolver) {
+    if (_localPathResolver != null)
+      throw StateError('Local path resolver already configured.');
+    _localPathResolver = resolver;
+  }
+
   final RandomAccessFile? _ownerLock;
   final String? _ownerPath;
   bool _closed = false;
@@ -349,9 +362,12 @@ final class TransferDatabase {
 
   TransferJob _read(Row row) => TransferJob(
     id: row['id'] as String,
+    storedLocalPath: row['local_path'] as String,
     providerId: row['provider_id'] as String,
     direction: TransferDirection.values.byName(row['direction'] as String),
-    localPath: row['local_path'] as String,
+    localPath:
+        _localPathResolver?.call(row['local_path'] as String) ??
+        row['local_path'] as String,
     remoteKey: row['remote_key'] as String,
     status: TransferStatus.values.byName(row['status'] as String),
     transferredBytes: row['transferred_bytes'] as int,

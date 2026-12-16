@@ -152,6 +152,18 @@ abstract interface class StorageProvider {
   });
 }
 
+/// Opt-in for resuming a moved local source only from immutable prior content
+/// evidence. A path projection alone is not renewed publication authorization.
+abstract interface class RelocatedUploadProvider {
+  Future<RemoteFile> uploadRelocated({
+    required String sourcePath,
+    required String key,
+    required CancellationToken cancellation,
+    required ProgressCallback onProgress,
+    Map<String, Object?> metadata = const {},
+  });
+}
+
 Future<String> sha256File(File file, {CancellationToken? cancellation}) async {
   final digest = await sha256
       .bind(

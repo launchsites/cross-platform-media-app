@@ -9,9 +9,12 @@ final class NativeExportRecovery {
     fileprivate static let marker = ".studio-export-owner.json"
     let exportRoot: URL
     let registry: URL
-    init(exportRoot: URL) throws {
+    let ownedRoots: [URL]
+    init(exportRoot: URL, registry testRegistry: URL? = nil, ownedRoots testRoots: [URL]? = nil) throws {
+        ownedRoots = testRoots ?? [FileManager.SearchPathDirectory.documentDirectory, .applicationSupportDirectory]
+            .compactMap { FileManager.default.urls(for: $0, in: .userDomainMask).first }
         self.exportRoot = exportRoot.standardizedFileURL.resolvingSymlinksInPath()
-        registry = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        registry = testRegistry ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("EditingRecovery", isDirectory: true)
         if FileManager.default.fileExists(atPath: registry.path),
            try registry.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == true {
@@ -41,8 +44,8 @@ final class NativeExportRecovery {
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         let value = try readJSON(url, limit: 16 * 1024 * 1024)
         guard value["owner"] as? String == Self.owner, value["schemaVersion"] as? Int == 1,
-              value["exportId"] as? String == id, let targetPath = value["target"] as? String,
-              let stagePath = value["stage"] as? String, let nonce = value["nonce"] as? String,
+              value["exportId"] as? String == id, value["target"] is String,
+              value["stage"] is String, let nonce = value["nonce"] as? String,
               nonce.count == 64, nonce.allSatisfy({ $0.isHexDigit }),
               let input = value["inputs"] as? [[String: Any]], !input.isEmpty, input.count <= 131072,
               let updated = value["updatedUtc"] as? String, date(updated) != nil,
@@ -56,26 +59,33 @@ final class NativeExportRecovery {
                   ($0["sha256"] as? String)?.count == 64 &&
                   ($0["sha256"] as? String)?.allSatisfy({ $0.isHexDigit }) == true }),
               value["checkpoints"] is [String: [String: Any]] else { throw NativeRecoveryFailure("The export journal failed its ownership check.") }
-        let target = URL(fileURLWithPath: targetPath).standardizedFileURL
-        let stage = URL(fileURLWithPath: stagePath).standardizedFileURL
-        guard target.path == targetPath, stage.path == stagePath,
-              target.path.hasPrefix(exportRoot.path + "/"), stage.path.hasPrefix(exportRoot.path + "/"),
-              target.deletingLastPathComponent() == stage.deletingLastPathComponent(),
-              stage.lastPathComponent.range(of: "^\\.editing-export-[a-f0-9]{32}$", options: .regularExpression) != nil else {
-            throw NativeRecoveryFailure("The export recovery paths are unsafe.")
-        }
+        _ = try NativeExportRuntimePaths(data: value, exportRoot: exportRoot, ownedRoots: ownedRoots)
         return value
     }
     func open(exportId: String, target: URL, fingerprint: String,
         inputs: [[String: Any]], recordingIds: [String], expectedFiles: [String],
+        rawRecordings: [[String: Any]]? = nil,
         check: @escaping () throws -> Void) throws -> NativeExportCheckpoint {
         let descriptor = try acquire(exportId)
         do {
             var data = try read(exportId)
             if let saved = data {
-                guard saved["fingerprint"] as? String == fingerprint,
-                      saved["target"] as? String == target.path else {
-                    throw NativeRecoveryFailure("This recovery request no longer matches its original footage or timing. Start a new export.")
+                let paths = try NativeExportRuntimePaths(data: saved, exportRoot: exportRoot, ownedRoots: ownedRoots)
+                guard saved["recordingIds"] as? [String] == recordingIds,
+                      saved["expectedFiles"] as? [String] == expectedFiles,
+                      paths.target.path == target.path else {
+                    throw NativeRecoveryFailure("This recovery request no longer matches its original recordings or destination. Checkpoints were preserved.")
+                }
+                if paths.relocated {
+                    guard let rawRecordings,
+                          saved["fingerprint"] as? String == (try paths.legacyFingerprint(
+                            rawRecordings: rawRecordings, inputs: inputs, currentFingerprint: fingerprint)) else {
+                        throw NativeRecoveryFailure("The previous app-container export could not be matched safely. Its checkpoints were preserved; choose the original recordings and timing or start a new export.")
+                    }
+                } else {
+                    guard saved["fingerprint"] as? String == fingerprint else {
+                        throw NativeRecoveryFailure("This recovery request no longer matches its original footage or timing. Start a new export.")
+                    }
                 }
             } else {
                 guard !FileManager.default.fileExists(atPath: target.path) else {
@@ -92,8 +102,9 @@ final class NativeExportRecovery {
                     stage.appendingPathComponent(Self.marker))
                 try writeJSON(data!, try recordURL(exportId))
             }
-            let checkpoint = NativeExportCheckpoint(manager: self, id: exportId, data: data!, descriptor: descriptor, check: check)
+            let checkpoint = try NativeExportCheckpoint(manager: self, id: exportId, data: data!, descriptor: descriptor, check: check)
             try checkpoint.verifyOwner()
+            if checkpoint.relocated { try checkpoint.requireOriginals() }
             if FileManager.default.fileExists(atPath: target.path) {
                 guard checkpoint.targetIsOwned() else { throw NativeRecoveryFailure("The destination belongs to another export. Its files and checkpoints were preserved.") }
                 try checkpoint.verifyPublished()
@@ -114,8 +125,18 @@ final class NativeExportRecovery {
                 descriptor = try acquire(id)
                 defer { flock(descriptor, LOCK_UN); Darwin.close(descriptor); descriptor = -1 }
                 guard let data = try read(id) else { continue }
-                let checkpoint = NativeExportCheckpoint(manager: self, id: id, data: data, descriptor: -1, check: check)
+                let checkpoint = try NativeExportCheckpoint(manager: self, id: id, data: data, descriptor: -1, check: check)
                 try checkpoint.verifyOwner()
+                if checkpoint.relocated {
+                    // A report has no request recipe with which to authenticate the
+                    // legacy fingerprint. Expose preserved work, never auto-clean it.
+                    try checkpoint.requireOriginals()
+                    var info = checkpoint.info
+                    info["published"] = false
+                    info["requiresResumeValidation"] = true
+                    pending.append(info)
+                    continue
+                }
                 if !checkpoint.published, checkpoint.targetIsOwned() { try checkpoint.verifyPublished() }
                 if checkpoint.published { _ = try checkpoint.manifest() }
                 if !checkpoint.published, let text = checkpoint.data["updatedUtc"] as? String,
@@ -132,8 +153,11 @@ final class NativeExportRecovery {
         let descriptor = try acquire(id)
         defer { flock(descriptor, LOCK_UN); Darwin.close(descriptor) }
         guard let data = try read(id) else { return }
-        let checkpoint = NativeExportCheckpoint(manager: self, id: id, data: data, descriptor: -1, check: check)
+        let checkpoint = try NativeExportCheckpoint(manager: self, id: id, data: data, descriptor: -1, check: check)
         try checkpoint.verifyOwner()
+        guard !checkpoint.relocated else {
+            throw NativeRecoveryFailure("The export moved with the app. Its checkpoints were preserved; resume with the original request before cleanup.")
+        }
         guard !checkpoint.published, !checkpoint.targetIsOwned() else {
             throw NativeRecoveryFailure("Completed editing exports are never removed by recovery cleanup.")
         }
@@ -147,11 +171,14 @@ final class NativeExportCheckpoint {
     fileprivate var data: [String: Any]
     private var descriptor: Int32
     private let check: () throws -> Void
-    init(manager: NativeExportRecovery, id: String, data: [String: Any], descriptor: Int32, check: @escaping () throws -> Void) {
+    private let paths: NativeExportRuntimePaths
+    var relocated: Bool { paths.relocated }
+    init(manager: NativeExportRecovery, id: String, data: [String: Any], descriptor: Int32, check: @escaping () throws -> Void) throws {
+        paths = try NativeExportRuntimePaths(data: data, exportRoot: manager.exportRoot, ownedRoots: manager.ownedRoots)
         self.manager = manager; self.id = id; self.data = data; self.descriptor = descriptor; self.check = check
     }
-    var stage: URL { URL(fileURLWithPath: data["stage"] as! String, isDirectory: true) }
-    var target: URL { URL(fileURLWithPath: data["target"] as! String, isDirectory: true) }
+    var stage: URL { paths.stage }
+    var target: URL { paths.target }
     var published: Bool { data["state"] as? String == "published" }
     private var checkpoints: [String: [String: Any]] { data["checkpoints"] as? [String: [String: Any]] ?? [:] }
     var info: [String: Any] { ["exportId": id, "destinationDirectory": target.path,
@@ -176,17 +203,17 @@ final class NativeExportCheckpoint {
         } catch { return false }
     }
     func requireOriginals() throws {
-        let roots = [FileManager.SearchPathDirectory.documentDirectory, .applicationSupportDirectory]
-            .compactMap { FileManager.default.urls(for: $0, in: .userDomainMask).first }
+        let roots = manager.ownedRoots
         var checked = Set<String>()
         for input in data["inputs"] as! [[String: Any]] {
             guard let path = input["path"] as? String, let digest = input["sha256"] as? String,
                   !path.hasPrefix(stage.path + "/") else { throw NativeRecoveryFailure("The original footage reference is unsafe.") }
-            let source = try SandboxMediaValidator.safeURL(path: path, allowedRoots: roots)
+            let currentPath = try paths.original(path)
+            let source = try SandboxMediaValidator.safeURL(path: currentPath, allowedRoots: roots)
             if !checked.insert(source.path + "\0" + digest).inserted { continue }
             let before = try source.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
             let actual = try recoveryHash(source, check: check)
-            _ = try SandboxMediaValidator.safeURL(path: path, allowedRoots: roots)
+            _ = try SandboxMediaValidator.safeURL(path: currentPath, allowedRoots: roots)
             let after = try source.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
             guard actual == digest, before.fileSize == after.fileSize,
                   before.contentModificationDate == after.contentModificationDate else {
@@ -297,6 +324,176 @@ final class NativeExportCheckpoint {
             guard Set(names).count == names.count, names.allSatisfy({ $0 == URL(fileURLWithPath: $0).lastPathComponent && expected.contains($0) }) else { throw NativeRecoveryFailure("The completed manifest contains an unsafe path.") }
         }
         return value
+    }
+}
+
+/// A runtime view, never a rewrite of the durable legacy request or fingerprint.
+/// Only the old container UUID may differ; request hashing authenticates the move.
+private struct NativeExportRuntimePaths {
+    let target: URL
+    let stage: URL
+    let relocated: Bool
+    private let savedTarget: String
+    private let savedInputs: [[String: Any]]
+    private let currentOriginals: [String: String]
+
+    init(data: [String: Any], exportRoot: URL, ownedRoots: [URL]) throws {
+        guard let targetPath = data["target"] as? String, let stagePath = data["stage"] as? String,
+              let inputs = data["inputs"] as? [[String: Any]] else {
+            throw NativeRecoveryFailure("The export recovery paths are invalid.")
+        }
+        let oldTarget = try Self.normalURL(targetPath)
+        let oldStage = try Self.normalURL(stagePath)
+        guard oldTarget.deletingLastPathComponent() == oldStage.deletingLastPathComponent(),
+              oldStage.lastPathComponent.range(of: "^\\.editing-export-[a-f0-9]{32}$", options: .regularExpression) != nil else {
+            throw NativeRecoveryFailure("The export recovery paths are unsafe.")
+        }
+        savedTarget = targetPath
+        savedInputs = inputs
+        if targetPath.hasPrefix(exportRoot.path + "/"), stagePath.hasPrefix(exportRoot.path + "/") {
+            target = oldTarget; stage = oldStage; relocated = false; currentOriginals = [:]
+            return
+        }
+        // Derive identity only from current native standard directories, not an
+        // arbitrary matching basename or a foreign document-provider location.
+        guard let documents = ownedRoots.first(where: { $0.lastPathComponent == "Documents" }),
+              let support = ownedRoots.first(where: { $0.lastPathComponent == "Application Support" }) else {
+            throw NativeRecoveryFailure("This export uses a previous location. Its checkpoints were preserved; start a new export.")
+        }
+        let container = documents.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
+        let parent = container.deletingLastPathComponent()
+        guard Self.uuid(container.lastPathComponent), parent.lastPathComponent == "Application",
+              parent.deletingLastPathComponent().lastPathComponent == "Data",
+              parent.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent == "Containers",
+              support.standardizedFileURL.resolvingSymlinksInPath() == container.appendingPathComponent("Library/Application Support"),
+              targetPath.hasPrefix(parent.path + "/") else {
+            throw NativeRecoveryFailure("The previous export location cannot be matched safely. Checkpoints were preserved.")
+        }
+        let tail = String(targetPath.dropFirst(parent.path.count + 1)).split(separator: "/", omittingEmptySubsequences: false)
+        guard tail.count >= 3, Self.uuid(String(tail[0])), String(tail[0]) != container.lastPathComponent else {
+            throw NativeRecoveryFailure("The export recovery location is not a previous app container.")
+        }
+        let oldContainer = parent.appendingPathComponent(String(tail[0]), isDirectory: true)
+        guard try nativeRelocationItemType(oldContainer) == nil,
+              let nonce = data["nonce"] as? String,
+              oldStage.lastPathComponent == ".editing-export-" + String(nonce.prefix(32)) else {
+            throw NativeRecoveryFailure("The previous export location still exists or its stage identity is unsafe. Checkpoints were preserved.")
+        }
+        func project(_ path: String, directory: Bool) throws -> URL {
+            _ = try Self.normalURL(path)
+            guard path.hasPrefix(oldContainer.path + "/") else {
+                throw NativeRecoveryFailure("A recovery reference belongs to another container. Checkpoints were preserved.")
+            }
+            let relative = String(path.dropFirst(oldContainer.path.count + 1))
+            guard relative.hasPrefix("Documents/") || relative.hasPrefix("Library/Application Support/") else {
+                throw NativeRecoveryFailure("A recovery reference is outside the app's durable media directories.")
+            }
+            let current = container.appendingPathComponent(relative, isDirectory: directory)
+            try nativeRelocationNoLinks(current, container: container, directory: directory, allowMissing: directory)
+            return current
+        }
+        let currentTarget = try project(targetPath, directory: true)
+        let currentStage = try project(stagePath, directory: true)
+        guard currentTarget.path.hasPrefix(exportRoot.path + "/"), currentStage.path.hasPrefix(exportRoot.path + "/"),
+              currentTarget.deletingLastPathComponent() == currentStage.deletingLastPathComponent() else {
+            throw NativeRecoveryFailure("The export destination changed. Its checkpoints were preserved.")
+        }
+        var originals: [String: String] = [:]
+        for input in inputs {
+            guard let path = input["path"] as? String else { throw NativeRecoveryFailure("An original reference is invalid.") }
+            let current = try project(path, directory: false)
+            guard !current.path.hasPrefix(currentStage.path + "/"), !current.path.hasPrefix(currentTarget.path + "/") else {
+                throw NativeRecoveryFailure("An original reference points inside its own export.")
+            }
+            originals[path] = current.path
+        }
+        target = currentTarget; stage = currentStage; relocated = true; currentOriginals = originals
+    }
+
+    func original(_ savedPath: String) throws -> String {
+        if !relocated { return savedPath }
+        guard let current = currentOriginals[savedPath] else { throw NativeRecoveryFailure("An original reference was not validated.") }
+        return current
+    }
+
+    func legacyFingerprint(rawRecordings: [[String: Any]], inputs: [[String: Any]], currentFingerprint: String) throws -> String {
+        // This is compatibility for the exact version-three recipe only. A
+        // future exporter recipe must not silently reuse version-three output.
+        let currentRecipe = try nativeExportFingerprint(["pipelineVersion": 3, "target": target.path,
+            "recordings": rawRecordings, "inputs": inputs])
+        guard currentRecipe == currentFingerprint else {
+            throw NativeRecoveryFailure("The export pipeline changed. Its previous checkpoints were preserved.")
+        }
+        guard relocated, inputs.count == savedInputs.count else { throw NativeRecoveryFailure("The original export inventory changed.") }
+        var inverse: [String: String] = [:]
+        var legacyInputs: [[String: Any]] = []
+        for (current, saved) in zip(inputs, savedInputs) {
+            guard let currentPath = current["path"] as? String, let oldPath = saved["path"] as? String,
+                  currentOriginals[oldPath] == currentPath,
+                  current["sha256"] as? String == saved["sha256"] as? String,
+                  inverse[currentPath] == nil || inverse[currentPath] == oldPath else {
+                throw NativeRecoveryFailure("Original media identities changed. Checkpoints were preserved.")
+            }
+            var legacy = current; legacy["path"] = oldPath
+            guard NSDictionary(dictionary: legacy).isEqual(to: saved) else { throw NativeRecoveryFailure("The original export inventory changed.") }
+            inverse[currentPath] = oldPath; legacyInputs.append(legacy)
+        }
+        var legacyRecordings = rawRecordings
+        for index in legacyRecordings.indices {
+            guard var segments = legacyRecordings[index]["segments"] as? [[String: Any]], !segments.isEmpty else {
+                throw NativeRecoveryFailure("The original recording request is invalid.")
+            }
+            for part in segments.indices {
+                guard let path = segments[part]["path"] as? String, let oldPath = inverse[path] else {
+                    throw NativeRecoveryFailure("A recording path cannot be matched to its validated original.")
+                }
+                segments[part]["path"] = oldPath
+            }
+            legacyRecordings[index]["segments"] = segments
+        }
+        return try nativeExportFingerprint(["pipelineVersion": 3, "target": savedTarget,
+            "recordings": legacyRecordings, "inputs": legacyInputs])
+    }
+
+    private static func uuid(_ value: String) -> Bool {
+        value.count == 36 && UUID(uuidString: value)?.uuidString.lowercased() == value.lowercased()
+    }
+    private static func normalURL(_ path: String) throws -> URL {
+        let result = URL(fileURLWithPath: path).standardizedFileURL
+        guard path.hasPrefix("/"), path.utf8.count <= 4096, !path.contains("\\"), !path.contains("\0"),
+              result.path == path, !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else {
+            throw NativeRecoveryFailure("A recovery path is not an ordinary normalized local path.")
+        }
+        return result
+    }
+}
+
+private func nativeRelocationItemType(_ url: URL) throws -> FileAttributeType? {
+    do { return try FileManager.default.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType }
+    catch {
+        let failure = error as NSError
+        if failure.domain == NSCocoaErrorDomain,
+           failure.code == NSFileReadNoSuchFileError || failure.code == NSFileNoSuchFileError { return nil }
+        throw error
+    }
+}
+
+private func nativeRelocationNoLinks(_ url: URL, container: URL, directory: Bool, allowMissing: Bool) throws {
+    guard url.path.hasPrefix(container.path + "/"), try nativeRelocationItemType(container) == .typeDirectory else {
+        throw NativeRecoveryFailure("The current app container is unsafe.")
+    }
+    let parts = String(url.path.dropFirst(container.path.count + 1)).split(separator: "/")
+    var cursor = container
+    for (index, part) in parts.enumerated() {
+        cursor.appendPathComponent(String(part))
+        guard let type = try nativeRelocationItemType(cursor) else {
+            if allowMissing { continue }
+            throw NativeRecoveryFailure("An original file is missing. Checkpoints were preserved.")
+        }
+        let leaf = index == parts.count - 1
+        guard type == (leaf && !directory ? .typeRegular : .typeDirectory) else {
+            throw NativeRecoveryFailure("A relocated recovery path is linked or has the wrong type. Checkpoints were preserved.")
+        }
     }
 }
 

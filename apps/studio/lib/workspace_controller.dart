@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'export_sessions.dart';
+import 'managed_sandbox_paths.dart';
 import 'account_connections.dart';
 import 'application_secrets.dart';
 import 'application_version.dart';
@@ -38,6 +39,10 @@ class WorkspaceController extends ChangeNotifier {
   static bool _timezoneInitialized = false;
   final String? ffmpegExecutable, ffprobeExecutable;
   final Directory? applicationDirectory;
+  final ManagedSandboxPaths Function(Directory)? managedSandboxPathsFactory;
+  ManagedSandboxPaths? _managedSandboxPaths;
+  String resolveLocalMediaPath(String path) =>
+      _managedSandboxPaths?.resolve(path) ?? path;
   final ApplicationSecrets? accountSecrets;
   final StorageProvider Function(WorkspaceRecord)? storageProviderFactory;
   final AccountConnections Function(Directory, StudioDatabase)?
@@ -50,6 +55,7 @@ class WorkspaceController extends ChangeNotifier {
     this.ffmpegExecutable,
     this.ffprobeExecutable,
     this.applicationDirectory,
+    this.managedSandboxPathsFactory,
     this.accountSecrets,
     this.storageProviderFactory,
     this.accountConnectionsFactory,
@@ -484,12 +490,22 @@ class WorkspaceController extends ChangeNotifier {
         support = await getApplicationSupportDirectory();
       }
       await support.create(recursive: true);
+      _managedSandboxPaths = managedSandboxPathsFactory?.call(support);
+      if (_managedSandboxPaths == null && Platform.isIOS) {
+        _managedSandboxPaths = ManagedSandboxPaths(
+          support: support,
+          documents: await getApplicationDocumentsDirectory(),
+        );
+      }
       if (_shuttingDown) return;
       // Keep the queue's lifetime owner lock before touching either index.
       final queueOpen = await openRecoverableTransferDatabase(
         p.join(support.path, 'transfers.sqlite'),
       );
       transferDatabase = queueOpen.database;
+      if (_managedSandboxPaths != null) {
+        transferDatabase!.useLocalPathResolver(resolveLocalMediaPath);
+      }
       if (_shuttingDown) return;
       if (queueOpen.recovered) {
         notice =
@@ -499,6 +515,9 @@ class WorkspaceController extends ChangeNotifier {
         p.join(support.path, 'metadata.sqlite'),
       );
       database = metadataOpen.database;
+      if (_managedSandboxPaths != null) {
+        database!.useLocalPathResolver(resolveLocalMediaPath);
+      }
       if (_shuttingDown) return;
       if (metadataOpen.recovered) {
         for (final root in [
@@ -736,6 +755,7 @@ class WorkspaceController extends ChangeNotifier {
       providers: providers,
       concurrency: 1,
       maximumPendingJobs: maximumPendingTransfers,
+      localPathForIO: _managedSandboxPaths?.forIO,
       bytesPerSecond: database!.readSetting('uploadBytesPerSecond') as int?,
     );
     _sharingSnapshot = transfers!.jobs;
@@ -3076,6 +3096,7 @@ class WorkspaceController extends ChangeNotifier {
     if (!sharingConfigured(w)) {
       throw StateError('Choose a workspace folder in Settings first.');
     }
+    if (resumeId != null) await _validateSharedVideoResume(resumeId, path);
     final displayName = _sharedFilename(path);
     if (Platform.isIOS && !p.isWithin(support.path, path)) {
       final original = File(path);
@@ -3436,7 +3457,7 @@ class WorkspaceController extends ChangeNotifier {
             .putIfAbsent(root.path, () => [])
             .add(
               LocalMediaFile(
-                path: part.path,
+                path: _managedSandboxPaths?.forIO(part.path) ?? part.path,
                 sizeBytes: part.sizeBytes,
                 sha256: part.sha256,
               ),
@@ -3527,8 +3548,14 @@ class WorkspaceController extends ChangeNotifier {
       return false;
     }
     for (final part in parts) {
-      if (!await File(part.path).exists() ||
-          await sha256File(File(part.path)) != part.sha256) {
+      String path;
+      try {
+        path = _managedSandboxPaths?.forIO(part.path) ?? part.path;
+      } on FileSystemException {
+        return false;
+      }
+      if (!await File(path).exists() ||
+          await sha256File(File(path)) != part.sha256) {
         return false;
       }
     }

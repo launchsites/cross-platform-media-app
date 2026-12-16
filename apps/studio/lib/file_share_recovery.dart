@@ -62,6 +62,12 @@ extension SharedVideoRecovery on WorkspaceController {
     if (database == null || workspace == null) return [];
     return _sharedVideoRows()
         .where((r) => r['workspaceId'] == workspace!.id)
+        .map(
+          (row) => <String, Object?>{
+            ...row,
+            'path': resolveLocalMediaPath(row['path'] as String),
+          },
+        )
         .toList();
   }
 
@@ -72,12 +78,13 @@ extension SharedVideoRecovery on WorkspaceController {
   }) async {
     final rows = _sharedVideoRows();
     final w = workspace!;
+    path = _managedSandboxPaths?.forIO(path) ?? path;
     final stat = await File(path).stat();
     final previous = rows.where((r) => r['id'] == resumeId).firstOrNull;
     if (resumeId != null &&
         (previous == null ||
             previous['workspaceId'] != w.id ||
-            previous['path'] != path ||
+            resolveLocalMediaPath(previous['path'] as String) != path ||
             previous['maximumBytes'] != maximum ||
             previous['storageProviderId'] != w.storageProviderId ||
             previous['storageDestinationId'] != w.storageDestinationId ||
@@ -111,6 +118,13 @@ extension SharedVideoRecovery on WorkspaceController {
           'sha256': null,
           'state': 'preparing',
         };
+    if (previous != null &&
+        previous['path'] != path &&
+        previous['sha256'] == null) {
+      throw StateError(
+        'Choose this moved video again before sharing. The original and unfinished preparation were kept.',
+      );
+    }
     plan['state'] = 'preparing';
     if (previous == null) rows.add(plan);
     database!.writeSetting('sharedVideoPreparations', rows);
@@ -145,11 +159,62 @@ extension SharedVideoRecovery on WorkspaceController {
   }
 
   Future<void> resumeSharedVideo(String id) {
-    final row = recoverableSharedVideos.where((r) => r['id'] == id).firstOrNull;
+    final row = _sharedVideoRows()
+        .where((r) => r['workspaceId'] == workspace?.id && r['id'] == id)
+        .firstOrNull;
     if (row == null) {
       throw StateError('This unfinished sharing request is unavailable.');
     }
-    return _startFileShare(row['path'] as String, resumeId: id);
+    final original = row['path'] as String;
+    final current = resolveLocalMediaPath(original);
+    if (current != original && row['sha256'] == null) {
+      return Future.error(
+        StateError(
+          'Choose this moved video again before sharing. The original and unfinished preparation were kept.',
+        ),
+      );
+    }
+    return _startFileShare(current, resumeId: id);
+  }
+
+  Future<void> _validateSharedVideoResume(String id, String path) async {
+    final row = _sharedVideoRows()
+        .where((row) => row['id'] == id && row['workspaceId'] == workspace?.id)
+        .firstOrNull;
+    if (row == null ||
+        resolveLocalMediaPath(row['path'] as String) != path ||
+        row['storageProviderId'] != workspace?.storageProviderId ||
+        row['storageDestinationId'] != workspace?.storageDestinationId ||
+        row['destinationPath'] != workspace?.destinationPath) {
+      throw StateError(
+        'This unfinished sharing source or destination changed. Choose it again; original files were kept.',
+      );
+    }
+    final current = _managedSandboxPaths?.forIO(path) ?? path;
+    if (row['path'] != current && row['sha256'] == null) {
+      throw StateError(
+        'Choose this moved video again before sharing. Its content was not previously checked.',
+      );
+    }
+    final file = File(current);
+    final before = await file.stat();
+    if (before.size != row['bytes'] ||
+        before.modified.toUtc().toIso8601String() != row['modifiedUtc']) {
+      throw StateError(
+        'This unfinished sharing file changed. Choose it again; original files were kept.',
+      );
+    }
+    if (row['sha256'] != null) {
+      final actual = await sha256File(file);
+      final after = await file.stat();
+      if (actual != row['sha256'] ||
+          after.size != before.size ||
+          after.modified != before.modified) {
+        throw StateError(
+          'This unfinished sharing file failed its saved hash. Choose it again; original files were kept.',
+        );
+      }
+    }
   }
 
   void dismissSharedVideo(String id) {

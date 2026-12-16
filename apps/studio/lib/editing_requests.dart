@@ -292,6 +292,12 @@ extension EditingRequestRegistry on WorkspaceController {
           malformed = true;
           continue;
         }
+        row['destination'] = resolveLocalMediaPath(
+          row['destination'] as String,
+        );
+        if (row['output'] is String) {
+          row['output'] = resolveLocalMediaPath(row['output'] as String);
+        }
         result.add(row);
       }
     }
