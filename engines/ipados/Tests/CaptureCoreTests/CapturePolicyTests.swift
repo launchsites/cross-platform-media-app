@@ -1,5 +1,7 @@
 import XCTest
 import CoreVideo
+import AVFoundation
+import VideoToolbox
 @testable import CaptureCore
 
 final class CapturePolicyTests: XCTestCase {
@@ -40,6 +42,22 @@ final class CapturePolicyTests: XCTestCase {
         XCTAssertEqual(CapturePolicy.frameDuration(for: 60_000.0 / 1001.0).value, 1001)
         XCTAssertEqual(CapturePolicy.frameDuration(for: 60_000.0 / 1001.0).timescale, 60_000)
         XCTAssertFalse(CapturePolicy.supportsGameplayRate(59))
+    }
+
+    func testRecordingFactoryRequiresRateCeilingAndKeepsIndependentFragmentGuard() throws {
+        let writer = CaptureWriterConfiguration.makeWriter()
+        XCTAssertEqual(writer.outputFileTypeProfile, .mpeg4AppleHLS)
+        XCTAssertEqual(writer.movieTimeScale, 0)
+        XCTAssertEqual(writer.preferredOutputSegmentInterval.seconds, 2)
+        let settings = try CaptureWriterConfiguration.videoSettings(width: 1920, height: 1080,
+            frameRate: 60, bitrate: 24_000_000)
+        let compression = try XCTUnwrap(settings[AVVideoCompressionPropertiesKey] as? [String: Any])
+        let limits = try XCTUnwrap(compression[kVTCompressionPropertyKey_DataRateLimits as String] as? [NSNumber])
+        XCTAssertEqual(limits.map(\.doubleValue), [9_000_000, 2])
+        XCTAssertEqual(compression[AVVideoAverageBitRateKey] as? Int, 24_000_000)
+        XCTAssertLessThan(limits[0].intValue, CapturePolicy.maximumFragmentBytes)
+        XCTAssertThrowsError(try CaptureWriterConfiguration.videoSettings(width: 1920, height: 1080,
+            frameRate: 60, bitrate: Int.max))
     }
 
 }

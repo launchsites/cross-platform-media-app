@@ -384,11 +384,7 @@ public final class CaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBuffer
                    !AVAudioSession.sharedInstance().currentRoute.inputs.contains(where: { $0.uid == uid }) {
                     throw CaptureFailure.unavailable("The selected audio input is not the active input. Test audio again.")
                 }
-                let writer = AVAssetWriter(contentType: .mpeg4Movie)
-                writer.outputFileTypeProfile = .mpeg4AppleHLS
-                writer.preferredOutputSegmentInterval = CMTime(seconds: CapturePolicy.fragmentSeconds,
-                    preferredTimescale: 600)
-                writer.initialSegmentStartTime = .zero
+                let writer = CaptureWriterConfiguration.makeWriter()
                 let fragments = FragmentStore(directory: directory, duration: segmentSeconds, requiresAudio: self.hasAudio) { [weak self] data in
                     self?.emit(data)
                     if data["type"] as? String == "captureFailure" {
@@ -396,13 +392,8 @@ public final class CaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBuffer
                     }
                 }
                 writer.delegate = fragments
-                let videoSettings: [String: Any] = [AVVideoCodecKey: AVVideoCodecType.h264,
-                    AVVideoWidthKey: self.width, AVVideoHeightKey: self.height,
-                    AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: self.recordingVideoBitrate,
-                        AVVideoExpectedSourceFrameRateKey: self.fps,
-                        AVVideoMaxKeyFrameIntervalDurationKey: CapturePolicy.fragmentSeconds,
-                        AVVideoAllowFrameReorderingKey: false,
-                        AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel]]
+                let videoSettings = try CaptureWriterConfiguration.videoSettings(width: self.width,
+                    height: self.height, frameRate: self.fps, bitrate: self.recordingVideoBitrate)
                 guard writer.canApply(outputSettings: videoSettings, forMediaType: .video) else {
                     throw CaptureFailure.unavailable("This device cannot encode the selected recording quality.")
                 }
@@ -413,9 +404,7 @@ public final class CaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBuffer
                 self.videoInput = video
                 self.audioInput = nil
                 if self.hasAudio {
-                    let audio = AVAssetWriterInput(mediaType: .audio, outputSettings: [
-                        AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48_000,
-                        AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 192_000])
+                    let audio = AVAssetWriterInput(mediaType: .audio, outputSettings: CaptureWriterConfiguration.audioSettings())
                     audio.expectsMediaDataInRealTime = true
                     guard writer.canAdd(audio) else { throw CaptureFailure.writer("AAC audio encoding is unavailable") }
                     writer.add(audio)

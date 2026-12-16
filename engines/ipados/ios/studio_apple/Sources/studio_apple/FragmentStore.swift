@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import Darwin
 
 /// AVAssetWriter emits short, keyframe-aligned fragments from ONE continuous encoder.
 /// This store only rotates closed fragments; it never restarts AVCaptureSession or encoding.
@@ -39,9 +40,15 @@ final class FragmentStore: NSObject, AVAssetWriterDelegate {
             guard !failed else { return }
             do {
                 if segmentType == .initialization {
+                    guard data.count <= CapturePolicy.maximumInitializationBytes else {
+                        throw CaptureFailure.writer("The encoder initialization exceeded the safe memory limit; existing footage was kept")
+                    }
                     initialization = data
                     try data.write(to: directory.appendingPathComponent("initialization.mp4"), options: .atomic)
                     return
+                }
+                guard data.count <= CapturePolicy.maximumFragmentBytes else {
+                    throw CaptureFailure.writer("An encoder fragment exceeded the safe memory limit; existing footage was kept")
                 }
                 guard let initialization else { throw CaptureFailure.writer("Missing initialization segment") }
                 let reports = segmentReport?.trackReports ?? []
@@ -194,9 +201,8 @@ final class FragmentStore: NSObject, AVAssetWriterDelegate {
                 let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
                 for source in files where source.lastPathComponent.hasSuffix(".fragmented.mp4") {
                     do {
-                    let data = try Data(contentsOf: source.appendingPathExtension("json"))
-                    guard let journal = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                          journal["schemaVersion"] as? Int == 1,
+                    let journal = try readJournal(source.appendingPathExtension("json"))
+                    guard journal["schemaVersion"] as? Int == 1,
                           let sequence = journal["sequence"] as? Int, sequence > 0,
                           let start = journal["startSeconds"] as? Double,
                           let end = journal["endSeconds"] as? Double,
@@ -226,9 +232,8 @@ final class FragmentStore: NSObject, AVAssetWriterDelegate {
         var recovered: [URL] = []
         for journal in files where journal.lastPathComponent.hasSuffix(".partial.json") {
             do {
-            let data = try Data(contentsOf: journal)
-            guard let body = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  body["schemaVersion"] as? Int == 1,
+            let body = try readJournal(journal)
+            guard body["schemaVersion"] as? Int == 1,
                   let filename = body["file"] as? String,
                   filename == URL(fileURLWithPath: filename).lastPathComponent,
                   !filename.contains("/"), !filename.contains("\\"),
@@ -250,6 +255,30 @@ final class FragmentStore: NSObject, AVAssetWriterDelegate {
                               "path": journal.path, "message": error.localizedDescription, "shareable": false]) }
         }
         return recovered
+    }
+
+    /// Bound allocation before parsing Files-visible recovery metadata. Read no
+    /// more than limit+1 even if the file grows after its initial size check.
+    private static func readJournal(_ url: URL) throws -> [String: Any] {
+        let limit = CapturePolicy.maximumFragmentJournalBytes
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard values.isRegularFile == true, values.isSymbolicLink != true,
+              let size = values.fileSize, size > 0, size <= limit else {
+            throw CaptureFailure.writer("The fragment recovery journal is unsafe or too large; original footage was kept")
+        }
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        var info = stat()
+        guard fstat(file.fileDescriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+              info.st_size > 0, info.st_size <= Int64(limit) else {
+            throw CaptureFailure.writer("The fragment recovery journal changed; original footage was kept")
+        }
+        let data = try file.read(upToCount: limit + 1) ?? Data()
+        guard data.count == Int(info.st_size), data.count <= limit,
+              let body = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw CaptureFailure.writer("The fragment recovery journal is invalid; original footage was kept")
+        }
+        return body
     }
 }
 

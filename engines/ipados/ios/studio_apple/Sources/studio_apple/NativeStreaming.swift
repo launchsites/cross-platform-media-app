@@ -451,7 +451,11 @@ private actor StreamingTransport {
             allowFrameReordering: false, expectedFrameRate: configuration.frameRate))
         try await stream.setAudioSettings(AudioCodecSettings(bitRate: 160_000,
             sampleRate: 48_000, format: .aac))
-        await stream.setBitRateStrategy(StreamingNetworkStrategy(maximum: configuration.bitrate, event: event))
+        await stream.setBitRateStrategy(StreamingNetworkStrategy(maximum: configuration.bitrate, event: event,
+            congested: { [weak self] reason, queued, sent in
+                Task { await self?.networkCongested(token: token, attempt: attempt,
+                    reason: reason, queuedBytes: queued, bytesSent: sent) }
+            }))
         let connectionStatuses = await connection.status
         let streamStatuses = await stream.status
         guard desired, token == generation, !Task.isCancelled else { throw CancellationError() }
@@ -470,6 +474,19 @@ private actor StreamingTransport {
         _ = try await connection.connect(configuration.endpoint)
         guard desired, token == generation, !Task.isCancelled else { throw CancellationError() }
         _ = try await stream.publish(configuration.key)
+    }
+
+    private func networkCongested(token: Int, attempt: Int,
+                                  reason: StreamingBackpressurePolicy.Reason,
+                                  queuedBytes: Int, bytesSent: Int) {
+        guard desired, token == generation, attempt == connectionEpoch else { return }
+        // Actual upstream counters only. Never include endpoints, stream keys,
+        // account identities or transport error descriptions in diagnostics.
+        event(["type": "streamingBackpressure", "reason": reason.rawValue,
+               "queuedBytes": queuedBytes, "bytesSent": bytesSent])
+        event(["type": "streamingHealth", "health": "unstable",
+               "message": "The connection cannot keep up. Reconnecting the livestream; local recording can continue."])
+        received(code: "Local.QueuePressure", failed: true, token: token, attempt: attempt)
     }
 
     private func received(code: String, failed: Bool, token: Int, attempt: Int) {
@@ -538,17 +555,26 @@ private actor StreamingNetworkStrategy: StreamBitRateStrategy {
     nonisolated let mamimumAudioBitRate = 160_000
     private let adaptive: StreamVideoAdaptiveBitRateStrategy
     private let event: ([String: Any]) -> Void
+    private let congested: (StreamingBackpressurePolicy.Reason, Int, Int) -> Void
+    private var pressure = StreamingBackpressurePolicy()
 
-    init(maximum: Int, event: @escaping ([String: Any]) -> Void) {
+    init(maximum: Int, event: @escaping ([String: Any]) -> Void,
+         congested: @escaping (StreamingBackpressurePolicy.Reason, Int, Int) -> Void) {
         mamimumVideoBitRate = maximum
         adaptive = StreamVideoAdaptiveBitRateStrategy(mamimumVideoBitrate: maximum)
         self.event = event
+        self.congested = congested
     }
 
     func adjustBitrate(_ report: NetworkMonitorEvent, stream: some StreamConvertible) async {
-        await adaptive.adjustBitrate(report, stream: stream)
         switch report {
         case .status(let statistics), .publishInsufficientBWOccured(let statistics):
+            if let reason = pressure.observe(queuedBytes: statistics.currentQueueBytesOut,
+                totalBytesOut: statistics.totalBytesOut, now: DispatchTime.now().uptimeNanoseconds) {
+                congested(reason, statistics.currentQueueBytesOut, statistics.totalBytesOut)
+                return
+            }
+            await adaptive.adjustBitrate(report, stream: stream)
             let unhealthy: Bool
             if case .publishInsufficientBWOccured = report { unhealthy = true } else { unhealthy = false }
             let settings = await stream.videoSettings
@@ -557,7 +583,7 @@ private actor StreamingNetworkStrategy: StreamBitRateStrategy {
                 "bytesPerSecond": statistics.currentBytesOutPerSecond,
                 "queuedBytes": statistics.currentQueueBytesOut,
                 "videoBitrate": settings.bitRate])
-        case .reset: break
+        case .reset: await adaptive.adjustBitrate(report, stream: stream)
         }
     }
 }

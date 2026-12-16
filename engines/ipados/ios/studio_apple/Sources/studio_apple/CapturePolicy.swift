@@ -10,6 +10,13 @@ public enum RecordingQuality: String {
 
 public struct CapturePolicy {
     public static let fragmentSeconds: Double = 2
+    // Bound application-retained delegate data independently of logical part
+    // sizes. At the highest 24 Mbps target a two-second fragment is about 6 MB;
+    // this permits over five times that nominal size before stopping safely.
+    // Average bitrate is not an encoder-enforced maximum.
+    public static let maximumInitializationBytes = 1_048_576
+    public static let maximumFragmentBytes = 33_554_432
+    public static let maximumFragmentJournalBytes = 65_536
     public static let defaultSegmentSeconds: Double = 300
     public static let rotationBytes: Int64 = 1_700_000_000
     public static let maximumSegmentBytes: Int64 = 1_800_000_000
