@@ -82,10 +82,48 @@ jobs:
         run: |
           choco install ffmpeg --version=9.0.2 --source=https://community.chocolatey.org/api/v2/ --yes --no-progress
           if ($LASTEXITCODE -ne 0) { throw 'Pinned host FFmpeg installation failed.' }
-          $ffmpegInfo = @(& ffmpeg -version)
+          # Invoke the installed binaries directly. Chocolatey's command shims
+          # own a different PID and cannot qualify media-child cancellation.
+          $mediaBin = [IO.Path]::GetFullPath((Join-Path $env:ChocolateyInstall 'lib\ffmpeg\tools\ffmpeg\bin'))
+          function Assert-FixturePe64([string]$File) {
+            $item = Get-Item -LiteralPath $File -Force -ErrorAction Stop
+            if ($item -isnot [IO.FileInfo] -or $item.Length -lt 256) { throw 'Expected a regular native media executable.' }
+            $ancestor = $item
+            while ($null -ne $ancestor) {
+              if (($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Native fixture tools cannot contain links or junctions.' }
+              $ancestor = if ($ancestor -is [IO.DirectoryInfo]) { $ancestor.Parent } else { $ancestor.Directory }
+            }
+            $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($File))
+            try {
+              if ($reader.ReadUInt16() -ne 0x5a4d) { throw 'Missing media PE DOS header.' }
+              $reader.BaseStream.Position = 0x3c
+              $offset = $reader.ReadUInt32()
+              if ($offset -gt $reader.BaseStream.Length - 26) { throw 'Invalid media PE offset.' }
+              $reader.BaseStream.Position = $offset
+              if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) { throw 'Fixture tools must be native AMD64 images.' }
+              $reader.BaseStream.Position = $offset + 24
+              if ($reader.ReadUInt16() -ne 0x20b) { throw 'Fixture tools must be PE32+ images.' }
+            } finally { $reader.Dispose() }
+          }
+          foreach ($tool in @('ffmpeg','ffprobe')) {
+            $actual = Join-Path $mediaBin "$tool.exe"
+            Assert-FixturePe64 $actual
+            $actualHash = (Get-FileHash -LiteralPath $actual -Algorithm SHA256).Hash
+            $shim = Join-Path $env:ChocolateyInstall "bin\$tool.exe"
+            if (!(Test-Path -LiteralPath $shim -PathType Leaf) -or $actualHash -eq (Get-FileHash -LiteralPath $shim -Algorithm SHA256).Hash) { throw 'The native media executable was not distinguished from its command shim.' }
+            Write-Output "$tool native fixture SHA256: $actualHash"
+          }
+          $env:PATH = "$mediaBin;$env:PATH"
+          $mediaBin | Out-File -Append -FilePath $env:GITHUB_PATH
+          foreach ($tool in @('ffmpeg','ffprobe')) {
+            $expected = Join-Path $mediaBin "$tool.exe"
+            $resolved = (Get-Command $tool -CommandType Application -ErrorAction Stop).Source
+            if (![string]::Equals([IO.Path]::GetFullPath($resolved),$expected,[StringComparison]::OrdinalIgnoreCase)) { throw 'Media command does not resolve to the expected direct binary.' }
+          }
+          $ffmpegInfo = @(& (Join-Path $mediaBin 'ffmpeg.exe') -version)
           if ($LASTEXITCODE -ne 0 -or $ffmpegInfo[0] -notmatch '^ffmpeg version 9\.0\.2(?:[-\s]|$)') { throw 'Host FFmpeg pin mismatch.' }
           $ffmpegInfo | Write-Output
-          $ffprobeInfo = @(& ffprobe -version)
+          $ffprobeInfo = @(& (Join-Path $mediaBin 'ffprobe.exe') -version)
           if ($LASTEXITCODE -ne 0 -or $ffprobeInfo[0] -notmatch '^ffprobe version 9\.0\.2(?:[-\s]|$)') { throw 'Host FFprobe pin mismatch.' }
           $ffprobeInfo | Write-Output
       - name: Qualify shared native assets and OBS protocol
@@ -172,6 +210,7 @@ jobs:
       - name: Disable optional SDK telemetry
         run: flutter config --no-analytics
       - name: Install host-only media fixture tools
+        id: ipados_media_tools
         # Homebrew verifies its distribution; record actual host tool versions.
         # No Homebrew binary is redistributed in the iPad application.
         run: |
@@ -179,4 +218,18 @@ jobs:
           ffmpeg -version
           ffprobe -version
       - name: Qualify and compile unsigned iPadOS source
+        id: ipados_qualification
         run: bash scripts/build-ipados.sh
+      - name: Diagnose generated reference mux native exit and pipe completion
+        if: ${{ !cancelled() && steps.ipados_media_tools.outcome == 'success' }}
+        run: |
+          mkdir -p build/qa-diagnostics
+          python3 scripts/diagnose_ffmpeg_mux.py --output-directory build/qa-diagnostics/reference-mux
+      - name: Retain exact generated mux diagnostic receipt
+        if: ${{ !cancelled() && hashFiles('build/qa-diagnostics/reference-mux/receipt.json') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: studio-macos-generated-mux-diagnostic-not-app-${{ github.sha }}-${{ github.run_attempt }}
+          path: build/qa-diagnostics/reference-mux/receipt.json
+          if-no-files-found: error
+          retention-days: 7

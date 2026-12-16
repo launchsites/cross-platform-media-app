@@ -99,9 +99,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     auto open = api<int(*)(void**, const char*, const char*)>(library, "obs_open_module");
     auto init = api<bool(*)(void*)>(library, "obs_init_module");
     for (const auto* name : {L"obs-x264", L"obs-ffmpeg", L"obs-qsv11", L"obs-nvenc"}) {
-      const auto module = root / L"obs-plugins" / L"64bit" / (std::wstring(name) + L".dll");
+      const auto module = root / L"core" / name / (std::wstring(name) + L".dll");
       if (!std::filesystem::is_regular_file(module)) continue;
-      const auto moduleData = root / L"data" / L"obs-plugins" / name;
+      const auto moduleData = root / L"core" / name / L"data";
       const auto path = utf8(module.wstring()), resource = utf8(moduleData.wstring());
       void* handle = nullptr;
       if (open(&handle, path.c_str(), resource.c_str()) == 0 && handle) init(handle);
