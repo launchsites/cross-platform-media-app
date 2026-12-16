@@ -452,9 +452,10 @@ final class PcmTimelineExporter {
     MediaCancellation? cancellation,
   ) async {
     double? first;
-    Map<String, String>? stream, lastPacket;
+    Map<String, String>? stream, firstPacket, lastPacket;
     String? format;
     var packetSkips = false, interiorDiscard = false;
+    var interiorSkips = false, contiguousPackets = true, uniformPackets = true;
     int sideValue(Map<String, String> fields, String name) =>
         int.tryParse(fields[name] ?? '') ?? 0;
     await tools.run(
@@ -502,7 +503,25 @@ final class PcmTimelineExporter {
               sideValue(lastPacket!, 'discard_padding') != 0) {
             interiorDiscard = true;
           }
-          packetSkips |= sideValue(fields, 'skip_samples') != 0;
+          final skip = sideValue(fields, 'skip_samples');
+          if (firstPacket == null) {
+            firstPacket = fields;
+          } else {
+            interiorSkips |= skip != 0;
+            final previousPts = int.tryParse(lastPacket!['pts'] ?? '');
+            final previousDuration = int.tryParse(
+              lastPacket!['duration'] ?? '',
+            );
+            final currentPts = int.tryParse(fields['pts'] ?? '');
+            contiguousPackets &=
+                previousPts != null &&
+                previousDuration != null &&
+                currentPts != null &&
+                previousPts + previousDuration == currentPts;
+            uniformPackets &=
+                lastPacket!['duration'] == firstPacket!['duration'];
+          }
+          packetSkips |= skip != 0;
           lastPacket = fields;
         } else if (line.startsWith('stream|')) {
           stream = fields;
@@ -531,6 +550,58 @@ final class PcmTimelineExporter {
     final lastPts = int.tryParse(packet['pts'] ?? '');
     final lastDuration = int.tryParse(packet['duration'] ?? '');
     final discard = sideValue(packet, 'discard_padding');
+    // Older MOV demuxers expose a partial final AAC packet's true duration,
+    // but do not attach discard-padding side data. The decoder then emits a
+    // whole AAC block. Clip only a demonstrably primed, contiguous AAC-LC track
+    // whose partial final packet agrees exactly with the declared track end.
+    // Copy-split tracks have no genuine initial priming and retain their tails.
+    final firstInfo = firstPacket ?? const <String, String>{};
+    final firstPacketPts = int.tryParse(firstInfo['pts'] ?? '');
+    final firstPacketDuration = int.tryParse(firstInfo['duration'] ?? '');
+    final initialSkip = sideValue(firstInfo, 'skip_samples');
+    if (format?.split(',').contains('mov') == true &&
+        info['codec_name'] == 'aac' &&
+        info['profile'] == 'LC' &&
+        !interiorSkips &&
+        !interiorDiscard &&
+        contiguousPackets &&
+        uniformPackets &&
+        rate != null &&
+        rate > 0 &&
+        numerator != null &&
+        numerator > 0 &&
+        denominator != null &&
+        denominator > 0 &&
+        start != null &&
+        start >= 0 &&
+        duration != null &&
+        duration > 0 &&
+        firstPacketPts != null &&
+        firstPacketDuration != null &&
+        firstPacketDuration > 0 &&
+        initialSkip > 0 &&
+        initialSkip <= 16384 &&
+        lastPts != null &&
+        lastDuration != null &&
+        lastDuration > 0 &&
+        lastDuration < firstPacketDuration &&
+        lastPts + lastDuration == start + duration &&
+        firstPacketPts * numerator * rate + initialSkip * denominator ==
+            start * numerator * rate) {
+      final nominalNumerator = firstPacketDuration * numerator * rate;
+      final paddingNumerator =
+          (firstPacketDuration - lastDuration) * numerator * rate;
+      if (nominalNumerator % denominator == 0 &&
+          paddingNumerator % denominator == 0 &&
+          {960, 1024}.contains(nominalNumerator ~/ denominator) &&
+          (discard == 0 || discard == paddingNumerator ~/ denominator) &&
+          (first! - start * numerator / denominator).abs() <= 1 / rate) {
+        return _AudioDecodePlan(
+          first!,
+          endPts: (start + duration) * numerator / denominator,
+        );
+      }
+    }
     if (format?.split(',').contains('mov') == true &&
         info['codec_name'] == 'aac' &&
         info['profile'] == 'LC' &&
@@ -561,6 +632,7 @@ final class PcmTimelineExporter {
         return _AudioDecodePlan(
           first!,
           endPts: (start + duration) * secondsPerTick,
+          recoverMovTail: true,
         );
       }
     }
@@ -569,13 +641,19 @@ final class PcmTimelineExporter {
 }
 
 final class _AudioDecodePlan {
-  const _AudioDecodePlan(this.firstPts, {this.endPts});
+  const _AudioDecodePlan(
+    this.firstPts, {
+    this.endPts,
+    this.recoverMovTail = false,
+  });
   final double firstPts;
   final double? endPts;
-  bool get recoverMovTail => endPts != null;
+  final bool recoverMovTail;
   String get manualTrim => endPts == null
       ? ''
-      : 'atrim=start=${firstPts.toStringAsFixed(9)}:end=${endPts!.toStringAsFixed(9)},';
+      : recoverMovTail
+      ? 'atrim=start=${firstPts.toStringAsFixed(9)}:end=${endPts!.toStringAsFixed(9)},'
+      : 'atrim=end=${endPts!.toStringAsFixed(9)},';
 }
 
 Uint8List _header(int rate, int channels, int dataBytes) {

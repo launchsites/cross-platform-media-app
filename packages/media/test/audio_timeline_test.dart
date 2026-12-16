@@ -267,6 +267,64 @@ void main() {
       );
       final stream = (probe['streams'] as List).single as Map;
       expect(stream['duration_ts'], 64176); // 1.087s tone + 0.25s delay.
+      expect(stream['start_pts'], 0);
+      expect(packets.first['pts'], -1024);
+      expect(packets.first['duration'], 1024);
+      expect(firstSideData.single['skip_samples'], 1024);
+      expect(packets.last['pts'], 63488);
+      expect(packets.last['duration'], 688);
+      expect(
+        (packets.last['pts'] as int) + (packets.last['duration'] as int),
+        (stream['start_pts'] as int) + (stream['duration_ts'] as int),
+      );
+      // Real-codec control: retain the complete decoded AAC blocks but remove
+      // only initial priming by presentation timestamp. This exposes the336
+      // genuine final padding samples even on newer demuxers which auto-trim.
+      final untrimmed = File(
+        p.join(directory.path, 'independent-aac-full-blocks.pcm'),
+      );
+      await _run('ffmpeg', [
+        '-nostdin',
+        '-v',
+        'error',
+        '-copyts',
+        '-flags2:a',
+        '+skip_manual',
+        '-i',
+        independent,
+        '-map',
+        '0:a:0',
+        '-af',
+        'atrim=start=0',
+        '-ac',
+        '1',
+        '-ar',
+        '48000',
+        '-c:a',
+        'pcm_s16le',
+        '-f',
+        's16le',
+        untrimmed.path,
+      ]);
+      final fullBlocks = ByteData.sublistView(await untrimmed.readAsBytes());
+      expect(fullBlocks.lengthInBytes ~/ 2, 64512);
+      var nonzeroPadding = 0;
+      for (var frame = 64176; frame < 64512; frame++) {
+        if (fullBlocks.getInt16(frame * 2, Endian.little) != 0)
+          nonzeroPadding++;
+      }
+      expect(nonzeroPadding, greaterThan(0));
+      print(
+        jsonEncode({
+          'fixture':
+              'independent AAC LC with genuine priming and partial final packet',
+          'logicalFrames': 64176,
+          'decodedWholeBlockFrames': 64512,
+          'paddingFrames': 336,
+          'nonzeroPaddingFrames': nonzeroPadding,
+        }),
+      );
+
       expect(
         packets.last['duration'],
         lessThan(1024),
