@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:studio_app/main.dart';
@@ -13,7 +14,13 @@ Future<WorkspaceController> mountShell(
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
-  final controller = WorkspaceController()..loading = false;
+  final support = (await tester.runAsync(
+    () => Directory.systemTemp.createTemp('studio-widget-support-'),
+  ))!;
+  addTearDown(() => support.delete(recursive: true));
+  final controller = WorkspaceController()
+    ..support = support
+    ..loading = false;
   addTearDown(controller.dispose);
   await tester.pumpWidget(
     MaterialApp(
@@ -47,6 +54,22 @@ Future<void> navigate(WidgetTester tester, String destination) async {
 }
 
 void main() {
+  testWidgets(
+    'empty shell initializes its recording folder without runtime services',
+    (tester) async {
+      final controller = await mountShell(tester);
+      expect(
+        controller.recordingRoot.path,
+        Directory(
+          '${controller.support.path}${Platform.pathSeparator}recordings',
+        ).path,
+      );
+      expect(controller.database, isNull);
+      expect(controller.recorder, isNull);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'four destinations expose real empty states without sample footage',
     (tester) async {
