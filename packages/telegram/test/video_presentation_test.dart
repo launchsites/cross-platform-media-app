@@ -27,6 +27,7 @@ void main() {
     account = await openTestAccount(host, TestSecrets());
     accounts.add(account);
     provider = TelegramStorageProvider(
+      newPublicationVersion: 1,
       id: 'sender',
       account: account,
       chatId: -100100,
@@ -109,6 +110,7 @@ void main() {
       final peerAccount = await openTestAccount(peer, TestSecrets());
       accounts.add(peerAccount);
       final receiver = TelegramStorageProvider(
+        newPublicationVersion: 1,
         id: 'receiver',
         account: peerAccount,
         chatId: -100100,
@@ -151,6 +153,7 @@ void main() {
       final peerAccount = await openTestAccount(peer, TestSecrets());
       accounts.add(peerAccount);
       final receiver = TelegramStorageProvider(
+        newPublicationVersion: 1,
         id: 'receiver',
         account: peerAccount,
         chatId: -100100,
@@ -233,6 +236,7 @@ void main() {
         'messageVideo',
       );
       final reopened = TelegramStorageProvider(
+        newPublicationVersion: 1,
         id: provider.id,
         account: account,
         chatId: -100100,

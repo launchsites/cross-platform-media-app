@@ -23,6 +23,7 @@ void main() {
     account = await openTestAccount(host, TestSecrets());
     accounts.add(account);
     provider = TelegramStorageProvider(
+      newPublicationVersion: 1,
       id: 'sender-workspace',
       account: account,
       chatId: -100100,
@@ -65,6 +66,7 @@ void main() {
     return (
       host: peer,
       provider: TelegramStorageProvider(
+        newPublicationVersion: 1,
         id: name,
         account: peerAccount,
         chatId: -100100,
@@ -276,6 +278,7 @@ void main() {
       );
       accounts.add(receiverAccount);
       final receiver = TelegramStorageProvider(
+        newPublicationVersion: 1,
         id: 'independent-receiver-workspace',
         account: receiverAccount,
         chatId: -100100,
@@ -317,6 +320,7 @@ void main() {
       );
       expect(host.cloud.messages, hasLength(1));
       final reopened = TelegramStorageProvider(
+        newPublicationVersion: 1,
         id: 'sender-workspace',
         account: account,
         chatId: -100100,
@@ -355,6 +359,7 @@ void main() {
       );
       accounts.add(receiverAccount);
       final receiver = TelegramStorageProvider(
+        newPublicationVersion: 1,
         id: 'receiver',
         account: receiverAccount,
         chatId: -100100,
@@ -387,6 +392,7 @@ void main() {
       );
       accounts.add(receiverAccount);
       final receiver = TelegramStorageProvider(
+        newPublicationVersion: 1,
         id: 'receiver',
         account: receiverAccount,
         chatId: -100100,
@@ -722,6 +728,7 @@ void main() {
       );
       accounts.add(receiverAccount);
       final receiver = TelegramStorageProvider(
+        newPublicationVersion: 1,
         id: 'receiver',
         account: receiverAccount,
         chatId: -100100,
@@ -871,6 +878,7 @@ void main() {
       );
       accounts.add(receiverAccount);
       final receiver = TelegramStorageProvider(
+        newPublicationVersion: 1,
         id: 'receiver',
         account: receiverAccount,
         chatId: -100100,

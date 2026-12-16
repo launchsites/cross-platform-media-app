@@ -1,0 +1,692 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
+import 'package:studio_storage/studio_storage.dart';
+import 'package:studio_telegram/studio_telegram.dart';
+import 'package:test/test.dart';
+
+import 'support.dart';
+
+// Synthetic protocol peers exercise real files/durable journals, not real codecs
+// or a live Telegram service. Media qualification is owned by the native suite.
+void main() {
+  late Directory root;
+  late TestTdHost host;
+  late TelegramAccount account;
+  late File source;
+  final accounts = <TelegramAccount>[];
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('studio-publication-v2-');
+    host = TestTdHost(Directory(p.join(root.path, 'sender')));
+    account = await openTestAccount(host, TestSecrets());
+    accounts.add(account);
+    source = await File(
+      p.join(root.path, 'synthetic.mp4'),
+    ).writeAsBytes(List.generate(8193, (i) => i % 251));
+  });
+  tearDown(() async {
+    for (final a in accounts.reversed) {
+      await a.close();
+    }
+    accounts.clear();
+    await root.delete(recursive: true);
+  });
+  TelegramStorageProvider provider({
+    int budget = 16 * 1024 * 1024,
+    int version = 2,
+    Duration timeout = const Duration(seconds: 2),
+  }) => TelegramStorageProvider(
+    id: 'sender',
+    account: account,
+    chatId: -100100,
+    workDirectory: Directory(p.join(root.path, 'work')),
+    maximumScanBytes: budget,
+    newPublicationVersion: version,
+    operationTimeout: timeout,
+  );
+  Future<Map<String, Object?>> facts({
+    bool video = true,
+    int padding = 0,
+  }) async => {
+    'schemaVersion': 1,
+    'kind': 'sharedFile',
+    'displayName': 'Test 🎥 clip.mp4',
+    if (padding > 0) 'padding': 'a' * padding,
+    if (video)
+      telegramVideoPresentationKey: TelegramVideoPresentation(
+        sourceBytes: await source.length(),
+        sourceSha256: await sha256File(source),
+        width: 64,
+        height: 48,
+        durationSeconds: 1,
+      ).toJson(),
+  };
+  Future<RemoteFile> upload({
+    TelegramStorageProvider? target,
+    String key = 'shared/🎥 clip.mp4',
+    bool video = true,
+    CancellationToken? token,
+    int padding = 0,
+  }) async => (target ?? provider()).upload(
+    sourcePath: source.path,
+    key: key,
+    cancellation: token ?? CancellationToken(),
+    onProgress: (_) {},
+    metadata: await facts(video: video, padding: padding),
+  );
+  Map getCaption(Map message) => (message['content'] as Map)['caption'] as Map;
+  Map getMedia(Map message) {
+    final c = message['content'] as Map;
+    return c[c['@type'] == 'messageVideo' ? 'video' : 'document'] as Map;
+  }
+
+  int getFileId(Map message) {
+    final c = message['content'] as Map;
+    final m = getMedia(message);
+    return (m[c['@type'] == 'messageVideo' ? 'video' : 'document'] as Map)['id']
+        as int;
+  }
+
+  List<Map<String, Object?>> sends() =>
+      host.requests.where((r) => r['@type'] == 'sendMessage').toList();
+  Future<TelegramStorageProvider> receiver({
+    int budget = 16 * 1024 * 1024,
+    void Function(TestTdHost)? configure,
+  }) async {
+    final peer = TestTdHost(
+      Directory(p.join(root.path, 'reader-${accounts.length}')),
+      cloud: host.cloud,
+    )..readOnly = true;
+    configure?.call(peer);
+    final a = await openTestAccount(peer, TestSecrets());
+    accounts.add(a);
+    return TelegramStorageProvider(
+      id: 'reader',
+      account: a,
+      chatId: -100100,
+      workDirectory: Directory(
+        p.join(root.path, 'reader-work-${accounts.length}'),
+      ),
+      maximumScanBytes: budget,
+    );
+  }
+
+  File planFile() => Directory(p.join(root.path, 'work'))
+      .listSync()
+      .whereType<File>()
+      .singleWhere((f) => p.basename(f.path).startsWith('Publication-'));
+  Future<void> mutateIndex(void Function(Map<String, dynamic>) mutate) async {
+    final index = host.cloud.messages.values.first;
+    final id = getFileId(index);
+    final body =
+        jsonDecode(utf8.decode(host.cloud.bytes[id]!)) as Map<String, dynamic>;
+    mutate(body);
+    host.cloud.bytes[id] = utf8.encode(jsonEncode(body));
+    ((getMedia(index)['document']) as Map)['size'] =
+        host.cloud.bytes[id]!.length;
+  }
+
+  for (final video in [false, true]) {
+    test(
+      'v2 sends JSON first and ${video ? 'video' : 'document'} with only a private details link',
+      () async {
+        final remote = await upload(video: video);
+        final messages = host.cloud.messages.values.toList();
+        expect(messages, hasLength(2));
+        expect((messages.first['content'] as Map)['@type'], 'messageDocument');
+        expect(getMedia(messages.first)['file_name'], 'StudioDetails.json');
+        expect(
+          getCaption(messages.first),
+          containsPair('text', 'File details'),
+        );
+        expect(getCaption(messages.first)['entities'], isEmpty);
+        expect(
+          (messages.last['content'] as Map)['@type'],
+          video ? 'messageVideo' : 'messageDocument',
+        );
+        expect(getCaption(messages.last)['text'], 'File details');
+        final entity =
+            (getCaption(messages.last)['entities'] as List).single as Map;
+        expect(entity['@type'], 'textEntity');
+        expect(entity['offset'], 0);
+        expect(entity['length'], 12);
+        expect(
+          (entity['type'] as Map)['url'],
+          endsWith('/${messages.first['id']}'),
+        );
+        expect(getMedia(messages.last)['file_name'], '🎥 clip.mp4');
+        final body =
+            jsonDecode(
+                  utf8.decode(host.cloud.bytes[getFileId(messages.first)]!),
+                )
+                as Map;
+        expect(body['schemaVersion'], 2);
+        expect(body['token'], matches(r'^[a-f0-9]{64}$'));
+        expect((body['telegram'] as Map).containsKey('messageId'), isFalse);
+        expect((body['file'] as Map)['sha256'], remote.sha256);
+        expect(
+          (body['file'] as Map)['metadata'],
+          isNot(contains(telegramVideoPresentationKey)),
+        );
+        final reader = await receiver();
+        final listed = await reader.list().toList();
+        expect(listed.single.sha256, remote.sha256);
+        final output = File(p.join(root.path, 'download.mp4'));
+        await reader.download(
+          key: remote.key,
+          destinationPath: output.path,
+          cancellation: CancellationToken(),
+          onProgress: (_) {},
+        );
+        expect(await output.readAsBytes(), await source.readAsBytes());
+        expect(
+          host.requests.any((r) => r['@type'] == 'deleteMessages'),
+          isFalse,
+        );
+      },
+    );
+  }
+
+  test(
+    'completed publication retry keeps canonical JSON, time and message count',
+    () async {
+      final original = await upload();
+      final before = await planFile().readAsString();
+      final bytes = host.cloud.bytes.values
+          .map((b) => List<int>.from(b))
+          .toList();
+      final again = await upload();
+      expect(again.createdUtc, original.createdUtc);
+      expect(sends(), hasLength(2));
+      expect(await planFile().readAsString(), before);
+      expect(host.cloud.bytes.values.toList(), bytes);
+    },
+  );
+
+  test(
+    'index-only publication stays hidden and resumes after edit permission returns',
+    () async {
+      host.denyEdit = true;
+      await expectLater(
+        upload(),
+        throwsA(
+          isA<ProviderFailure>().having((e) => e.retryable, 'retryable', true),
+        ),
+      );
+      expect(sends(), hasLength(1));
+      expect(await (await receiver()).list().toList(), isEmpty);
+      host.denyEdit = false;
+      await upload();
+      expect(sends(), hasLength(2));
+      expect(await (await receiver()).list().toList(), hasLength(1));
+    },
+  );
+
+  test(
+    'link permission failure sends no media and resumes without duplicating index',
+    () async {
+      host.denyLink = true;
+      await expectLater(upload(), throwsA(isA<ProviderFailure>()));
+      expect(sends(), hasLength(1));
+      host.denyLink = false;
+      await upload();
+      expect(sends(), hasLength(2));
+    },
+  );
+
+  test(
+    'lost edit acknowledgement is reconciled from known clean caption',
+    () async {
+      host.lostEditAcknowledgementOnce = true;
+      await upload();
+      expect(sends(), hasLength(2));
+      expect(
+        host.requests.where((r) => r['@type'] == 'editMessageCaption'),
+        hasLength(1),
+      );
+      await upload();
+      expect(sends(), hasLength(2));
+    },
+  );
+
+  test(
+    'failed edit preserves provisional message and retries only its caption',
+    () async {
+      host.failEditOnce = true;
+      await expectLater(upload(), throwsA(isA<ProviderFailure>()));
+      expect(sends(), hasLength(1));
+      expect(
+        getCaption(host.cloud.messages.values.single)['text'],
+        startsWith('Studio index v2 '),
+      );
+      await upload();
+      expect(sends(), hasLength(2));
+    },
+  );
+
+  test(
+    'manual index caption is never overwritten and no media is sent',
+    () async {
+      host.denyEdit = true;
+      await expectLater(upload(), throwsA(isA<ProviderFailure>()));
+      final message = host.cloud.messages.values.single;
+      getCaption(message)['text'] = 'My own annotation';
+      message['edit_date'] = 123;
+      host.denyEdit = false;
+      await expectLater(upload(), throwsA(isA<ProviderFailure>()));
+      expect(getCaption(message)['text'], 'My own annotation');
+      expect(sends(), hasLength(1));
+    },
+  );
+
+  test('cancel after acknowledged index resumes from durable proof', () async {
+    final cancellation = CancellationToken();
+    host.beforeRequest = (request) {
+      if (request['@type'] == 'getMessageProperties') cancellation.cancel();
+    };
+    await expectLater(
+      upload(token: cancellation),
+      throwsA(isA<TransferCancellation>()),
+    );
+    expect(sends(), hasLength(1));
+    host.beforeRequest = null;
+    await upload();
+    expect(sends(), hasLength(2));
+  });
+
+  test(
+    'source mutation while JSON is pending cannot upload changed media',
+    () async {
+      host.denyEdit = true;
+      await expectLater(upload(), throwsA(isA<ProviderFailure>()));
+      final before = await source.readAsBytes();
+      host.denyEdit = false;
+      host.beforeRequest = (request) {
+        if (request['@type'] == 'editMessageCaption')
+          source.writeAsBytesSync(List.filled(before.length, 7));
+      };
+      await expectLater(upload(), throwsA(isA<ProviderFailure>()));
+      expect(sends(), hasLength(1));
+      expect(await source.exists(), true);
+    },
+  );
+
+  test(
+    'foreign reader never edits or adopts incomplete v2 publication',
+    () async {
+      host.denyEdit = true;
+      await expectLater(upload(), throwsA(isA<ProviderFailure>()));
+      final peer = TestTdHost(
+        Directory(p.join(root.path, 'foreign')),
+        cloud: host.cloud,
+      );
+      final a = await openTestAccount(peer, TestSecrets());
+      accounts.add(a);
+      final foreign = TelegramStorageProvider(
+        id: 'foreign',
+        account: a,
+        chatId: -100100,
+        workDirectory: Directory(p.join(root.path, 'foreign-work')),
+      );
+      await expectLater(
+        upload(target: foreign),
+        throwsA(isA<ProviderFailure>()),
+      );
+      expect(
+        peer.requests.where(
+          (r) => {'sendMessage', 'editMessageCaption'}.contains(r['@type']),
+        ),
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'conflicting linked media excludes entry rather than picking first',
+    () async {
+      await upload();
+      final media = host.cloud.messages.values.last;
+      final copy = Map<String, Object?>.from(
+        jsonDecode(jsonEncode(media)) as Map,
+      );
+      copy['id'] = host.cloud.nextMessageId++;
+      host.cloud.messages[copy['id'] as int] = copy;
+      final errors = <Object>[];
+      final listed = await (await receiver()).list().handleError((Object e) {
+        errors.add(e);
+      }).toList();
+      expect(listed, isEmpty);
+      expect(errors, isNotEmpty);
+    },
+  );
+
+  for (final corruption in [
+    'token',
+    'chat',
+    'type',
+    'hint',
+    'offset',
+    'link',
+    'unique',
+    'bytes',
+  ]) {
+    test('v2 reader rejects forged $corruption binding', () async {
+      await upload();
+      final media = host.cloud.messages.values.last;
+      if (corruption == 'token') {
+        await mutateIndex((b) => b['token'] = '0' * 64);
+      }
+      if (corruption == 'chat') {
+        await mutateIndex((b) => (b['telegram'] as Map)['chatId'] = -999);
+      }
+      if (corruption == 'type') {
+        await mutateIndex(
+          (b) => (b['telegram'] as Map)['mediaType'] = 'document',
+        );
+      }
+      if (corruption == 'hint') {
+        await mutateIndex(
+          (b) =>
+              ((b['file'] as Map)['metadata']
+                      as Map)[telegramVideoPresentationKey] =
+                  {},
+        );
+      }
+      final entity = (getCaption(media)['entities'] as List).single as Map;
+      if (corruption == 'offset') entity['offset'] = 1;
+      if (corruption == 'link')
+        (entity['type'] as Map)['url'] = 'https://t.me/c/100100/999999';
+      if (corruption == 'bytes') {
+        await mutateIndex(
+          (b) => (b['file'] as Map)['bytes'] = (b['file'] as Map)['bytes'] + 1,
+        );
+      }
+      final reader = await receiver(
+        configure: (peer) {
+          if (corruption == 'unique') {
+            final file = Map<String, Object?>.from(
+              jsonDecode(jsonEncode(getMedia(media)['video'])) as Map,
+            );
+            (file['remote'] as Map)['unique_id'] = '';
+            peer.files[getFileId(media)] = file;
+          }
+        },
+      );
+      final listed = await reader.list().handleError((Object _) {}).toList();
+      expect(listed, isEmpty);
+    });
+  }
+
+  for (final index in [true, false]) {
+    test(
+      'lost ${index ? 'index' : 'media'} acknowledgement resumes without a second dispatch',
+      () async {
+        host.pauseIndexAcknowledgement = index;
+        host.pauseMediaAcknowledgement = !index;
+        final short = provider(timeout: const Duration(milliseconds: 350));
+        await expectLater(
+          upload(target: short),
+          throwsA(isA<ProviderFailure>()),
+        );
+        expect(sends(), hasLength(index ? 1 : 2));
+        host.pauseIndexAcknowledgement = false;
+        host.pauseMediaAcknowledgement = false;
+        await upload();
+        expect(sends(), hasLength(2));
+        expect(await (await receiver()).list().toList(), hasLength(1));
+      },
+    );
+  }
+
+  test(
+    'crash after edit before clean checkpoint recognizes known clean JSON without re-edit',
+    () async {
+      final cancellation = CancellationToken();
+      host.beforeRequest = (q) {
+        if (q['@type'] == 'editMessageCaption') cancellation.cancel();
+      };
+      await expectLater(
+        upload(token: cancellation),
+        throwsA(isA<TransferCancellation>()),
+      );
+      expect(sends(), hasLength(1));
+      final plan = jsonDecode(await planFile().readAsString()) as Map;
+      expect(plan['indexCaptionCleaned'], false);
+      expect(
+        getCaption(host.cloud.messages.values.single)['text'],
+        'File details',
+      );
+      host.beforeRequest = null;
+      await upload();
+      expect(sends(), hasLength(2));
+      expect(
+        host.requests.where((q) => q['@type'] == 'editMessageCaption'),
+        hasLength(1),
+      );
+    },
+  );
+
+  test(
+    'ambiguous media never reconciles generic File details text with wrong link',
+    () async {
+      host.pauseMediaAcknowledgement = true;
+      await expectLater(
+        upload(target: provider(timeout: const Duration(milliseconds: 350))),
+        throwsA(isA<ProviderFailure>()),
+      );
+      final media = host.cloud.messages.values.last;
+      final entity = (getCaption(media)['entities'] as List).single as Map;
+      (entity['type'] as Map)['url'] = 'https://t.me/c/100100/999999';
+      host.pauseMediaAcknowledgement = false;
+      await expectLater(upload(), throwsA(isA<ProviderFailure>()));
+      expect(sends(), hasLength(2));
+    },
+  );
+
+  test(
+    'old v1 orphan and journals resume with default v2 without editing history',
+    () async {
+      host.failIndexSendOnce = true;
+      await expectLater(
+        upload(target: provider(version: 1)),
+        throwsA(isA<ProviderFailure>()),
+      );
+      expect(sends(), hasLength(2));
+      final first = jsonEncode(host.cloud.messages.values.single);
+      await upload();
+      expect(sends(), hasLength(3));
+      expect(jsonEncode(host.cloud.messages.values.first), first);
+      expect(
+        host.requests.where((q) => q['@type'] == 'editMessageCaption'),
+        isEmpty,
+      );
+      expect(
+        getCaption(host.cloud.messages.values.last)['text'],
+        startsWith('Studio index v1 '),
+      );
+    },
+  );
+
+  test(
+    'interleaved publishers bind each media to its own confirmed JSON post',
+    () async {
+      final peer = TestTdHost(
+        Directory(p.join(root.path, 'publisher2')),
+        cloud: host.cloud,
+      );
+      final a = await openTestAccount(peer, TestSecrets());
+      accounts.add(a);
+      final second = TelegramStorageProvider(
+        id: 'second',
+        account: a,
+        chatId: -100100,
+        workDirectory: Directory(p.join(root.path, 'publisher2-work')),
+      );
+      await Future.wait([
+        upload(key: 'first/clip.mp4'),
+        upload(target: second, key: 'second/clip.mp4'),
+      ]);
+      final messages = host.cloud.messages.values.toList();
+      expect(messages, hasLength(4));
+      final indexes = messages
+          .where((m) => (getCaption(m)['entities'] as List).isEmpty)
+          .toList();
+      final media = messages
+          .where((m) => (getCaption(m)['entities'] as List).isNotEmpty)
+          .toList();
+      final urls = media
+          .map(
+            (m) =>
+                ((((getCaption(m)['entities'] as List).single as Map)['type']
+                    as Map)['url']),
+          )
+          .toSet();
+      expect(urls, hasLength(2));
+      expect(urls, indexes.map((m) => 'https://t.me/c/100/${m['id']}').toSet());
+      expect(await (await receiver()).list().toList(), hasLength(2));
+    },
+  );
+
+  test(
+    'raw aggregate budget aborts complete legacy scan before publishing partial library',
+    () async {
+      for (var i = 0; i < 3; i++) {
+        await upload(
+          target: provider(version: 1),
+          key: 'legacy/part$i.mp4',
+          padding: 400,
+          video: false,
+        );
+      }
+      final generous = await receiver();
+      expect(await generous.list().toList(), hasLength(3));
+      final limited = await receiver(budget: 1024);
+      final result = <RemoteFile>[], errors = <Object>[];
+      await limited
+          .list()
+          .handleError((Object e) {
+            errors.add(e);
+          })
+          .forEach(result.add);
+      expect(result, isEmpty);
+      expect(
+        errors.single,
+        isA<ProviderFailure>().having((e) => e.retryable, 'retryable', true),
+      );
+      final incomplete = await RemoteRecordingIndex(limited).scan();
+      expect(incomplete.destinationAvailable, false);
+      expect(incomplete.sharedFiles, isEmpty);
+      expect(await generous.list().toList(), hasLength(3));
+      expect(await source.length(), 8193);
+      expect(host.cloud.messages, hasLength(6));
+    },
+  );
+
+  test(
+    'v2 downloaded media must match full JSON SHA before publication locally',
+    () async {
+      await upload();
+      final media = host.cloud.messages.values.last;
+      final id = getFileId(media);
+      host.cloud.bytes[id] = List.filled(host.cloud.bytes[id]!.length, 9);
+      final reader = await receiver();
+      final output = File(p.join(root.path, 'corrupted.mp4'));
+      await expectLater(
+        reader.download(
+          key: 'shared/🎥 clip.mp4',
+          destinationPath: output.path,
+          cancellation: CancellationToken(),
+          onProgress: (_) {},
+        ),
+        throwsA(isA<ProviderFailure>()),
+      );
+      expect(await output.exists(), false);
+      expect(await source.length(), 8193);
+    },
+  );
+
+  test(
+    'symlink publication plan is refused without changing channel content',
+    () async {
+      host.denyEdit = true;
+      await expectLater(upload(), throwsA(isA<ProviderFailure>()));
+      final file = planFile();
+      final copy = File(p.join(root.path, 'plan-copy.json'));
+      await file.copy(copy.path);
+      await file.delete();
+      await Link(file.path).create(copy.path);
+      host.denyEdit = false;
+      await expectLater(upload(), throwsA(isA<ProviderFailure>()));
+      expect(sends(), hasLength(1));
+      expect(await copy.exists(), true);
+    },
+  );
+
+  test(
+    'local v2 canonical metadata cannot be reinterpreted on retry',
+    () async {
+      host.denyEdit = true;
+      await expectLater(upload(), throwsA(isA<ProviderFailure>()));
+      host.denyEdit = false;
+      await expectLater(upload(padding: 5), throwsA(isA<ProviderFailure>()));
+      expect(sends(), hasLength(1));
+      expect(
+        host.requests.where((q) => q['@type'] == 'editMessageCaption'),
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'native unique ID cannot change between discovery and download',
+    () async {
+      await upload();
+      final media = host.cloud.messages.values.last;
+      final id = getFileId(media);
+      final reader = await receiver(
+        configure: (peer) {
+          peer.beforeRequest = (q) {
+            if (q['@type'] == 'getFile' && q['file_id'] == id) {
+              final file = Map<String, Object?>.from(
+                jsonDecode(jsonEncode(getMedia(media)['video'])) as Map,
+              );
+              (file['remote'] as Map)['unique_id'] = 'changed-native-identity';
+              peer.files[id] = file;
+            }
+          };
+        },
+      );
+      final output = File(p.join(root.path, 'identity-changed.mp4'));
+      await expectLater(
+        reader.download(
+          key: 'shared/🎥 clip.mp4',
+          destinationPath: output.path,
+          cancellation: CancellationToken(),
+          onProgress: (_) {},
+        ),
+        throwsA(isA<ProviderFailure>()),
+      );
+      expect(await output.exists(), false);
+    },
+  );
+
+  test('aggregate budget counts duplicate v2 index payloads', () async {
+    await upload(padding: 400);
+    final original = host.cloud.messages.values.first;
+    final copy = Map<String, Object?>.from(
+      jsonDecode(jsonEncode(original)) as Map,
+    );
+    copy['id'] = host.cloud.nextMessageId++;
+    host.cloud.messages[copy['id'] as int] = copy;
+    final size = host.cloud.bytes[getFileId(original)]!.length;
+    final limited = await receiver(budget: size + 20 < 1024 ? 1024 : size + 20);
+    await expectLater(
+      limited.list().toList(),
+      throwsA(
+        isA<ProviderFailure>().having((e) => e.retryable, 'retryable', true),
+      ),
+    );
+  });
+}

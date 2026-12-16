@@ -42,6 +42,9 @@ final class TestTdHost implements TdJsonTransport {
   String state = 'authorizationStateWaitTdlibParameters';
   bool closed = false, readOnly = false, publicChannel = false;
   bool protectedChannel = false;
+  bool denyEdit = false, denyLink = false;
+  bool failEditOnce = false, lostEditAcknowledgementOnce = false;
+  bool pauseIndexAcknowledgement = false, pauseMediaAcknowledgement = false;
   List<Map<String, Object?>> sponsored = [];
   bool failIndexSendOnce = false, pauseFinalAcknowledgement = false;
   bool reuseGeneratedFiles = false, failNextDocumentSend = false;
@@ -173,6 +176,99 @@ final class TestTdHost implements TdJsonTransport {
             'message': 'MESSAGE_NOT_FOUND',
           };
         return _localMessage(message);
+      case 'getMessageProperties':
+        final message = cloud.messages[q['message_id']];
+        if (message == null || message['chat_id'] != q['chat_id']) {
+          return {
+            '@type': 'error',
+            'code': 404,
+            'message': 'MESSAGE_NOT_FOUND',
+          };
+        }
+        return {
+          '@type': 'messageProperties',
+          'can_get_link': !denyLink,
+          'can_be_edited':
+              !denyEdit &&
+              !readOnly &&
+              cloud.owners[message['id']] == directory.absolute.path,
+        };
+      case 'getMessageLink':
+        final message = cloud.messages[q['message_id']];
+        if (message == null || message['chat_id'] != q['chat_id']) {
+          return {
+            '@type': 'error',
+            'code': 404,
+            'message': 'MESSAGE_NOT_FOUND',
+          };
+        }
+        if (denyLink)
+          return {'@type': 'error', 'code': 403, 'message': 'TEST_LINK_DENIED'};
+        if (q['media_timestamp'] != 0 ||
+            q['checklist_task_id'] != 0 ||
+            q['poll_option_id'] != '' ||
+            q['for_album'] != false ||
+            q['in_message_thread'] != false) {
+          return {
+            '@type': 'error',
+            'code': 400,
+            'message': 'TEST_LINK_FIELDS_INVALID',
+          };
+        }
+        final chat = (q['chat_id'] as int).abs().toString();
+        final privateId = chat.startsWith('100') ? chat.substring(3) : chat;
+        return {
+          '@type': 'messageLink',
+          'link': 'https://t.me/c/$privateId/${message['id']}',
+          'is_public': false,
+        };
+      case 'editMessageCaption':
+        final message = cloud.messages[q['message_id']];
+        if (message == null || message['chat_id'] != q['chat_id']) {
+          return {
+            '@type': 'error',
+            'code': 404,
+            'message': 'MESSAGE_NOT_FOUND',
+          };
+        }
+        if (denyEdit ||
+            readOnly ||
+            cloud.owners[message['id']] != directory.absolute.path) {
+          return {'@type': 'error', 'code': 403, 'message': 'TEST_EDIT_DENIED'};
+        }
+        if (failEditOnce) {
+          failEditOnce = false;
+          return {
+            '@type': 'error',
+            'code': 500,
+            'message': 'TEST_EDIT_FAILED_BEFORE_CHANGE',
+          };
+        }
+        if (q['reply_markup'] != null ||
+            q['show_caption_above_media'] != false ||
+            q['caption'] is! Map) {
+          return {
+            '@type': 'error',
+            'code': 400,
+            'message': 'TEST_EDIT_FIELDS_INVALID',
+          };
+        }
+        message['content'] = {
+          ...message['content'] as Map,
+          'caption': _formattedText(q['caption']),
+        };
+        message['edit_date'] = 1796306401;
+        if (lostEditAcknowledgementOnce) {
+          lostEditAcknowledgementOnce = false;
+          // Applied edit, simulated lost response. Provider must read back the
+          // message; this error is never an acknowledgement of the edit.
+          return {
+            '@type': 'error',
+            'code': 408,
+            'message': 'TEST_EDIT_RESPONSE_LOST',
+          };
+        }
+        return _localMessage(message);
       case 'getFile':
         final id = q['file_id'] as int;
         if (!cloud.bytes.containsKey(id))
@@ -298,14 +394,11 @@ final class TestTdHost implements TdJsonTransport {
           'id': id,
           'chat_id': q['chat_id'],
           'date': 1796306400,
+          'edit_date': 0,
           'sending_state': null,
           'content': {
             '@type': isVideo ? 'messageVideo' : 'messageDocument',
-            'caption': {
-              '@type': 'formattedText',
-              'text': caption,
-              'entities': <Object>[],
-            },
+            'caption': _formattedText(input['caption']),
             (isVideo ? 'video' : 'document'): {
               '@type': isVideo ? 'video' : 'document',
               'file_name': cloud.names[fileId],
@@ -323,7 +416,12 @@ final class TestTdHost implements TdJsonTransport {
           },
         };
         cloud.messages[id] = message;
-        if (!pauseFinalAcknowledgement)
+        cloud.owners[id] = directory.absolute.path;
+        final index =
+            caption.startsWith('Studio index v1 ') ||
+            caption.startsWith('Studio index v2 ');
+        if (!pauseFinalAcknowledgement &&
+            !(index ? pauseIndexAcknowledgement : pauseMediaAcknowledgement))
           update({
             '@type': 'updateMessageSendSucceeded',
             'old_message_id': pending,
@@ -383,11 +481,32 @@ final class TestTdHost implements TdJsonTransport {
     }
   }
 
+  // Native TDLib serializes constructors on output even if a typed request
+  // object omitted its tag. Do not merely echo request JSON: that would hide
+  // comparison bugs when real response entities contain @type:textEntity.
+  Map<String, Object?> _formattedText(Object? raw) {
+    final caption = Map<String, Object?>.from(raw as Map);
+    final entities = caption['entities'] as List;
+    return {
+      ...caption,
+      '@type': 'formattedText',
+      'entities': [
+        for (final entity in entities)
+          {...Map<String, Object?>.from(entity as Map), '@type': 'textEntity'},
+      ],
+    };
+  }
+
   Map<String, Object?> _localMessage(Map<String, Object?> message) {
     final copied = Map<String, Object?>.from(
       jsonDecode(jsonEncode(message)) as Map,
     );
+    copied['is_outgoing'] =
+        cloud.owners[message['id']] == directory.absolute.path;
     final content = copied['content'];
+    if (content is Map && content['caption'] is Map) {
+      content['caption'] = _formattedText(content['caption']);
+    }
     if (content is Map &&
         (content['document'] is Map || content['video'] is Map)) {
       final kind = content['@type'] == 'messageVideo' ? 'video' : 'document';
@@ -447,6 +566,7 @@ final class TestTelegramCloud {
   final bytes = <int, List<int>>{};
   final names = <int, String>{};
   final messages = <int, Map<String, Object?>>{};
+  final owners = <int, String>{};
 }
 
 Future<TelegramAccount> openTestAccount(

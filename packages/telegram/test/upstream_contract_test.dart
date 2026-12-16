@@ -75,6 +75,49 @@ void main() {
             ).toJson(),
           },
         );
+        final methods = host.requests
+            .map((request) => request['@type'])
+            .toSet();
+        expect(
+          methods,
+          containsAll([
+            'getMessageProperties',
+            'getMessageLink',
+            'editMessageCaption',
+          ]),
+        );
+        final edits = host.requests.where(
+          (request) => request['@type'] == 'editMessageCaption',
+        );
+        expect(edits, hasLength(2));
+        for (final edit in edits) {
+          expect(edit['reply_markup'], isNull);
+          expect(edit['show_caption_above_media'], isFalse);
+          expect((edit['caption'] as Map)['text'], 'File details');
+          expect((edit['caption'] as Map)['entities'], isEmpty);
+        }
+        final sent = host.requests
+            .where((request) => request['@type'] == 'sendMessage')
+            .map((request) => request['input_message_content'])
+            .whereType<Map>();
+        final links = sent
+            .map((content) => content['caption'])
+            .whereType<Map>()
+            .where((caption) => caption['text'] == 'File details')
+            .toList();
+        expect(links, hasLength(2));
+        for (final caption in links) {
+          final entity = (caption['entities'] as List).single as Map;
+          expect(entity['@type'], 'textEntity');
+          expect(entity.keys.toSet(), {'@type', 'offset', 'length', 'type'});
+          expect(entity['offset'], 0);
+          expect(entity['length'], 'File details'.length);
+          expect((entity['type'] as Map)['@type'], 'textEntityTypeTextUrl');
+          expect(
+            (entity['type'] as Map)['url'],
+            startsWith('https://t.me/c/100/'),
+          );
+        }
         final receipt =
             jsonDecode(
                   await File('upstream/td_api.selected.json').readAsString(),

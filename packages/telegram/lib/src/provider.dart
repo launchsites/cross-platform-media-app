@@ -11,6 +11,8 @@ import 'account.dart';
 import 'cache_path.dart';
 import 'video_presentation.dart';
 
+part 'publication.dart';
+
 /// Ordinary personal-account documents in one explicitly selected private
 /// channel. Original bytes are never silently transcoded. New explicit shares
 /// with locally probed, hash-bound video facts may use video presentation.
@@ -23,13 +25,18 @@ final class TelegramStorageProvider implements StorageProvider {
     required this.workDirectory,
     this.maximumHistoryMessages = 20000,
     this.operationTimeout = const Duration(hours: 12),
+    this.maximumScanBytes = 16 * 1024 * 1024,
+    this.newPublicationVersion = 2,
   }) {
     if (id.isEmpty ||
         chatId >= 0 ||
         !p.isAbsolute(workDirectory.path) ||
         maximumHistoryMessages < 100 ||
         maximumHistoryMessages > 100000 ||
-        operationTimeout <= Duration.zero)
+        operationTimeout <= Duration.zero ||
+        maximumScanBytes < 1024 ||
+        maximumScanBytes > 16 * 1024 * 1024 ||
+        (newPublicationVersion != 1 && newPublicationVersion != 2))
       throw ArgumentError(
         'Choose a private Telegram channel and application working folder.',
       );
@@ -38,6 +45,10 @@ final class TelegramStorageProvider implements StorageProvider {
   final String id;
   final TelegramAccount account;
   final int chatId, maximumHistoryMessages;
+  final int maximumScanBytes;
+
+  /// Distributor rollout choice; an existing durable plan/journal always wins.
+  final int newPublicationVersion;
   final Directory workDirectory;
   final Duration operationTimeout;
   static const maximumFileBytes = 1800000000;
@@ -135,21 +146,92 @@ final class TelegramStorageProvider implements StorageProvider {
     }
   }
 
-  Future<({Map<String, _Reference> files, List<ProviderFailure> issues})>
+  Future<
+    ({
+      Map<String, _Reference> files,
+      List<ProviderFailure> issues,
+      Set<String> v2Tokens,
+    })
+  >
   _scan([CancellationToken? cancellation]) async {
     await checkAvailable();
     final files = <String, _Reference>{}, conflicted = <String>{};
     final issues = <ProviderFailure>[];
+    final linked = <String, _LinkedMediaGroup>{};
+    final pending = <_PendingV2Index>[];
+    final v2Tokens = <String>{};
+    var scannedIndexBytes = 0;
+    void add(RemoteFile remote, Map<String, Object?> file) {
+      if (conflicted.contains(remote.key)) return;
+      final old = files[remote.key];
+      if (old != null &&
+          (old.remote.sha256 != remote.sha256 ||
+              old.remote.bytes != remote.bytes ||
+              _canonicalJson(old.remote.metadata) !=
+                  _canonicalJson(remote.metadata))) {
+        files.remove(remote.key);
+        conflicted.add(remote.key);
+        issues.add(
+          const ProviderFailure(
+            'Conflicting shared file metadata was excluded from this channel.',
+          ),
+        );
+        return;
+      }
+      files[remote.key] = _Reference(
+        RemoteFile(
+          providerId: id,
+          key: remote.key,
+          bytes: remote.bytes,
+          sha256: remote.sha256,
+          createdUtc: remote.createdUtc,
+          metadata: remote.metadata,
+        ),
+        _minimalFile(file),
+      );
+    }
+
     await for (final message in _history(cancellation)) {
       final caption = _caption(message);
-      if (!caption.startsWith('Studio index v1 ')) continue;
+      final document = _document(message);
+      final link = _detailsLink(message);
+      if (link != null &&
+          document != null &&
+          message['sending_state'] == null &&
+          _number(message['id']) > 0 &&
+          message['can_be_saved'] != false) {
+        final candidate = _LinkedMedia(
+          _number(message['id']),
+          _map(message['content'])['@type'] as String,
+          _minimalFile(document.file),
+        );
+        final group = linked[link];
+        if (group == null) {
+          linked[link] = _LinkedMediaGroup(candidate);
+        } else {
+          group.count++;
+        }
+      }
+      final legacy = caption.startsWith('Studio index v1 ');
+      final versioned =
+          document?.name == _detailsFilename &&
+          (caption.startsWith('Studio index v2 ') ||
+              _matchesCaption(message, _detailsCaption, const [], 2));
+      if (!legacy && !versioned) continue;
       try {
-        final token = caption.substring('Studio index v1 '.length).trim();
-        if (!RegExp(r'^[a-f0-9]{64}$').hasMatch(token))
-          throw const FormatException();
-        final document = _document(message);
+        if (legacy) {
+          final legacyToken = caption
+              .substring('Studio index v1 '.length)
+              .trim();
+          if (!RegExp(r'^[a-f0-9]{64}$').hasMatch(legacyToken) ||
+              document == null ||
+              !_isIndexFilename(document.name, legacyToken))
+            throw const FormatException();
+        }
         if (document == null ||
-            !_isIndexFilename(document.name, token) ||
+            _map(message['content'])['@type'] != 'messageDocument' ||
+            message['sending_state'] != null ||
+            _number(message['id']) <= 0 ||
             _number(document.file['size']) > 256 * 1024)
           throw const FormatException();
         final cached = await _downloadCached(
@@ -158,28 +240,73 @@ final class TelegramStorageProvider implements StorageProvider {
           (_, _) {},
           maximumBytes: 256 * 1024,
         );
+        final indexBytes = await cached.length();
+        if (indexBytes > maximumScanBytes - scannedIndexBytes)
+          throw const ProviderFailure(
+            'This Telegram library exceeds the supported metadata scan budget. Use a separate recording channel; your saved library and original files were kept.',
+            retryable: true,
+          );
+        scannedIndexBytes += indexBytes;
         final raw = jsonDecode(await cached.readAsString());
         _jsonBounds(raw);
         if (raw is! Map ||
-            raw['schemaVersion'] != 1 ||
-            raw['kind'] != 'studioTelegramFile')
+            raw['kind'] != 'studioTelegramFile' ||
+            raw['schemaVersion'] != (legacy ? 1 : 2))
           throw const FormatException();
         final envelope = Map<String, Object?>.from(raw);
         final remote = RemoteFile.fromJson(_map(envelope['file']));
-        if (remote.metadata.containsKey(telegramVideoPresentationKey)) {
-          throw const FormatException();
-        }
         LocalFolderProvider.validateKey(remote.key);
+        final token = _token(remote.key, remote.sha256);
+        if (remote.metadata.containsKey(telegramVideoPresentationKey) ||
+            remote.bytes <= 0 ||
+            remote.bytes > maximumFileBytes ||
+            !RegExp(r'^[a-f0-9]{64}$').hasMatch(remote.sha256) ||
+            !remote.createdUtc.isUtc)
+          throw const FormatException();
         final reference = _map(envelope['telegram']);
-        if (reference['chatId'] != chatId ||
+        if (reference['chatId'] != chatId) throw const FormatException();
+        if (!legacy) {
+          if (envelope.keys.any(
+                (key) => !{
+                  'schemaVersion',
+                  'kind',
+                  'token',
+                  'publicationId',
+                  'file',
+                  'telegram',
+                }.contains(key),
+              ) ||
+              reference.keys.any(
+                (key) => !{'chatId', 'association', 'mediaType'}.contains(key),
+              ) ||
+              envelope['token'] != token ||
+              envelope['publicationId'] is! String ||
+              !RegExp(
+                r'^[A-Za-z0-9_-]{32}$',
+              ).hasMatch(envelope['publicationId'] as String) ||
+              reference['association'] != 'detailsLink' ||
+              !{'document', 'video'}.contains(reference['mediaType']) ||
+              (caption != _detailsCaption &&
+                  caption !=
+                      'Studio index v2 $token ${envelope['publicationId']}') ||
+              !_matchesCaption(message, caption, const [], 2))
+            throw const FormatException();
+          v2Tokens.add(token);
+          pending.add(
+            _PendingV2Index(
+              _number(message['id']),
+              remote,
+              reference['mediaType'] as String,
+            ),
+          );
+          continue;
+        }
+        if (caption.substring('Studio index v1 '.length).trim() != token ||
+            !_isIndexFilename(document.name, token) ||
             reference['messageId'] is! int ||
             reference['uniqueId'] is! String ||
-            (reference['uniqueId'] as String).isEmpty ||
-            remote.bytes > maximumFileBytes ||
-            _token(remote.key, remote.sha256) != token ||
-            remote.createdUtc.isUtc == false)
+            (reference['uniqueId'] as String).isEmpty)
           throw const FormatException();
-        // A deleted original is unavailable even if its index document remains.
         Map<String, Object?> actual;
         try {
           actual = await account.request('getMessage', {
@@ -200,35 +327,7 @@ final class TelegramStorageProvider implements StorageProvider {
               actual,
             ).endsWith('Studio file v1 $token ${remote.sha256}'))
           throw const FormatException();
-        final entry = _Reference(
-          RemoteFile(
-            providerId: id,
-            key: remote.key,
-            bytes: remote.bytes,
-            sha256: remote.sha256,
-            createdUtc: remote.createdUtc,
-            metadata: remote.metadata,
-          ),
-          actual,
-          media.file,
-        );
-        if (conflicted.contains(remote.key)) continue;
-        final old = files[remote.key];
-        if (old != null &&
-            (old.remote.sha256 != remote.sha256 ||
-                old.remote.bytes != remote.bytes ||
-                jsonEncode(old.remote.metadata) !=
-                    jsonEncode(remote.metadata))) {
-          files.remove(remote.key);
-          conflicted.add(remote.key);
-          issues.add(
-            const ProviderFailure(
-              'Conflicting shared file metadata was excluded from this channel.',
-            ),
-          );
-          continue;
-        }
-        files[remote.key] = entry;
+        add(remote, media.file);
       } on FormatException {
         issues.add(
           const ProviderFailure(
@@ -246,7 +345,38 @@ final class TelegramStorageProvider implements StorageProvider {
         issues.add(e);
       }
     }
-    return (files: files, issues: issues);
+    for (final index in pending) {
+      cancellation?.throwIfCancelled();
+      final link = await _privateDetailsLink(index.messageId);
+      final group = linked[link];
+      if (group == null)
+        continue; // JSON-first publication is not complete yet.
+      if (group.count != 1) {
+        issues.add(
+          const ProviderFailure(
+            'Conflicting files linked to the same details were excluded.',
+          ),
+        );
+        continue;
+      }
+      final media = group.first;
+      if (media.kind !=
+              (index.mediaType == 'video'
+                  ? 'messageVideo'
+                  : 'messageDocument') ||
+          _number(media.file['id']) <= 0 ||
+          _remoteUnique(media.file).isEmpty ||
+          _number(media.file['size']) != index.remote.bytes) {
+        issues.add(
+          const ProviderFailure(
+            'A linked recording did not match its details and was excluded.',
+          ),
+        );
+        continue;
+      }
+      add(index.remote, media.file);
+    }
+    return (files: files, issues: issues, v2Tokens: v2Tokens);
   }
 
   @override
@@ -340,12 +470,16 @@ final class TelegramStorageProvider implements StorageProvider {
         retryAfter: Duration(seconds: 2),
       );
     try {
-      final existing = (await _scan(cancellation)).files[key];
+      final scan = await _scan(cancellation);
+      final plan = await _readPublication(token);
+      final existing = scan.files[key];
       if (existing != null) {
         if (existing.remote.sha256 != digest || existing.remote.bytes != bytes)
           throw const ProviderFailure(
             'A different file already uses this shared recording identity.',
           );
+        if (plan != null && !plan.complete)
+          return await _uploadV2(plan, source, cancellation, onProgress);
         onProgress(TransferProgress(bytes, bytes));
         return existing.remote;
       }
@@ -361,6 +495,30 @@ final class TelegramStorageProvider implements StorageProvider {
             break;
           }
         }
+      }
+      final hasLegacyJournal =
+          [_deliveryJournal(token), _deliveryJournal('$token-index')].any(
+            (file) =>
+                FileSystemEntity.typeSync(file.path, followLinks: false) !=
+                FileSystemEntityType.notFound,
+          );
+      if (plan != null ||
+          (sent == null && !hasLegacyJournal && newPublicationVersion == 2)) {
+        if (plan == null && scan.v2Tokens.contains(token))
+          throw const ProviderFailure(
+            'An incomplete publication already exists on another device. Finish it there; no duplicate was sent.',
+            retryable: true,
+          );
+        final publication =
+            plan ??
+            await _newPublication(key, bytes, digest, publicMetadata, video);
+        if (publication.remote.bytes != bytes ||
+            publication.remote.sha256 != digest ||
+            publication.data['metadataHash'] != _valueHash(publicMetadata))
+          throw const ProviderFailure(
+            'The queued publication no longer matches its original metadata. Original files were kept.',
+          );
+        return await _uploadV2(publication, source, cancellation, onProgress);
       }
       final remote = RemoteFile(
         providerId: id,
@@ -476,6 +634,8 @@ final class TelegramStorageProvider implements StorageProvider {
     String conversion,
     String caption, {
     int? messageId,
+    int journalVersion = 1,
+    List<Map<String, Object?>> captionEntities = const [],
   }) async {
     final file = _deliveryJournal(conversion);
     final kind = FileSystemEntity.typeSync(file.path, followLinks: false);
@@ -486,10 +646,14 @@ final class TelegramStorageProvider implements StorageProvider {
     try {
       await stage.writeAsString(
         jsonEncode({
-          'schemaVersion': 1,
+          'schemaVersion': journalVersion,
           'chatId': chatId,
           'conversion': conversion,
-          'captionHash': sha256.convert(utf8.encode(caption)).toString(),
+          'captionHash': _deliveryCaptionHash(
+            caption,
+            captionEntities,
+            journalVersion,
+          ),
           'messageId': messageId,
         }),
         flush: true,
@@ -500,26 +664,41 @@ final class TelegramStorageProvider implements StorageProvider {
     }
   }
 
+  String _deliveryCaptionHash(
+    String caption,
+    List<Map<String, Object?>> entities,
+    int version,
+  ) => version == 1
+      ? sha256.convert(utf8.encode(caption)).toString()
+      : _valueHash({'text': caption, 'entities': entities});
+
   Future<Map<String, Object?>?> _previousDelivery(
     String conversion,
     String caption,
-    CancellationToken cancellation,
-  ) async {
+    CancellationToken cancellation, {
+    int journalVersion = 1,
+    List<Map<String, Object?>> captionEntities = const [],
+    Future<bool> Function(Map<String, Object?>)? validatePrevious,
+  }) async {
     final file = _deliveryJournal(conversion);
-    if (!await file.exists()) return null;
-    if (FileSystemEntity.typeSync(file.path, followLinks: false) !=
-            FileSystemEntityType.file ||
-        await file.length() > 16384)
+    final kind = FileSystemEntity.typeSync(file.path, followLinks: false);
+    if (kind == FileSystemEntityType.notFound) return null;
+    if (kind != FileSystemEntityType.file || await file.length() > 16384)
       throw const ProviderFailure('The Telegram delivery journal is invalid.');
     final raw = jsonDecode(await file.readAsString());
     if (raw is! Map ||
-        raw['schemaVersion'] != 1 ||
+        raw['schemaVersion'] != journalVersion ||
         raw['chatId'] != chatId ||
         raw['conversion'] != conversion ||
-        raw['captionHash'] != sha256.convert(utf8.encode(caption)).toString())
+        raw['captionHash'] !=
+            _deliveryCaptionHash(caption, captionEntities, journalVersion))
       throw const ProviderFailure(
         'The Telegram delivery journal does not match this file.',
       );
+    Future<bool> matches(Map<String, Object?> message) async =>
+        message['chat_id'] == chatId &&
+        _matchesCaption(message, caption, captionEntities, journalVersion) &&
+        (validatePrevious == null || await validatePrevious(message));
     final messageId = raw['messageId'];
     if (messageId is int) {
       try {
@@ -527,17 +706,22 @@ final class TelegramStorageProvider implements StorageProvider {
           'chat_id': chatId,
           'message_id': messageId,
         });
-        if (message['chat_id'] == chatId && _caption(message) == caption)
-          return message;
+        if (await matches(message)) return message;
       } on TelegramException catch (e) {
         if (e.code != 404 && e.code != 400) rethrow;
       }
     }
+    Map<String, Object?>? found;
     await for (final message in _history(cancellation)) {
-      if (_caption(message) == caption) return message;
+      if (!await matches(message)) continue;
+      if (journalVersion == 1) return message;
+      if (found != null)
+        throw const ProviderFailure(
+          'Conflicting Telegram deliveries require review. No duplicate was sent.',
+        );
+      found = message;
     }
-    // TDLib has no application-supplied sendMessage idempotency key. A request
-    // lost before its native response cannot safely be dispatched a second time.
+    if (found != null) return found;
     throw const ProviderFailure(
       'A previous Telegram delivery is still unconfirmed. Keep Telegram connected to reconcile it; no duplicate was sent.',
       retryable: true,
@@ -554,12 +738,42 @@ final class TelegramStorageProvider implements StorageProvider {
     void Function(int, int) progress, {
     String? expectedSha256,
     TelegramVideoPresentation? video,
+    int journalVersion = 1,
+    List<Map<String, Object?>> captionEntities = const [],
+    Future<bool> Function(Map<String, Object?>)? validatePrevious,
   }) async {
     final bytes = await source.length();
-    final sourceDigest =
-        expectedSha256 ?? await sha256File(source, cancellation: cancellation);
-    final previous = await _previousDelivery(conversion, caption, cancellation);
+    final sourceDigest = await sha256File(source, cancellation: cancellation);
+    if (expectedSha256 != null && sourceDigest != expectedSha256)
+      throw const ProviderFailure(
+        'The file changed before upload. Original files were kept.',
+      );
+    if (video != null &&
+        (video.sourceBytes != bytes || video.sourceSha256 != sourceDigest))
+      throw const ProviderFailure(
+        'The checked video changed before upload. Choose it again.',
+      );
+    if (journalVersion == 2 && validatePrevious == null)
+      throw StateError('Versioned delivery requires identity proof.');
+    final previous = await _previousDelivery(
+      conversion,
+      caption,
+      cancellation,
+      journalVersion: journalVersion,
+      captionEntities: captionEntities,
+      validatePrevious: validatePrevious,
+    );
     if (previous != null && previous['sending_state'] == null) return previous;
+    Future<void> verifyAcknowledged(Map<String, Object?> message) async {
+      if (journalVersion == 2 &&
+          (!_matchesCaption(message, caption, captionEntities, 2) ||
+              !await validatePrevious!(message)))
+        throw const ProviderFailure(
+          'Telegram returned a different publication acknowledgement. No duplicate was sent.',
+          retryable: true,
+        );
+    }
+
     final generated = Completer<void>();
     Object? generationError;
     int? fileId, pendingMessageId;
@@ -713,7 +927,12 @@ final class TelegramStorageProvider implements StorageProvider {
             cancellation.whenCancelled,
           ]);
         }
-        await _saveDelivery(conversion, caption);
+        await _saveDelivery(
+          conversion,
+          caption,
+          journalVersion: journalVersion,
+          captionEntities: captionEntities,
+        );
         try {
           sent = await account.request('sendMessage', {
             'chat_id': chatId,
@@ -741,7 +960,7 @@ final class TelegramStorageProvider implements StorageProvider {
                     'caption': {
                       '@type': 'formattedText',
                       'text': caption,
-                      'entities': <Object>[],
+                      'entities': captionEntities,
                     },
                   }
                 : {
@@ -761,7 +980,7 @@ final class TelegramStorageProvider implements StorageProvider {
                     'caption': {
                       '@type': 'formattedText',
                       'text': caption,
-                      'entities': <Object>[],
+                      'entities': captionEntities,
                     },
                     'show_caption_above_media': false,
                     'self_destruct_type': null,
@@ -795,18 +1014,28 @@ final class TelegramStorageProvider implements StorageProvider {
         sent = _map(messages.first);
       }
       pendingMessageId = _number(sent['id']);
-      await _saveDelivery(conversion, caption, messageId: pendingMessageId);
+      await _saveDelivery(
+        conversion,
+        caption,
+        messageId: pendingMessageId,
+        journalVersion: journalVersion,
+        captionEntities: captionEntities,
+      );
       if (sent['sending_state'] == null) {
+        await verifyAcknowledged(sent);
         progress(bytes, bytes);
         return sent;
       }
       while (true) {
         final acknowledged = acknowledgements[pendingMessageId];
         if (acknowledged != null) {
+          await verifyAcknowledged(acknowledged);
           await _saveDelivery(
             conversion,
             caption,
             messageId: _number(acknowledged['id']),
+            journalVersion: journalVersion,
+            captionEntities: captionEntities,
           );
           progress(bytes, bytes);
           return acknowledged;
@@ -930,7 +1159,9 @@ final class TelegramStorageProvider implements StorageProvider {
     void acceptResponse(Map<String, Object?> response, int requestedVersion) {
       if (response['@type'] != 'file' ||
           _number(response['id']) != fileId ||
-          _number(response['size']) != bytes) {
+          _number(response['size']) != bytes ||
+          (_remoteUnique(initial).isNotEmpty &&
+              _remoteUnique(response) != _remoteUnique(initial))) {
         throw const ProviderFailure(
           'Telegram returned an inconsistent shared file. Refresh the library.',
         );
@@ -1002,6 +1233,13 @@ final class TelegramStorageProvider implements StorageProvider {
           if (offset >= bytes) break;
         }
       }
+      if (_number(file['id']) != fileId ||
+          _number(file['size']) != bytes ||
+          (_remoteUnique(initial).isNotEmpty &&
+              _remoteUnique(file) != _remoteUnique(initial)))
+        throw const ProviderFailure(
+          'Telegram changed the referenced file identity. Refresh the library.',
+        );
       final local = _map(file['local']);
       if (local['is_downloading_completed'] != true || local['path'] is! String)
         throw const ProviderFailure(
@@ -1151,9 +1389,9 @@ bool _isIndexFilename(String name, String token) {
 }
 
 final class _Reference {
-  const _Reference(this.remote, this.message, this.file);
+  const _Reference(this.remote, this.file);
   final RemoteFile remote;
-  final Map<String, Object?> message, file;
+  final Map<String, Object?> file;
 }
 
 ({String name, Map<String, Object?> file})? _document(
