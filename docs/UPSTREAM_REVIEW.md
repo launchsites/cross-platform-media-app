@@ -1,5 +1,9 @@
 # Upstream review ledger
 
+## Windows CI media fixtures (2026-12-16)
+
+Windows CI now installs the exact Chocolatey community `ffmpeg` **9.0.2** package before native shared-code tests. The [maintained package record](https://community.chocolatey.org/packages/ffmpeg/9.0.2) identifies the Gyan stable essentials distribution, its included FFmpeg/FFprobe tools and the embedded archive SHA-256 `4705843ccaaf54257c16ad90f3e952ece33c17df964ecf7bfdbb0f49c7171077`. The workflow uses normal registry integrity checks and records both actual tool versions; it does not disable checksums, float the package version or redistribute these host executables in Studio. This fixes missing prerequisites for the real-codec Telegram fixture. Application distribution still requires the separately reviewed media payload/source manifest.
+
 ## M4 Mac QA review (2026-12-13)
 
 The official Flutter `3.50.1` tag resolves to the committed SDK revision `ae9b586f34a8443573f82ef57c3bf914a908cbf7`; this QA checkout uses that SDK and Dart 3.14.0 without upgrading application dependencies. Host-only Lua 5.4.9 and checksum-verified PowerShell 7.7.0 enable policy checks; they are not native application payloads.

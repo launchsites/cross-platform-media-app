@@ -74,6 +74,17 @@ jobs:
           flutter config --no-analytics
           flutter pub get --enforce-lockfile
           if ($LASTEXITCODE -ne 0) { throw 'Dependency resolution failed.' }
+      - name: Install pinned host media fixture tools
+        shell: pwsh
+        run: |
+          choco install ffmpeg --version=9.0.2 --source=https://community.chocolatey.org/api/v2/ --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned host FFmpeg installation failed.' }
+          $ffmpegInfo = @(& ffmpeg -version)
+          if ($LASTEXITCODE -ne 0 -or $ffmpegInfo[0] -notmatch '^ffmpeg version 9\.0\.2(?:[-\s]|$)') { throw 'Host FFmpeg pin mismatch.' }
+          $ffmpegInfo | Write-Output
+          $ffprobeInfo = @(& ffprobe -version)
+          if ($LASTEXITCODE -ne 0 -or $ffprobeInfo[0] -notmatch '^ffprobe version 9\.0\.2(?:[-\s]|$)') { throw 'Host FFprobe pin mismatch.' }
+          $ffprobeInfo | Write-Output
       - name: Qualify shared native assets and OBS protocol
         shell: pwsh
         run: |
@@ -89,7 +100,7 @@ jobs:
         shell: pwsh
         run: |
           # Full real-media ingestion coverage runs in the shared Linux job.
-          # This native smoke suite requires no unprovisioned FFmpeg executables.
+          # Host FFmpeg above supports codec fixtures; it is not an app payload.
           flutter test --no-pub test/widget_test.dart test/apple_bridge_test.dart test/workspace_destination_test.dart
           if ($LASTEXITCODE -ne 0) { throw 'Native smoke tests failed.' }
           flutter build windows --debug --no-pub
