@@ -327,6 +327,8 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   Future<void> _pendingSegments = Future.value();
+  List<TransferJob>? _latestTransferSnapshot;
+  Future<void>? _transferReconciliationWork;
   int _pendingMediaWork = 0;
   List<TransferJob> _sharingSnapshot = const [];
   bool get preparingMedia => _pendingMediaWork > 0;
@@ -752,18 +754,7 @@ class WorkspaceController extends ChangeNotifier {
               ),
         ).catchError((Object _) {});
       }
-      _pendingSegments = _pendingSegments
-          .then((_) async {
-            await _ingestDownloads(jobs);
-            if (jobs.any((job) => job.terminal)) {
-              _queueReadySegments();
-              await _queueFinalManifests();
-            }
-          })
-          .catchError((Object e) {
-            error = messageFor(e);
-            notifyListeners();
-          });
+      _reconcileTransferSnapshot(jobs);
       notifyListeners();
     });
     transfers!.setForeground(appForeground && _runtimeReady);
@@ -2619,7 +2610,56 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   /// Also called after reopening the application; each failed import is isolated.
-  Future<void> reconcileDownloads() => _ingestDownloads(jobs);
+  Future<void> reconcileDownloads() => _reconcileTransferSnapshot(jobs);
+
+  Future<void> _reconcileTransferSnapshot(List<TransferJob> jobs) {
+    // Every queue event contains the complete durable history. Retain only the
+    // latest snapshot while closed-media validation is slow; queuing one closure
+    // per progress event would keep arbitrarily many copies of that history.
+    // Completed jobs remain in later snapshots, so replacing an intermediate
+    // snapshot cannot lose a terminal import or ready-segment publication.
+    _latestTransferSnapshot = jobs;
+    final pending = _transferReconciliationWork;
+    if (pending != null) return pending;
+    final previous = _pendingSegments;
+    final completion = Completer<void>();
+    _transferReconciliationWork = completion.future;
+    _pendingSegments = completion.future;
+    Future<void> drain() async {
+      try {
+        try {
+          await previous;
+        } catch (e) {
+          error = messageFor(e);
+          notifyListeners();
+        }
+        while (_latestTransferSnapshot != null) {
+          final snapshot = _latestTransferSnapshot!;
+          _latestTransferSnapshot = null;
+          try {
+            await _ingestDownloads(snapshot);
+            if (snapshot.any((job) => job.terminal)) {
+              _queueReadySegments();
+              await _queueFinalManifests();
+            }
+          } catch (e) {
+            // A failed pass must not strand a newer snapshot behind its error.
+            error = messageFor(e);
+            notifyListeners();
+          }
+        }
+      } finally {
+        // Keep this synchronous with the loop's last check. A separate future
+        // finalizer would let a late event join an already-finished worker.
+        _transferReconciliationWork = null;
+        completion.complete();
+      }
+    }
+
+    unawaited(drain());
+    return completion.future;
+  }
+
   Future<void> _ingestDownloads(List<TransferJob> jobs) async {
     for (final job in jobs.where(
       (j) =>
@@ -3469,11 +3509,13 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   Future<void> cancelExport() async {
+    final completion = _exportCompletion;
     _exportCancellation?.cancel();
     _exportDownloadCancellation?.cancel();
     if (Platform.isIOS && _nativeExportId != null) {
       await AppleRecordingEngine.cancelEditingExport(_nativeExportId!);
     }
+    await completion?.future;
   }
 
   Future<bool> _availableLocally(String id) async {
@@ -3527,25 +3569,40 @@ class WorkspaceController extends ChangeNotifier {
     if (exportPhase != null) {
       throw StateError('An editing export is already in progress.');
     }
-    if (recording || broadcastHealth.active) {
+    if (_shuttingDown ||
+        busy ||
+        streamingBusy ||
+        _sourceConfiguring ||
+        _sourceInspecting ||
+        _refreshingSources ||
+        _preparingFinishedMedia ||
+        phase == CapturePhase.starting ||
+        recording ||
+        broadcastHealth.active) {
       throw StateError(
-        'Stop recording and streaming before preparing an editing export.',
+        'Finish recording, streaming and media setup before preparing an editing export.',
       );
     }
     if (ids.isEmpty) throw ArgumentError('Choose at least one recording.');
-    await _cancelEditingRecovery();
-    final editingPlan = beginEditingRequest(
-      ids,
-      destination,
-      resumeRequestId: resumeRequestId,
-    );
+    // Reserve the operation before awaiting recovery. Capture/start and another
+    // export must see this reservation even while idle maintenance unwinds.
     final completion = Completer<void>();
+    final cancellation = MediaCancellation();
     _exportCompletion = completion;
-    _exportCancellation = MediaCancellation();
+    _exportCancellation = cancellation;
     _exportDownloadCancellation = CancellationToken();
     exportPhase = 'Finding footage';
-    notifyListeners();
+    Map<String, Object?>? editingPlan;
     try {
+      notifyListeners();
+      await _cancelEditingRecovery();
+      cancellation.throwIfCancelled();
+      if (_shuttingDown) throw const MediaCancelled();
+      editingPlan = beginEditingRequest(
+        ids,
+        destination,
+        resumeRequestId: resumeRequestId,
+      );
       final requested = <String>[];
       for (final id in ids) {
         final local = database!.recording(id);
@@ -3709,11 +3766,13 @@ class WorkspaceController extends ChangeNotifier {
       completeEditingRequest(batchDirectory);
       return batchDirectory;
     } catch (_) {
-      interruptEditingRequest();
-      database!.writeSetting('pendingExport', {
-        'state': 'interrupted',
-        'recordings': ids.toList(),
-      });
+      if (editingPlan != null) {
+        interruptEditingRequest();
+        database!.writeSetting('pendingExport', {
+          'state': 'interrupted',
+          'recordings': ids.toList(),
+        });
+      }
       rethrow;
     } finally {
       exportPhase = null;
@@ -4104,6 +4163,8 @@ class WorkspaceController extends ChangeNotifier {
     _shuttingDown = true;
     _clockCancellation?.cancel();
     _mediaCancellation.cancel();
+    _exportCancellation?.cancel();
+    _exportDownloadCancellation?.cancel();
     try {
       await _initializationWork;
     } catch (_) {
