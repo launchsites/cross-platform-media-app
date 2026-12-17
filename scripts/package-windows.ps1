@@ -22,7 +22,14 @@ Assert-NoReparsePath $inputRoot
 $receipt = Import-PowerShellDataFile -LiteralPath (Join-Path $repo 'packaging\windows\toolchain.psd1')
 $compiler = Get-Item -LiteralPath $InnoCompiler
 Assert-NoReparsePath $compiler.FullName
-if ($compiler.VersionInfo.ProductVersion -notmatch ('^' + [regex]::Escape($receipt.InnoSetupVersion) + '(?:\D|$)')) { throw 'Use the exact pinned Inno Setup compiler release.' }
+# ISCC loads the actual compiler engine from ISCmplr.dll. The launcher's
+# ProductVersion resource does not identify that engine. Inno Setup 7 exposes
+# its active version directly through the documented --version switch.
+if ($compiler.Name -ine 'ISCC.exe') { throw 'Supply the Inno Setup command-line compiler.' }
+$engineVersion = (& $compiler.FullName --version | Out-String).Trim()
+if ($LASTEXITCODE -ne 0 -or $engineVersion -cne $receipt.InnoSetupVersion) {
+  throw "Expected Inno Setup engine $($receipt.InnoSetupVersion), got '$engineVersion'."
+}
 $buildReceipt = Get-Content -Raw -LiteralPath (Join-Path $inputRoot 'BUILD_RECEIPT.json') | ConvertFrom-Json
 if ($buildReceipt.schemaVersion -ne 1 -or $buildReceipt.kind -ne 'unsigned-development-distribution') { throw 'Supply the qualified output of scripts/build-windows.ps1.' }
 $externalMedia = $buildReceipt.PSObject.Properties.Name -contains 'mediaDelivery'
