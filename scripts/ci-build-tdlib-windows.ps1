@@ -13,9 +13,6 @@ $pins = @{
   'packaging/windows/tdlib-payload.ps1'='7e7b7cdf9132eb7cce308a0db180b678cdebc905839d0f8ef3ba87438f50a4d9'
   'packaging/windows/update-common.ps1'='91d65a1a98fd01393dcc541d53a6fb27a763c2b51e23d506285d7fc03f51565d'
 }
-foreach ($name in $pins.Keys) {
-  if ((Get-FileHash -LiteralPath (Join-Path $repo $name) -Algorithm SHA256).Hash.ToLowerInvariant() -cne $pins[$name]) { throw 'Reviewed source helper changed.' }
-}
 if (!$env:RUNNER_TEMP -or ![IO.Path]::IsPathRooted($env:RUNNER_TEMP)) { throw 'Runner scratch is unavailable.' }
 $bundle = Join-Path $env:RUNNER_TEMP 'studio-tdlib-artifact'
 $work = Join-Path $env:RUNNER_TEMP 'studio-tdlib-build'
@@ -23,7 +20,7 @@ if ((Test-Path -LiteralPath $bundle) -or (Test-Path -LiteralPath $work)) { throw
 New-Item -ItemType Directory -Path $bundle | Out-Null
 $payload = Join-Path $bundle 'payload'
 $started = [DateTime]::UtcNow.ToString('o')
-$passed = $false; $failure = $null; $transcript = $false; $crtMetadata = @(); $vsVersion = $null
+$passed = $false; $failure = $null; $transcript = $false; $crtMetadata = @(); $vsVersion = $null; $pinChecks = @(); $autoCrlf = $null
 function Native([string]$Exe,[string[]]$Arguments) {
   & $Exe @Arguments
   if ($LASTEXITCODE -ne 0) { throw 'Native build/provenance command failed; preserve logs.' }
@@ -45,6 +42,18 @@ function Signed-Amd64([string]$File) {
 }
 try {
   Start-Transcript -LiteralPath (Join-Path $bundle 'build.log') -NoClobber | Out-Null; $transcript=$true
+  # Preserve exact failed-byte diagnostics; do not normalize or bypass a pin.
+  $autoCrlf = (& git -C $repo config --get core.autocrlf).Trim()
+  if ($LASTEXITCODE -ne 0 -or $autoCrlf -cne 'false') { throw 'Exact-byte checkout process setting unavailable.' }
+  $systemCrlf = & git -C $repo config --system --get core.autocrlf
+  if ($LASTEXITCODE -eq 0) { Write-Output ('System core.autocrlf: '+$systemCrlf) }
+  Write-Output ('Effective process core.autocrlf: '+$autoCrlf)
+  foreach ($name in ($pins.Keys | Sort-Object)) {
+    $actual = (Get-FileHash -LiteralPath (Join-Path $repo $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+    $pinChecks += @{path=$name;expectedSHA256=$pins[$name];actualSHA256=$actual;matched=($actual -ceq $pins[$name])}
+    Write-Output ('Source helper '+$name+' expected='+$pins[$name]+' actual='+$actual)
+  }
+  if (@($pinChecks | Where-Object {!$_.matched}).Count -ne 0) { throw 'Reviewed source helper changed; exact path and digests retained.' }
   $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
   $vsraw = & $vswhere -latest -products '*' -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -format json
   if ($LASTEXITCODE -ne 0) { throw 'VS2022 C++ toolchain metadata failed.' }
@@ -77,7 +86,7 @@ finally {
     startedUTC=$started; finishedUTC=[DateTime]::UtcNow.ToString('o'); failureClass=if($failure){$failure.Exception.GetType().Name}else{$null}
     applicationCommit=$env:GITHUB_SHA; runnerImage=$env:ImageOS; runnerImageVersion=$env:ImageVersion; visualStudioVersion=$vsVersion
     tdlibVersion='1.8.71'; tdlibRevision=$td; vcpkgRevision=$vcpkg; triplet='x64-windows-static-md'; parallel=2
-    helperSHA256=$pins; installedReleaseCRTMetadata=$crtMetadata; releaseCRTCopiedOrRedistributed=$false
+    helperSHA256=$pins; sourceHelperChecks=$pinChecks; effectiveGitAutoCrlf=$autoCrlf; installedReleaseCRTMetadata=$crtMetadata; releaseCRTCopiedOrRedistributed=$false
     payloadInventoryVerified=$passed; fiveExportsAndNativeVersionCommitVerified=$passed; nativeLoggingDisabledBeforeVersionCheck=$passed
     sourceArchives='sources/tdlib-source.zip and sources/vcpkg-source.zip only on complete success'
     registrationConfigurationSupplied=$false; accountsOrSessionsOpened=$false; applicationBuilt=$false; flutterInstalled=$false

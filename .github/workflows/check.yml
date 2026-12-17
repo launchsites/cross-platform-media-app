@@ -13,6 +13,11 @@ jobs:
     if: github.ref == 'refs/heads/qa/windows-tdlib-native-20261217'
     runs-on: windows-2022
     timeout-minutes: 180
+    # Process-scoped Git setting applies before checkout; original-byte SHA pins stay strict.
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
