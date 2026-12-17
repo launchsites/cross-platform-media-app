@@ -4507,6 +4507,7 @@ class WorkspaceController extends ChangeNotifier {
       return e.message?.toString() ??
           'Check the selected setting and try again.';
     }
+    if (e is ObsException) return e.message;
     if (e is StateError) return e.message;
     if (e is FormatException) return e.message;
     if (e is FileSystemException) {

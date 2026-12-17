@@ -182,6 +182,19 @@ class ManagedObs {
     }
   }
 
+  // This is only a fast first-run check. The launcher still verifies ownership,
+  // firewall isolation and the pinned installation before connecting.
+  Future<void> requireInstallation() async {
+    final executable = File(
+      p.join(rootDirectory, 'obs-$version', 'bin', '64bit', 'obs64.exe'),
+    );
+    if (!await executable.exists()) {
+      throw const ObsException(
+        'Select Prepare equipment to set up recording on this PC.',
+      );
+    }
+  }
+
   /// The signed/distributed script provisions a protected portable configuration,
   /// verifies firewall isolation, and launches OBS without placing secrets in argv.
   /// Launching never terminates an already running managed engine.
@@ -193,6 +206,7 @@ class ManagedObs {
       throw const ObsException(
         'Recording engine launcher is missing. Reinstall the application.',
       );
+    await requireInstallation();
     final result = await _runControlAction('Launch');
     if (result.exitCode != 0) {
       // Script stderr is diagnostic-only: never include process output in UI logs.
