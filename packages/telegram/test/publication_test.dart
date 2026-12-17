@@ -63,18 +63,48 @@ void main() {
         durationSeconds: 1,
       ).toJson(),
   };
+  Future<Map<String, Object?>> recordingFacts({
+    String creator = 'Zoë 🎮',
+    String start = '2026-12-17T23:59:57.125Z',
+    bool video = false,
+  }) async => {
+    'schemaVersion': 1,
+    'recording': {
+      'id': 'synthetic-recording',
+      'creatorName': creator,
+      'sourceName': 'Synthetic source',
+      'startUtc': start,
+      'width': 64,
+      'height': 48,
+      'fps': 30,
+    },
+    'segment': {
+      'id': 'synthetic-part',
+      'recordingId': 'synthetic-recording',
+      'sequence': 2,
+      'startOffsetUs': 2000000,
+      'endOffsetUs': 5000000,
+      'sizeBytes': await source.length(),
+      'sha256': await sha256File(source),
+      'path': 'synthetic.mp4',
+    },
+    if (video)
+      telegramVideoPresentationKey:
+          (await facts())[telegramVideoPresentationKey],
+  };
   Future<RemoteFile> upload({
     TelegramStorageProvider? target,
     String key = 'shared/🎥 clip.mp4',
     bool video = true,
     CancellationToken? token,
     int padding = 0,
+    Map<String, Object?>? metadata,
   }) async => (target ?? provider()).upload(
     sourcePath: source.path,
     key: key,
     cancellation: token ?? CancellationToken(),
     onProgress: (_) {},
-    metadata: await facts(video: video, padding: padding),
+    metadata: metadata ?? await facts(video: video, padding: padding),
   );
   Map getCaption(Map message) => (message['content'] as Map)['caption'] as Map;
   Map getMedia(Map message) {
@@ -188,6 +218,200 @@ void main() {
       },
     );
   }
+
+  const partKey = 'synthetic-recording/Part002.mp4';
+  for (final video in [false, true]) {
+    test(
+      'new recording ${video ? 'video' : 'document'} links the exact Unicode creator and part time',
+      () async {
+        final remote = await upload(
+          key: partKey,
+          metadata: await recordingFacts(
+            start: video ? '2026-12-17T18:30:00Z' : '2026-12-17T23:59:57.125Z',
+            video: video,
+          ),
+        );
+        final messages = host.cloud.messages.values.toList();
+        final index = messages.first;
+        final media = messages.last;
+        expect(getCaption(index)['text'], 'File details');
+        expect(getCaption(index)['entities'], isEmpty);
+        final caption = getCaption(media);
+        final label = video
+            ? 'Zoë 🎮 · 2026-12-17 18:30:02–18:30:05 UTC'
+            : 'Zoë 🎮 · 2026-12-17 23:59:59–2026-12-18 00:00:02 UTC';
+        expect(caption['text'], label);
+        expect(caption['entities'], [
+          {
+            '@type': 'textEntity',
+            'offset': 0,
+            'length': label.length,
+            'type': {
+              '@type': 'textEntityTypeTextUrl',
+              'url': 'https://t.me/c/100/${index['id']}',
+            },
+          },
+        ]);
+        expect(label.length, greaterThan(label.runes.length));
+        final reader = await receiver();
+        expect((await reader.list().toList()).single.key, partKey);
+        final downloaded = File(p.join(root.path, 'downloaded-part.mp4'));
+        await reader.download(
+          key: partKey,
+          destinationPath: downloaded.path,
+          cancellation: CancellationToken(),
+          onProgress: (_) {},
+        );
+        expect(await sha256File(downloaded), remote.sha256);
+      },
+    );
+  }
+
+  for (final corruption in [
+    'text',
+    'old label',
+    'rune length',
+    'link',
+    'index metadata',
+  ]) {
+    test('new recording link excludes forged $corruption', () async {
+      await upload(key: partKey, metadata: await recordingFacts());
+      final media = host.cloud.messages.values.last;
+      final caption = getCaption(media);
+      final entity = (caption['entities'] as List).single as Map;
+      switch (corruption) {
+        case 'text':
+          caption['text'] =
+              'Another creator · 2026-12-17 23:59:59–00:00:02 UTC';
+          entity['length'] = (caption['text'] as String).length;
+        case 'old label':
+          caption['text'] = 'File details';
+          entity['length'] = 'File details'.length;
+        case 'rune length':
+          entity['length'] = (caption['text'] as String).runes.length;
+        case 'link':
+          (entity['type'] as Map)['url'] = 'https://t.me/c/100100/999999';
+        case 'index metadata':
+          await mutateIndex((body) {
+            final file = body['file'] as Map;
+            final metadata = file['metadata'] as Map;
+            (metadata['recording'] as Map)['creatorName'] = 'Another creator';
+          });
+      }
+      final reader = await receiver();
+      expect(await reader.list().handleError((Object _) {}).toList(), isEmpty);
+    });
+  }
+
+  test(
+    'untrusted recording facts and bidi controls keep the generic link',
+    () async {
+      final unbound = await recordingFacts();
+      (unbound['segment'] as Map)['sha256'] = '0' * 64;
+      await upload(key: 'unbound.mp4', metadata: unbound);
+      expect(
+        getCaption(host.cloud.messages.values.last)['text'],
+        'File details',
+      );
+      await upload(
+        key: 'unsafe-label.mp4',
+        metadata: await recordingFacts(creator: 'Studio \u202e label'),
+      );
+      expect(
+        getCaption(host.cloud.messages.values.last)['text'],
+        'File details',
+      );
+    },
+  );
+
+  test(
+    'a pending original v2 recording plan preserves its caption and retries without a duplicate',
+    () async {
+      final metadata = await recordingFacts();
+      host.beforeRequest = (request) {
+        if (request['@type'] == 'preliminaryUploadFile') {
+          throw StateError('Stop before the first dispatch.');
+        }
+      };
+      await expectLater(
+        upload(key: partKey, metadata: metadata),
+        throwsA(isA<ProviderFailure>()),
+      );
+      expect(sends(), isEmpty);
+      final persisted = planFile();
+      final legacy =
+          jsonDecode(await persisted.readAsString()) as Map<String, dynamic>;
+      // Recreate the exact v2 plan shape preceding the caption feature. This was
+      // saved before preparing index bytes or creating native delivery evidence.
+      legacy.remove('association');
+      legacy['indexSha256'] = null;
+      legacy['indexBytes'] = null;
+      await persisted.writeAsString(jsonEncode(legacy));
+      await File(
+        p.join(
+          persisted.parent.path,
+          'Publication-${legacy['token']}',
+          'StudioDetails.json',
+        ),
+      ).delete();
+
+      host.beforeRequest = null;
+      host.pauseMediaAcknowledgement = true;
+      await expectLater(
+        upload(
+          target: provider(timeout: const Duration(milliseconds: 350)),
+          key: partKey,
+          metadata: metadata,
+        ),
+        throwsA(isA<ProviderFailure>()),
+      );
+      expect(sends(), hasLength(2));
+      final media = host.cloud.messages.values.last;
+      expect(getCaption(media)['text'], 'File details');
+      final priorIndex = List<int>.from(
+        host.cloud.bytes[getFileId(host.cloud.messages.values.first)]!,
+      );
+      final previousCaption = jsonEncode(getCaption(media));
+      host.pauseMediaAcknowledgement = false;
+      await upload(key: partKey, metadata: metadata);
+      expect(sends(), hasLength(2));
+      expect(jsonEncode(getCaption(media)), previousCaption);
+      expect(
+        host.cloud.bytes[getFileId(host.cloud.messages.values.first)],
+        priorIndex,
+      );
+      expect((await (await receiver()).list().toList()).single.key, partKey);
+    },
+  );
+
+  test('a pending timed caption only reconciles its exact delivery', () async {
+    final metadata = await recordingFacts();
+    host.pauseMediaAcknowledgement = true;
+    await expectLater(
+      upload(
+        target: provider(timeout: const Duration(milliseconds: 350)),
+        key: partKey,
+        metadata: metadata,
+      ),
+      throwsA(isA<ProviderFailure>()),
+    );
+    final caption = getCaption(host.cloud.messages.values.last);
+    final original = caption['text'] as String;
+    final entity = (caption['entities'] as List).single as Map;
+    caption['text'] = 'File details';
+    entity['length'] = 'File details'.length;
+    host.pauseMediaAcknowledgement = false;
+    await expectLater(
+      upload(key: partKey, metadata: metadata),
+      throwsA(isA<ProviderFailure>()),
+    );
+    expect(sends(), hasLength(2));
+    caption['text'] = original;
+    entity['length'] = original.length;
+    await upload(key: partKey, metadata: metadata);
+    expect(sends(), hasLength(2));
+    expect((await (await receiver()).list().toList()).single.key, partKey);
+  });
 
   test(
     'completed publication retry keeps canonical JSON, time and message count',

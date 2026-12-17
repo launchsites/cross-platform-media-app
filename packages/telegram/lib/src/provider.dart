@@ -159,7 +159,7 @@ final class TelegramStorageProvider
     await checkAvailable();
     final files = <String, _Reference>{}, conflicted = <String>{};
     final issues = <ProviderFailure>[];
-    final linked = <String, _LinkedMediaGroup>{};
+    final linked = <(String, String), _LinkedMediaGroup>{};
     final pending = <_PendingV2Index>[];
     final v2Tokens = <String>{};
     var scannedIndexBytes = 0;
@@ -196,8 +196,8 @@ final class TelegramStorageProvider
     await for (final message in _history(cancellation)) {
       final caption = _caption(message);
       final document = _document(message);
-      final link = _detailsLink(message);
-      if (link != null &&
+      final linkedCaption = _linkedCaption(message);
+      if (linkedCaption != null &&
           document != null &&
           message['sending_state'] == null &&
           _number(message['id']) > 0 &&
@@ -207,9 +207,9 @@ final class TelegramStorageProvider
           _map(message['content'])['@type'] as String,
           _minimalFile(document.file),
         );
-        final group = linked[link];
+        final group = linked[linkedCaption];
         if (group == null) {
-          linked[link] = _LinkedMediaGroup(candidate);
+          linked[linkedCaption] = _LinkedMediaGroup(candidate);
         } else {
           group.count++;
         }
@@ -268,6 +268,10 @@ final class TelegramStorageProvider
         final reference = _map(envelope['telegram']);
         if (reference['chatId'] != chatId) throw const FormatException();
         if (!legacy) {
+          final mediaCaption = _publicationCaption(
+            remote,
+            reference['association'],
+          );
           if (envelope.keys.any(
                 (key) => !{
                   'schemaVersion',
@@ -286,7 +290,7 @@ final class TelegramStorageProvider
               !RegExp(
                 r'^[A-Za-z0-9_-]{32}$',
               ).hasMatch(envelope['publicationId'] as String) ||
-              reference['association'] != 'detailsLink' ||
+              mediaCaption == null ||
               !{'document', 'video'}.contains(reference['mediaType']) ||
               (caption != _detailsCaption &&
                   caption !=
@@ -299,6 +303,7 @@ final class TelegramStorageProvider
               _number(message['id']),
               remote,
               reference['mediaType'] as String,
+              mediaCaption,
             ),
           );
           continue;
@@ -350,7 +355,7 @@ final class TelegramStorageProvider
     for (final index in pending) {
       cancellation?.throwIfCancelled();
       final link = await _privateDetailsLink(index.messageId);
-      final group = linked[link];
+      final group = linked[(link, index.mediaCaption)];
       if (group == null)
         continue; // JSON-first publication is not complete yet.
       if (group.count != 1) {
