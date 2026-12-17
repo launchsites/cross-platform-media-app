@@ -135,6 +135,87 @@ void main() {
     skip: Platform.isWindows,
   );
 
+  test('explicit AAC coder preserves both mapped audio tracks', () async {
+    final directory = await Directory.systemTemp.createTemp(
+      'aac-coder-tracks-',
+    );
+    try {
+      final source = p.join(directory.path, 'two-audio.mp4');
+      await _run('ffmpeg', [
+        '-nostdin',
+        '-v',
+        'error',
+        '-n',
+        '-f',
+        'lavfi',
+        '-i',
+        'color=c=black:s=64x64:r=30:d=4',
+        '-f',
+        'lavfi',
+        '-i',
+        'sine=frequency=997:sample_rate=48000:duration=4',
+        '-f',
+        'lavfi',
+        '-i',
+        'sine=frequency=1499:sample_rate=48000:duration=4',
+        '-map',
+        '0:v:0',
+        '-map',
+        '1:a:0',
+        '-map',
+        '2:a:0',
+        '-c:v',
+        'libx264',
+        '-threads',
+        '1',
+        '-preset',
+        'ultrafast',
+        '-bf',
+        '0',
+        '-c:a',
+        'aac',
+        source,
+      ], stage: 'generate two distinct audio tracks');
+      final original = await File(source).readAsBytes();
+      final result = await _prepareExport(
+        ExportRequest(
+          destinationDirectory: p.join(directory.path, 'Export'),
+          recordings: [
+            ExportRecording(
+              id: 'two-audio',
+              creatorDisplayName: 'Generated',
+              startUtc: DateTime.utc(2026, 12, 17),
+              segments: [MediaSegment(path: source, sequence: 0, closed: true)],
+            ),
+          ],
+        ),
+      );
+      await _expectMuxCoders(directory, [2]);
+      final entry = (result.manifest['recordings'] as List).single as Map;
+      final tracks = (entry['audioTracks'] as List).cast<Map>();
+      expect(tracks, hasLength(2));
+      for (final track in tracks) {
+        expect(track['sampleFrames'], 192000);
+      }
+      final first = await File(
+        p.join(result.directory.path, tracks[0]['file'] as String),
+      ).readAsBytes();
+      final second = await File(
+        p.join(result.directory.path, tracks[1]['file'] as String),
+      ).readAsBytes();
+      expect(first, isNot(equals(second)));
+      final media = await MediaProbe(const MediaToolchain()).inspect(
+        p.join(result.directory.path, entry['videoFile'] as String),
+        fullDecode: true,
+      );
+      expect(media.audio, hasLength(2));
+      expect(media.audio.map((track) => track.codec), everyElement('aac'));
+      expect(await File(source).readAsBytes(), original);
+    } finally {
+      await directory.delete(recursive: true);
+    }
+  });
+
   test(
     'known 500ppm media clock is actually retimed in video and PCM around a preserved anchor',
     () async {
@@ -237,6 +318,7 @@ void main() {
           ),
         );
         final entries = (result.manifest['recordings'] as List).cast<Map>();
+        await _expectMuxCoders(directory, [1, 1]);
         final corrected = entries.singleWhere((r) => r['id'] == 'candidate');
         expect(corrected['clockDriftCorrectionApplied'], true);
         expect(corrected['videoReencodedForClockCorrection'], true);
@@ -289,6 +371,35 @@ void main() {
     },
     timeout: const Timeout(Duration(minutes: 3)),
   );
+}
+
+Future<void> _expectMuxCoders(Directory fixture, List<int> audioCounts) async {
+  // The execv tracer is POSIX-only; the actual two-track export still runs on Windows.
+  if (Platform.isWindows) return;
+  final commands = (await File(
+    p.join(fixture.path, 'export-command-trace.jsonl'),
+  ).readAsLines()).map((line) => jsonDecode(line) as Map);
+  final muxes = commands
+      .map((command) => (command['args'] as List).cast<String>())
+      .where(
+        (args) =>
+            args.contains('-c:a') && args[args.indexOf('-c:a') + 1] == 'aac',
+      )
+      .toList();
+  expect(muxes, hasLength(audioCounts.length));
+  for (var mux = 0; mux < muxes.length; mux++) {
+    final args = muxes[mux];
+    expect(
+      args.where((arg) => arg.startsWith('-aac_coder:')),
+      hasLength(audioCounts[mux]),
+    );
+    for (var audio = 0; audio < audioCounts[mux]; audio++) {
+      final option = '-aac_coder:a:$audio';
+      expect(args, contains(option));
+      expect(args[args.indexOf(option) + 1], 'twoloop');
+    }
+    expect(args[args.indexOf('-b:a') + 1], '192k');
+  }
 }
 
 // This tracer is only for the generated host fixture. execv preserves the child

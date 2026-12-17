@@ -415,6 +415,12 @@ final class MediaProcessor {
             'copy',
             '-c:a',
             'aac',
+            // Keep the established AAC coder instead of a tool-version default.
+            // FFmpeg 9.1's default can stall on near-silent aligned PCM.
+            for (var audio = 0; audio < wavFiles.length; audio++) ...[
+              '-aac_coder:a:$audio',
+              'twoloop',
+            ],
             '-b:a',
             '192k',
             '-movflags',
