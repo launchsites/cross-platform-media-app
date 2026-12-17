@@ -6,7 +6,7 @@ class _GalleryGrid extends StatelessWidget {
 
   final int itemCount;
   final Widget Function(int index) itemBuilder;
-  static const _gap = 16.0;
+  static const _gap = 28.0;
 
   @override
   Widget build(BuildContext context) {
@@ -101,232 +101,224 @@ class _GalleryCard extends StatelessWidget {
     );
     final creatorColor = _creatorColor;
     final ipad = theme.platform == TargetPlatform.iOS;
-    return _GalleryHighlight(
-      selected: selected,
-      child: Card(
-        margin: EdgeInsets.zero,
-        elevation: 0,
-        color: ipad ? Colors.transparent : scheme.surfaceContainerLowest,
-        clipBehavior: Clip.antiAlias,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(18),
-          side: BorderSide(
-            color: ipad ? Colors.transparent : scheme.outlineVariant,
-          ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            AspectRatio(
-              aspectRatio: 16 / 9,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(ipad ? 18 : 0),
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    FutureBuilder<String?>(
-                      future: thumbnail,
-                      builder: (context, snapshot) {
-                        final path = snapshot.data;
-                        if (path == null) {
-                          return _fallback(scheme, creatorColor);
-                        }
-                        return Image.file(
-                          File(path),
-                          fit: BoxFit.cover,
-                          excludeFromSemantics: true,
-                          errorBuilder: (_, _, _) =>
-                              _fallback(scheme, creatorColor),
-                        );
-                      },
-                    ),
-                    Semantics(
-                      label: ipad ? actionLabel : null,
-                      child: Material(
-                        type: MaterialType.transparency,
-                        child: InkWell(
-                          excludeFromSemantics: !ipad,
-                          canRequestFocus: ipad,
-                          onTap: onActivate,
-                        ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _GalleryHighlight(
+          selected: selected,
+          child: AspectRatio(
+            aspectRatio: 16 / 9,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(16),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  FutureBuilder<String?>(
+                    future: thumbnail,
+                    builder: (context, snapshot) {
+                      final path = snapshot.data;
+                      if (path == null) {
+                        return _fallback(scheme, creatorColor);
+                      }
+                      return Image.file(
+                        File(path),
+                        fit: BoxFit.cover,
+                        excludeFromSemantics: true,
+                        errorBuilder: (_, _, _) =>
+                            _fallback(scheme, creatorColor),
+                      );
+                    },
+                  ),
+                  Semantics(
+                    label: ipad ? actionLabel : null,
+                    child: Material(
+                      type: MaterialType.transparency,
+                      child: InkWell(
+                        excludeFromSemantics: !ipad,
+                        canRequestFocus: ipad,
+                        onTap: onActivate,
                       ),
                     ),
-                    if (duration case final length?)
-                      PositionedDirectional(
-                        start: 10,
-                        bottom: 10,
-                        end: 10,
-                        child: Align(
-                          alignment: AlignmentDirectional.centerStart,
-                          child: Semantics(
-                            label: 'Duration',
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                color: const Color(0xcc11131b),
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 4,
-                                ),
-                                child: Text(
-                                  length,
-                                  style: theme.textTheme.labelMedium?.copyWith(
-                                    color: Colors.white,
-                                  ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
+                  ),
+                  if (duration case final length?)
                     PositionedDirectional(
-                      top: 8,
-                      end: 8,
-                      child: Material(
-                        color: ipad ? Colors.black26 : scheme.surface,
-                        shape: const CircleBorder(),
-                        child: Checkbox(
-                          shape: ipad ? const CircleBorder() : null,
-                          side: ipad
-                              ? const BorderSide(color: Colors.white, width: 2)
-                              : null,
-                          value: selected,
-                          semanticLabel: 'Select $title',
-                          onChanged: (value) => onSelected(value ?? false),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            if (ipad)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(4, 8, 4, 4),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: creatorColor,
-                            shape: BoxShape.circle,
-                          ),
-                          child: const SizedBox.square(dimension: 9),
-                        ),
-                        const SizedBox(width: 7),
-                        Expanded(
-                          child: Text(
-                            creatorName,
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                        if (remote)
-                          Icon(
-                            Icons.cloud_download_outlined,
-                            size: 18,
-                            color: scheme.onSurfaceVariant,
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      '$title · $time',
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                    if (!ready && (!remote || status != 'Shared footage'))
-                      Text(status, style: metadata),
-                  ],
-                ),
-              )
-            else
-              Padding(
-                padding: const EdgeInsets.fromLTRB(14, 6, 8, 12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            title,
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: actionLabel,
-                          icon: Icon(actionIcon),
-                          onPressed: onActivate,
-                        ),
-                      ],
-                    ),
-                    Row(
-                      children: [
-                        DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: creatorColor,
-                            shape: BoxShape.circle,
-                          ),
-                          child: const SizedBox.square(dimension: 8),
-                        ),
-                        const SizedBox(width: 7),
-                        Expanded(
-                          child: Text(
-                            creatorName,
-                            style: theme.textTheme.bodyMedium,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 5),
-                    Text('$time · $fileDescription', style: metadata),
-                    const SizedBox(height: 7),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 4,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        if (ready)
-                          DecoratedBox(
+                      start: 10,
+                      bottom: 10,
+                      end: 10,
+                      child: Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: Semantics(
+                          label: 'Duration',
+                          child: DecoratedBox(
                             decoration: BoxDecoration(
-                              color: scheme.secondaryContainer,
-                              borderRadius: BorderRadius.circular(12),
+                              color: const Color(0xcc11131b),
+                              borderRadius: BorderRadius.circular(10),
                             ),
                             child: Padding(
                               padding: const EdgeInsets.symmetric(
-                                horizontal: 9,
-                                vertical: 3,
+                                horizontal: 8,
+                                vertical: 4,
                               ),
                               child: Text(
-                                'Ready',
+                                length,
                                 style: theme.textTheme.labelMedium?.copyWith(
-                                  color: scheme.onSecondaryContainer,
+                                  color: Colors.white,
                                 ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                               ),
                             ),
-                          )
-                        else
-                          Text(status, style: metadata),
-                        if (shared) Text('Shared', style: metadata),
-                      ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  PositionedDirectional(
+                    top: 8,
+                    end: 8,
+                    child: Material(
+                      color: ipad ? Colors.black26 : scheme.surface,
+                      shape: const CircleBorder(),
+                      child: Checkbox(
+                        shape: ipad ? const CircleBorder() : null,
+                        side: ipad
+                            ? const BorderSide(color: Colors.white, width: 2)
+                            : null,
+                        value: selected,
+                        semanticLabel: 'Select $title',
+                        onChanged: (value) => onSelected(value ?? false),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        if (ipad)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(2, 16, 2, 0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontSize: 18,
+                    letterSpacing: -.35,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 5),
+                Row(
+                  children: [
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: creatorColor,
+                        shape: BoxShape.circle,
+                      ),
+                      child: const SizedBox.square(dimension: 8),
+                    ),
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: Text(
+                        '$creatorName · $time',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                    if (remote)
+                      Icon(
+                        Icons.cloud_download_outlined,
+                        size: 18,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                  ],
+                ),
+                if (!ready && (!remote || status != 'Shared footage'))
+                  Text(status, style: metadata),
+              ],
+            ),
+          )
+        else
+          Padding(
+            padding: const EdgeInsets.fromLTRB(2, 10, 2, 4),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        title,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: actionLabel,
+                      icon: Icon(actionIcon),
+                      onPressed: onActivate,
                     ),
                   ],
                 ),
-              ),
-          ],
-        ),
-      ),
+                Row(
+                  children: [
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: creatorColor,
+                        shape: BoxShape.circle,
+                      ),
+                      child: const SizedBox.square(dimension: 8),
+                    ),
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: Text(
+                        creatorName,
+                        style: theme.textTheme.bodyMedium,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 5),
+                Text('$time · $fileDescription', style: metadata),
+                const SizedBox(height: 7),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (ready)
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: scheme.secondaryContainer,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 3,
+                          ),
+                          child: Text(
+                            'Ready',
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              color: scheme.onSecondaryContainer,
+                            ),
+                          ),
+                        ),
+                      )
+                    else
+                      Text(status, style: metadata),
+                    if (shared) Text('Shared', style: metadata),
+                  ],
+                ),
+              ],
+            ),
+          ),
+      ],
     );
   }
 
@@ -427,10 +419,10 @@ class _GalleryHighlightState extends State<_GalleryHighlight>
         widget.child,
         if (_active)
           Positioned.fill(
-            left: -6,
-            top: -6,
-            right: -6,
-            bottom: -6,
+            left: -9,
+            top: -9,
+            right: -9,
+            bottom: -9,
             child: IgnorePointer(
               child: RepaintBoundary(
                 child: CustomPaint(
@@ -458,25 +450,33 @@ class _FlowingBorder extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final bounds = (Offset.zero & size).deflate(3);
-    final outline = RRect.fromRectAndRadius(bounds, const Radius.circular(21));
+    final bounds = (Offset.zero & size).deflate(3.5);
+    final outline = RRect.fromRectAndRadius(
+      bounds,
+      const Radius.circular(21.5),
+    );
     final stroke = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 5.5;
+      ..strokeWidth = 5;
     if (solid != null) {
       stroke.color = solid!;
     } else {
-      stroke.shader = SweepGradient(
-        colors: const [
-          Color(0xff0065ff),
-          Color(0xff00d8ff),
-          Color(0xff00dca3),
-          Color(0xff00c7ff),
-          Color(0xff6343ff),
-          Color(0xff0065ff),
-        ],
-        transform: GradientRotation(phase.value * 2 * math.pi),
-      ).createShader(bounds);
+      // Keep a strong, steady silhouette. Two soft highlights travel at
+      // constant speed around the perimeter, including the short edges.
+      stroke.color = const Color(0xff007aff);
+      canvas.drawRRect(outline, stroke);
+      final contour = (Path()..addRRect(outline)).computeMetrics().first;
+      for (final offset in [0.0, .5]) {
+        final center = (phase.value + offset) % 1 * contour.length;
+        stroke.shader = ui.Gradient.radial(
+          contour.getTangentForOffset(center)!.position,
+          bounds.shortestSide * .88,
+          const [Color(0xff69ffe1), Color(0xff00dbea), Color(0x0000dbea)],
+          const [0, .38, 1],
+        );
+        canvas.drawRRect(outline, stroke);
+      }
+      return;
     }
     canvas.drawRRect(outline, stroke);
   }

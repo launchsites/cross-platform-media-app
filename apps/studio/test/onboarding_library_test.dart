@@ -141,6 +141,8 @@ Future<void> mount(
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
+  await tester.binding.setSurfaceSize(size);
+  addTearDown(() => tester.binding.setSurfaceSize(null));
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
   await tester.pumpWidget(
@@ -399,11 +401,12 @@ void main() {
           await tester.tap(find.text('Everyone'));
           await tester.pumpAndSettle();
           await tester.scrollUntilVisible(
-            find.text('Select day'),
+            find.widgetWithText(TextButton, 'Select day').hitTestable(),
             -100,
             scrollable: galleryScroll,
           );
-          await tester.tap(find.text('Select day'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.widgetWithText(TextButton, 'Select day'));
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 350));
           expect(find.text('Prepare 3 for editing'), findsOneWidget);

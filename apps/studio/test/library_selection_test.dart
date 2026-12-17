@@ -105,6 +105,10 @@ void main() {
           findsOneWidget,
         );
         expect(rings, findsOneWidget);
+        expect(
+          tester.getBottomLeft(rings).dy,
+          lessThan(tester.getTopLeft(find.text('Gameplay other-day')).dy),
+        );
         await tester.tap(find.text('Clear selection'));
         await tester.pumpAndSettle();
         expect(rings, findsNothing);
