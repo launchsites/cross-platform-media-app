@@ -43,7 +43,9 @@ void main() {
       nativeBusy = true;
       nativeWrite = () async {
         if (!await policy.exists()) return;
-        final settings = jsonDecode(await policy.readAsString()) as Map;
+        final settings =
+            jsonDecode(await _readPolicy(policy, windows: Platform.isWindows))
+                as Map;
         if (settings['streamViewEnabled'] != true) return;
         final next = File('${policy.path}.stream-view.next');
         await next.writeAsString(
@@ -543,6 +545,62 @@ void main() {
       }
     },
   );
+
+  test(
+    'policy fixture retries transient Windows read denial before decoding current bytes',
+    () async {
+      const current =
+          '{"streamViewEnabled":true,"streamViewGeneration":"current-generation"}';
+      for (final code in [5, 32, 33]) {
+        final file = File('${root.path}/read-policy-$code.json');
+        await file.writeAsString(current, flush: true);
+        final reader = _PolicyReader(file, code: code, failures: 2);
+        final settings =
+            jsonDecode(await _readPolicy(reader, windows: true)) as Map;
+        expect(reader.attempts, 3);
+        expect(settings['streamViewGeneration'], 'current-generation');
+        expect(await file.readAsString(), current);
+      }
+    },
+  );
+
+  test(
+    'policy fixture persistent read denial fails without synthesizing readiness',
+    () async {
+      final file = File('${root.path}/read-policy-denied.json');
+      const current = '{"streamViewEnabled":false}';
+      await file.writeAsString(current, flush: true);
+      final reader = _PolicyReader(file, code: 32, failures: 99);
+      await expectLater(
+        _readPolicy(reader, windows: true),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(reader.attempts, 8);
+      expect(await file.readAsString(), current);
+      expect(await File('${file.path}.stream-view.json').exists(), isFalse);
+    },
+  );
+
+  test(
+    'policy fixture does not retry unrelated or non-Windows read errors or malformed JSON',
+    () async {
+      final file = File('${root.path}/read-policy-invalid.json');
+      await file.writeAsString('{invalid', flush: true);
+      for (final spec in [(2, true), (13, true), (5, false), (32, false)]) {
+        final reader = _PolicyReader(file, code: spec.$1, failures: 99);
+        await expectLater(
+          _readPolicy(reader, windows: spec.$2),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(reader.attempts, 1);
+      }
+      final reader = _PolicyReader(file, code: 32, failures: 0);
+      final bytes = await _readPolicy(reader, windows: true);
+      expect(() => jsonDecode(bytes), throwsFormatException);
+      expect(reader.attempts, 1);
+      expect(await file.readAsString(), '{invalid');
+    },
+  );
 }
 
 class _Secrets implements EngineSecretStore {
@@ -557,6 +615,24 @@ class _Secrets implements EngineSecretStore {
   @override
   Future<void> remove(String id) async {
     values.remove(id);
+  }
+}
+
+Future<String> _readPolicy(File policy, {required bool windows}) async {
+  // The synthetic producer can race an atomic policy replacement on Windows.
+  // Retry only opening this generated policy; parsing still fails normally and
+  // no native readiness checkpoint is emitted before a complete valid read.
+  for (var attempt = 0; ; attempt++) {
+    try {
+      return await policy.readAsString();
+    } on FileSystemException catch (error) {
+      if (!windows ||
+          !{5, 32, 33}.contains(error.osError?.errorCode) ||
+          attempt >= 7) {
+        rethrow;
+      }
+      await Future<void>.delayed(Duration(milliseconds: 25 * (attempt + 1)));
+    }
   }
 }
 
@@ -580,6 +656,28 @@ Future<void> _replaceCheckpoint(
       await Future<void>.delayed(Duration(milliseconds: 25 * (attempt + 1)));
     }
   }
+}
+
+final class _PolicyReader implements File {
+  _PolicyReader(this.delegate, {required this.code, required this.failures});
+  final File delegate;
+  final int code;
+  int failures, attempts = 0;
+  @override
+  Future<String> readAsString({Encoding encoding = utf8}) async {
+    attempts++;
+    if (failures-- > 0) {
+      throw FileSystemException(
+        'Synthetic policy read denial',
+        delegate.path,
+        OSError('Access denied', code),
+      );
+    }
+    return delegate.readAsString(encoding: encoding);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 final class _CheckpointStage implements File {
