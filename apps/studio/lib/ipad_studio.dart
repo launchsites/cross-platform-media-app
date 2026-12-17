@@ -150,11 +150,11 @@ class _IpadStudioNavigationState extends State<_IpadStudioNavigation> {
       heightFactor: 1,
       child: ConstrainedBox(
         key: const ValueKey('ipad-studio-navigation'),
-        constraints: const BoxConstraints(maxWidth: 460),
+        constraints: const BoxConstraints(maxWidth: 580),
         child: _supportsNative
             ? SizedBox(
                 width: double.infinity,
-                height: 42 + _appearance.labelSize * 2.4,
+                height: 82 + _appearance.labelSize * 2.4,
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
@@ -251,12 +251,12 @@ class _IpadStudioNavigationState extends State<_IpadStudioNavigation> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(icon, color: foreground),
-                const SizedBox(height: 3),
+                Icon(icon, size: 34, color: foreground),
+                const SizedBox(height: 5),
                 Text(
                   label,
                   textAlign: TextAlign.center,
-                  style: theme.textTheme.labelLarge?.copyWith(
+                  style: theme.textTheme.titleMedium?.copyWith(
                     color: foreground,
                   ),
                 ),

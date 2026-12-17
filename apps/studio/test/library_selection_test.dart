@@ -95,19 +95,25 @@ void main() {
           expect(find.byTooltip('Download missing footage'), findsWidgets);
         }
         expect(find.text('Ready'), findsNothing);
+        final rings = find.byKey(const ValueKey('gallery-focus-ring'));
+        expect(rings, findsNothing);
         await tester.tap(newerDayRecording);
-        await tester.pumpAndSettle();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
         expect(
           find.text(ipad ? 'Download (1)' : 'Prepare 1 for editing'),
           findsOneWidget,
         );
+        expect(rings, findsOneWidget);
         await tester.tap(find.text('Clear selection'));
         await tester.pumpAndSettle();
+        expect(rings, findsNothing);
         expect(tester.widget<Checkbox>(newerDayRecording).value, isFalse);
         final olderDay = find.widgetWithText(TextButton, 'Select day').last;
         await tester.ensureVisible(olderDay);
         await tester.tap(olderDay);
-        await tester.pumpAndSettle();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
         expect(
           find.text(ipad ? 'Download (2)' : 'Prepare 2 for editing'),
           findsOneWidget,
@@ -116,6 +122,7 @@ void main() {
             .widgetList<Checkbox>(find.byType(Checkbox))
             .where((checkbox) => checkbox.value == true);
         expect(selected, hasLength(2));
+        expect(rings, findsNWidgets(2));
         if (ipad) {
           await tester.tap(find.text('Clear selection'));
           model.remoteRecordings = [];
@@ -135,7 +142,8 @@ void main() {
           expect(find.byType(Checkbox), findsNWidgets(2));
           expect(model.downloads, isEmpty);
           await tester.tap(find.text('Select day'));
-          await tester.pumpAndSettle();
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 350));
           await tester.tap(find.text('Download (2)'));
           await tester.pumpAndSettle();
           expect(model.downloads, ['shared-files/a.mp4', 'shared-files/b.mov']);

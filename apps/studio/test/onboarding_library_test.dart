@@ -404,7 +404,8 @@ void main() {
             scrollable: galleryScroll,
           );
           await tester.tap(find.text('Select day'));
-          await tester.pumpAndSettle();
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 350));
           expect(find.text('Prepare 3 for editing'), findsOneWidget);
           expect(tester.takeException(), isNull);
           if (size.width == 1024) {

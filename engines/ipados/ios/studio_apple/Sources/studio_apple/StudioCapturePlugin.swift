@@ -678,9 +678,20 @@ private final class GlassNavigationView: UIView, UITabBarDelegate {
             return item
         }
         bar.delegate = self
-        bar.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        bar.frame = bounds
+        // Confine the stacked phone-style tab layout to this floating iPad dock.
+        bar.traitOverrides.horizontalSizeClass = .compact
+        bar.traitOverrides.verticalSizeClass = .regular
         addSubview(bar)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        // Keep UIKit's glass, touch handling and selection animation together.
+        // Preserve room for every label in narrow split-screen windows.
+        let scale = min(1.38, max(1, bounds.width / 360))
+        bar.bounds = CGRect(origin: .zero, size: CGSize(width: bounds.width / scale, height: bounds.height / scale))
+        bar.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        bar.transform = CGAffineTransform(scaleX: scale, y: scale)
     }
 
     required init?(coder: NSCoder) { nil }
