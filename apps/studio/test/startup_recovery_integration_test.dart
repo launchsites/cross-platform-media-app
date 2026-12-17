@@ -153,7 +153,12 @@ void main() {
     expect(record.endUtc, start.add(duration));
     expect(controller.database!.recordingMediaComplete(id), isTrue);
     final part = controller.database!.segments(id).single;
-    expect(part.path, originalPart.path);
+    // A Windows temp directory can be provided as an 8.3 alias and restored
+    // from the manifest as its full path. Both must identify the same file.
+    expect(
+      await FileSystemEntity.identical(part.path, originalPart.path),
+      isTrue,
+    );
     expect(part.sha256, originalPart.sha256);
     expect(await sha256File(File(part.path)), originalPart.sha256);
     expect(controller.jobs, isEmpty);
