@@ -260,12 +260,12 @@ void main() {
   });
 
   testWidgets(
-    'first-run local setup persists name and completion without claiming equipment ready',
+    'first-run local setup keeps the default name and persists completion without claiming equipment ready',
     (tester) async {
       try {
         await mount(tester, harness.model);
         expect(find.textContaining('Welcome to'), findsOneWidget);
-        await tester.enterText(find.byType(TextField), 'Test player');
+        expect(find.byType(TextField), findsNothing);
         await tester.ensureVisible(find.text('Continue'));
         await tester.tap(find.text('Continue'));
         await tester.pumpAndSettle();
@@ -281,10 +281,7 @@ void main() {
         await tester.tap(find.text('Open your studio'));
         await tester.pumpAndSettle();
         expect(harness.model.onboardingRequired, isFalse);
-        expect(
-          harness.model.database!.readSetting('creatorName'),
-          'Test player',
-        );
+        expect(harness.model.database!.readSetting('creatorName'), isNull);
         expect(harness.model.workspace!.autoShare, isFalse);
         expect(find.text('Not connected'), findsOneWidget);
         expect(
@@ -299,7 +296,7 @@ void main() {
           harness = await LibraryHarness.open(root);
         });
         expect(harness.model.onboardingRequired, isFalse);
-        expect(harness.model.creatorName, 'Test player');
+        expect(harness.model.creatorName, 'Player');
         expect(tester.takeException(), isNull);
       } finally {
         await closeWidget(tester, harness);

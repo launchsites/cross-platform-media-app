@@ -170,9 +170,63 @@ class WorkspaceController extends ChangeNotifier {
   final Map<String, String> overlaySourceStates = {};
   String _overlayAccountSignature = '';
   bool _telegramAccountReady = false;
+  int _profileGeneration = 0;
+
+  // Preserve deliberate aliases, including ones chosen before automatic names.
+  bool get _usesAutomaticName {
+    final source = database?.readSetting('creatorNameSource');
+    return source == 'telegram' ||
+        (source == null &&
+            (database?.readSetting('creatorName') ?? 'Player') == 'Player');
+  }
+
+  Future<void> _readTelegramName(
+    TelegramAccount account,
+    int generation,
+  ) async {
+    if (!_usesAutomaticName) return;
+    Map<String, Object?> user;
+    try {
+      user = await account.request(
+        'getMe',
+        const {},
+        const Duration(seconds: 8),
+      );
+    } on Exception {
+      // A profile lookup must never prevent local recording or sign-in.
+      return;
+    }
+    if (_shuttingDown ||
+        generation != _profileGeneration ||
+        !identical(connections?.telegram, account) ||
+        !account.ready ||
+        !_usesAutomaticName ||
+        user['@type'] != 'user') {
+      return;
+    }
+    final first = user['first_name'];
+    if (first is! String) return;
+    final name = first
+        .replaceAll(
+          RegExp(r'[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]'),
+          ' ',
+        )
+        .trim();
+    if (name.isEmpty || name.length > 80) return;
+    _saveCreator(name, automatic: true);
+  }
+
   void _notifyOverlays() => notifyListeners();
   void _connectionsChanged() {
     final ready = connections?.telegram?.ready == true;
+    if (!_shuttingDown && ready != _telegramAccountReady) {
+      final generation = ++_profileGeneration;
+      if (ready) {
+        _track(_readTelegramName(connections!.telegram!, generation));
+      } else if (database?.readSetting('creatorNameSource') == 'telegram') {
+        _saveCreator('Player', automatic: true);
+      }
+    }
     if (ready && !_telegramAccountReady) {
       for (final w in database?.workspaces ?? <WorkspaceRecord>[]) {
         if (w.storageProviderId == 'telegram') {
@@ -580,7 +634,9 @@ class WorkspaceController extends ChangeNotifier {
             'Your recording library index was rebuilt from saved manifests. The damaged metadata was preserved. Check your workspace and sharing settings.';
       }
       if (_shuttingDown) return;
-      creatorName = database!.readSetting('creatorName') as String? ?? 'Player';
+      creatorName = database!.readSetting('creatorNameSource') == 'telegram'
+          ? 'Player'
+          : database!.readSetting('creatorName') as String? ?? 'Player';
       identity = database!.ensureLocalIdentity(
         displayName: creatorName,
         deviceName: Platform.isIOS ? 'iPad' : Platform.localHostname,
@@ -3072,9 +3128,15 @@ class WorkspaceController extends ChangeNotifier {
     }
   }
 
-  void setCreator(String value) {
+  void setCreator(String value) => _saveCreator(value, automatic: false);
+
+  void _saveCreator(String value, {required bool automatic}) {
     if (value.trim().isEmpty) throw ArgumentError('Enter a display name.');
     creatorName = value.trim();
+    database!.writeSetting(
+      'creatorNameSource',
+      automatic ? 'telegram' : 'manual',
+    );
     database!.writeSetting('creatorName', creatorName);
     identity = database!.ensureLocalIdentity(
       displayName: creatorName,

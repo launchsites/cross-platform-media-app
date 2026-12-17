@@ -1,13 +1,41 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:studio_stream_services/studio_stream_services.dart';
 import 'package:studio_telegram/studio_telegram.dart';
 import 'account_connections.dart';
+import 'telegram_sign_in_code.dart';
 import 'workspace_controller.dart';
+
+/// Opens the Telegram sign-in step from an explicit onboarding action.
+Future<void> showTelegramSignIn(
+  BuildContext context,
+  WorkspaceController model,
+) async {
+  final connections = model.connections;
+  await Navigator.of(context).push<void>(
+    MaterialPageRoute(builder: (_) => ConnectionsPage._telegramOnly(model)),
+  );
+  if (connections != null &&
+      identical(model.connections, connections) &&
+      (connections.telegramConnecting ||
+          (connections.telegram != null && !connections.telegram!.ready))) {
+    try {
+      await connections.disconnectTelegram();
+    } catch (_) {
+      // Disconnect still closes the local instance when the service is offline.
+    }
+  }
+}
 
 /// User-facing account consent and authentication, outside ordinary recording.
 class ConnectionsPage extends StatefulWidget {
-  const ConnectionsPage({super.key, required this.model});
+  const ConnectionsPage({super.key, required this.model})
+    : _telegramOnly = false;
+  const ConnectionsPage._telegramOnly(this.model) : _telegramOnly = true;
+
   final WorkspaceController model;
+  final bool _telegramOnly;
   @override
   State<ConnectionsPage> createState() => _ConnectionsPageState();
 }
@@ -18,11 +46,29 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
   String? error;
   TelegramAuthorizationStage? _stage;
   AccountConnections? _observedConnections;
+  TelegramAccount? _qrRequestedFor;
+  Future<void>? _qrRequest;
+  bool _phoneSignIn = false;
+  bool _qrFailed = false;
+
   @override
   void initState() {
     super.initState();
     widget.model.addListener(_modelChanged);
     _bindConnections();
+    _queueTelegramWork();
+    if (widget._telegramOnly) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final connections = widget.model.connections;
+        if (connections != null &&
+            connections.telegramConfigured &&
+            connections.telegram == null &&
+            !connections.telegramConnecting) {
+          unawaited(run(connections.connectTelegram));
+        }
+      });
+    }
   }
 
   void _bindConnections() {
@@ -46,6 +92,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
       oldWidget.model.removeListener(_modelChanged);
       widget.model.addListener(_modelChanged);
       _bindConnections();
+      _queueTelegramWork();
     }
   }
 
@@ -56,7 +103,91 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
       input.clear();
       _stage = next;
     }
-    if (mounted) setState(() {});
+    setState(() {});
+    _queueTelegramWork();
+  }
+
+  void _queueTelegramWork() {
+    final account = widget.model.connections?.telegram;
+    if (account == null || busy) return;
+    if (widget._telegramOnly && account.ready) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            !busy &&
+            widget.model.connections?.telegram?.ready == true &&
+            ModalRoute.of(context)?.isCurrent == true) {
+          Navigator.of(context).pop();
+        }
+      });
+      return;
+    }
+    if (_phoneSignIn ||
+        account.authorization.stage != TelegramAuthorizationStage.phoneNumber ||
+        identical(_qrRequestedFor, account)) {
+      return;
+    }
+    _qrRequestedFor = account;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          _phoneSignIn ||
+          !identical(widget.model.connections?.telegram, account) ||
+          account.authorization.stage !=
+              TelegramAuthorizationStage.phoneNumber) {
+        return;
+      }
+      final work = _requestQr(account);
+      _qrRequest = work;
+      unawaited(
+        work.whenComplete(() {
+          if (identical(_qrRequest, work)) _qrRequest = null;
+        }),
+      );
+    });
+  }
+
+  Future<void> _requestQr(TelegramAccount account) async {
+    try {
+      await account.requestQr();
+    } catch (_) {
+      if (mounted &&
+          !_phoneSignIn &&
+          identical(widget.model.connections?.telegram, account) &&
+          account.authorization.stage ==
+              TelegramAuthorizationStage.phoneNumber) {
+        setState(() => _qrFailed = true);
+      }
+    }
+  }
+
+  void _retryQr() {
+    setState(() {
+      _qrFailed = false;
+      _qrRequestedFor = null;
+    });
+    _queueTelegramWork();
+  }
+
+  Future<void> _usePhoneNumber() => run(() async {
+    final connections = widget.model.connections!;
+    setState(() => _phoneSignIn = true);
+    try {
+      await _qrRequest;
+      if (mounted && identical(widget.model.connections, connections)) {
+        await connections.switchTelegramToPhone();
+      }
+    } catch (_) {
+      if (mounted) setState(() => _phoneSignIn = false);
+      rethrow;
+    }
+  });
+
+  Future<void> _cancelSignIn(AccountConnections connections) async {
+    try {
+      await connections.disconnectTelegram();
+      if (mounted && widget._telegramOnly) Navigator.of(context).pop();
+    } catch (e) {
+      if (mounted) setState(() => error = WorkspaceController.messageFor(e));
+    }
   }
 
   @override
@@ -79,7 +210,10 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
     } catch (e) {
       if (mounted) setState(() => error = WorkspaceController.messageFor(e));
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) {
+        setState(() => busy = false);
+        _queueTelegramWork();
+      }
     }
   }
 
@@ -87,7 +221,11 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
   Widget build(BuildContext context) {
     final connections = widget.model.connections;
     return Scaffold(
-      appBar: AppBar(title: const Text('Connected accounts')),
+      appBar: AppBar(
+        title: Text(
+          widget._telegramOnly ? 'Sign in to Telegram' : 'Connected accounts',
+        ),
+      ),
       body: ListView(
         padding: const EdgeInsets.all(24),
         children: [
@@ -99,15 +237,17 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
                 style: TextStyle(color: Theme.of(context).colorScheme.error),
               ),
             ),
-          Text(
-            'Telegram sharing',
-            style: Theme.of(context).textTheme.titleLarge,
-          ),
-          const SizedBox(height: 8),
-          const Text(
-            'Connect your own account to share ordinary files in a private destination you choose. Automatic sharing stays off until you enable it for the workspace. Your recordings remain on this device.',
-          ),
-          const SizedBox(height: 16),
+          if (!widget._telegramOnly) ...[
+            Text(
+              'Telegram sharing',
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Connect your own account to share ordinary files in a private destination you choose. Automatic sharing stays off until you enable it for the workspace. Your recordings remain on this device.',
+            ),
+            const SizedBox(height: 16),
+          ],
           if (connections == null)
             const Text('Finish opening the workspace first.')
           else if (!connections.telegramConfigured) ...[
@@ -124,22 +264,20 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
           ] else if (connections.telegramConnecting) ...[
             const Text('Connecting to Telegram…'),
             TextButton(
-              onPressed: () async {
-                try {
-                  await connections.disconnectTelegram();
-                } catch (e) {
-                  if (mounted) {
-                    setState(() => error = WorkspaceController.messageFor(e));
-                  }
-                }
-              },
+              onPressed: () => _cancelSignIn(connections),
               child: const Text('Cancel Telegram sign-in'),
             ),
           ] else if (connections.telegram == null)
             Align(
               alignment: Alignment.centerLeft,
               child: FilledButton(
-                onPressed: busy ? null : () => run(connections.connectTelegram),
+                onPressed: busy
+                    ? null
+                    : () {
+                        _phoneSignIn = false;
+                        _qrFailed = false;
+                        unawaited(run(connections.connectTelegram));
+                      },
                 child: const Text('Connect Telegram'),
               ),
             )
@@ -147,23 +285,25 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
             ..._telegram(connections.telegram!),
           if (connections?.telegramError != null)
             Text(connections!.telegramError!),
-          const SizedBox(height: 32),
-          Text(
-            'Streaming accounts',
-            style: Theme.of(context).textTheme.titleLarge,
-          ),
-          const Text(
-            'Use the platform’s browser sign-in. Passwords are entered only on its official page; account tokens stay in secure device storage.',
-          ),
-          for (final platform in StreamPlatform.values) ...[
-            const SizedBox(height: 16),
-            if (connections != null) _stream(platform),
-          ],
-          if (connections?.authorizing == true)
-            TextButton(
-              onPressed: connections!.cancelAuthorization,
-              child: const Text('Cancel account sign-in'),
+          if (!widget._telegramOnly) ...[
+            const SizedBox(height: 32),
+            Text(
+              'Streaming accounts',
+              style: Theme.of(context).textTheme.titleLarge,
             ),
+            const Text(
+              'Use the platform’s browser sign-in. Passwords are entered only on its official page; account tokens stay in secure device storage.',
+            ),
+            for (final platform in StreamPlatform.values) ...[
+              const SizedBox(height: 16),
+              if (connections != null) _stream(platform),
+            ],
+            if (connections?.authorizing == true)
+              TextButton(
+                onPressed: connections!.cancelAuthorization,
+                child: const Text('Cancel account sign-in'),
+              ),
+          ],
           if (busy)
             const Padding(
               padding: EdgeInsets.all(16),
@@ -177,6 +317,9 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
   List<Widget> _telegram(TelegramAccount account) {
     final state = account.authorization;
     if (account.ready) {
+      if (widget._telegramOnly) {
+        return [const Text('Connected to your personal account.')];
+      }
       return [
         const Text('Connected to your personal account.'),
         Wrap(
@@ -251,7 +394,12 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
         ),
       ];
     }
+    final showQr =
+        !_phoneSignIn &&
+        (state.stage == TelegramAuthorizationStage.phoneNumber ||
+            state.stage == TelegramAuthorizationStage.otherDeviceConfirmation);
     final prompt = switch (state.stage) {
+      TelegramAuthorizationStage.phoneNumber when showQr => null,
       TelegramAuthorizationStage.phoneNumber =>
         'Phone number, including country code',
       TelegramAuthorizationStage.code => 'Telegram verification code',
@@ -263,10 +411,15 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
       _ => null,
     };
     return [
-      if (prompt != null) ...[
+      if (showQr)
+        ..._qrSignIn(state)
+      else if (prompt != null) ...[
         TextField(
           controller: input,
           autofocus: true,
+          keyboardType: state.stage == TelegramAuthorizationStage.phoneNumber
+              ? TextInputType.phone
+              : null,
           maxLength: 256,
           obscureText: state.stage == TelegramAuthorizationStage.password,
           autocorrect: false,
@@ -296,7 +449,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
           TelegramAuthorizationStage.registration =>
             'Finish setting up your account in the official Telegram app, then reconnect here.',
           TelegramAuthorizationStage.otherDeviceConfirmation =>
-            'Confirm this sign-in on your other Telegram device, or sign in using your phone number.',
+            'Switching to phone sign-in…',
           TelegramAuthorizationStage.premiumRequired =>
             'Telegram requires another authentication method for this account. Open the official Telegram app for instructions.',
           TelegramAuthorizationStage.closed =>
@@ -316,10 +469,43 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
       TextButton(
         onPressed: busy
             ? null
-            : () => run(widget.model.connections!.disconnectTelegram),
+            : () => run(() => _cancelSignIn(widget.model.connections!)),
         child: const Text('Cancel Telegram sign-in'),
       ),
       if (state.error != null) Text(state.error!),
+    ];
+  }
+
+  List<Widget> _qrSignIn(TelegramAuthorization state) {
+    final code = state.confirmationLink;
+    final waitingForConfirmation =
+        state.stage == TelegramAuthorizationStage.otherDeviceConfirmation;
+    return [
+      const Text(
+        'On another device, open Telegram and go to Settings → Devices → Link Desktop Device. Scan this code to sign in.',
+      ),
+      const SizedBox(height: 12),
+      if (code != null)
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TelegramSignInCode(link: code),
+        )
+      else if (_qrFailed || waitingForConfirmation)
+        const Text('Telegram could not provide a QR code.')
+      else
+        const Text('Waiting for a QR code from Telegram…'),
+      if (_qrFailed && !waitingForConfirmation)
+        TextButton(
+          onPressed: busy ? null : _retryQr,
+          child: const Text('Try QR code again'),
+        ),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton(
+          onPressed: busy ? null : _usePhoneNumber,
+          child: const Text('Use phone number instead'),
+        ),
+      ),
     ];
   }
 

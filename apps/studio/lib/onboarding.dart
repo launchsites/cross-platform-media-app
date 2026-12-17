@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 import 'branding.dart';
+import 'connections_page.dart';
 import 'capture_preview.dart';
 import 'workspace_controller.dart';
 
@@ -24,13 +25,6 @@ class _OnboardingPageState extends State<OnboardingPage> {
   int step = 0;
   bool working = false;
   String? failure;
-  late final name = TextEditingController(text: widget.model.creatorName);
-  @override
-  void dispose() {
-    name.dispose();
-    super.dispose();
-  }
-
   Future<void> run(Future<void> Function() action) async {
     setState(() {
       working = true;
@@ -66,7 +60,9 @@ class _OnboardingPageState extends State<OnboardingPage> {
                 const SizedBox(height: 16),
                 Text(switch (step) {
                   0 =>
-                    'Record together. Keep your gameplay organised and ready for editing.',
+                    widget.model.connections?.telegramConfigured == true
+                        ? 'Sign in to share videos with friends. You can also record without an account.'
+                        : 'Record your gameplay and keep your videos together.',
                   1 =>
                     Platform.isIOS
                         ? 'Connect your HDMI capture card, then choose its video and USB audio input. You can test an internal camera in advanced settings.'
@@ -77,16 +73,31 @@ class _OnboardingPageState extends State<OnboardingPage> {
                 const SizedBox(height: 24),
                 LinearProgressIndicator(value: (step + 1) / 3),
                 const SizedBox(height: 32),
-                if (step == 0)
-                  TextField(
-                    controller: name,
-                    autofocus: true,
-                    maxLength: 80,
-                    decoration: const InputDecoration(
-                      labelText: 'Your display name',
-                      helperText: 'This name appears beside footage you share.',
+                if (step == 0 &&
+                    widget.model.connections?.telegramConfigured == true) ...[
+                  if (widget.model.connections?.telegram?.ready == true)
+                    Text('Telegram connected · ${widget.model.creatorName}')
+                  else ...[
+                    FilledButton.icon(
+                      onPressed: working
+                          ? null
+                          : () => run(() async {
+                              await showTelegramSignIn(context, widget.model);
+                              if (mounted &&
+                                  widget.model.connections?.telegram?.ready ==
+                                      true) {
+                                setState(() => step = 1);
+                              }
+                            }),
+                      icon: const Icon(Icons.send_rounded),
+                      label: const Text('Sign in with Telegram'),
                     ),
-                  ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Studio uses your Telegram first name on videos you share. You can change it in Settings.',
+                    ),
+                  ],
+                ],
                 if (step == 1) ...[
                   if (widget.model.notice != null) Text(widget.model.notice!),
                   if (widget.model.error != null)
@@ -162,6 +173,23 @@ class _OnboardingPageState extends State<OnboardingPage> {
                   ),
                 ],
                 if (step == 2) ...[
+                  if (widget.model.connections?.telegram?.ready == true) ...[
+                    FilledButton.icon(
+                      onPressed: working
+                          ? null
+                          : () => run(() async {
+                              await Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                  builder: (_) =>
+                                      ConnectionsPage(model: widget.model),
+                                ),
+                              );
+                            }),
+                      icon: const Icon(Icons.send_rounded),
+                      label: const Text('Choose a private Telegram channel'),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
                   OutlinedButton.icon(
                     onPressed: working ? null : () => run(widget.chooseSharing),
                     icon: const Icon(Icons.folder_shared_outlined),
@@ -199,7 +227,6 @@ class _OnboardingPageState extends State<OnboardingPage> {
                       onPressed: working
                           ? null
                           : () => run(() async {
-                              if (step == 0) widget.model.setCreator(name.text);
                               if (step < 2) {
                                 setState(() => step++);
                               } else {
@@ -211,6 +238,15 @@ class _OnboardingPageState extends State<OnboardingPage> {
                             ? 'Preparing…'
                             : step == 2
                             ? 'Open your studio'
+                            : step == 0 &&
+                                  widget
+                                          .model
+                                          .connections
+                                          ?.telegramConfigured ==
+                                      true &&
+                                  widget.model.connections?.telegram?.ready !=
+                                      true
+                            ? 'Continue without Telegram'
                             : 'Continue',
                       ),
                     ),

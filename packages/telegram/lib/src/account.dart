@@ -215,6 +215,7 @@ final class TelegramAccount {
   bool _closed = false;
   Future<void>? _closeFuture;
   Future<void>? _parameterSetup;
+  Future<void>? _qrCancellation;
   TelegramAuthorization authorization = const TelegramAuthorization(
     TelegramAuthorizationStage.starting,
   );
@@ -355,8 +356,17 @@ final class TelegramAccount {
       }
     }
     if (value['@type'] is String &&
-        (value['@type'] as String).startsWith('update'))
-      _updates.add(value);
+        (value['@type'] as String).startsWith('update')) {
+      if (value case {
+        '@type': 'updateAuthorizationState',
+        'authorization_state': final Map raw,
+      } when raw.containsKey('link')) {
+        final publicState = Map<Object?, Object?>.of(raw)..remove('link');
+        _updates.add({...value, 'authorization_state': publicState});
+      } else {
+        _updates.add(value);
+      }
+    }
   }
 
   Future<void> _configure() => _parameterSetup ??= _configureOnce();
@@ -446,7 +456,10 @@ final class TelegramAccount {
         stage,
         passwordHint: raw['password_hint'] as String?,
         emailPattern: email as String?,
-        confirmationLink: raw['link'] as String?,
+        confirmationLink:
+            stage == TelegramAuthorizationStage.otherDeviceConfirmation
+            ? _qrConfirmationLink(raw['link'])
+            : null,
         codeLength: (info['length'] ?? codeType['length']) as int?,
         resendAfter: info['timeout'] is int
             ? Duration(seconds: info['timeout'] as int)
@@ -461,6 +474,15 @@ final class TelegramAccount {
             : null,
       ),
     );
+  }
+
+  static String? _qrConfirmationLink(Object? value) {
+    if (value is! String || value.length > 512) return null;
+    // TDLib constructs this exact URL using an unpadded base64url token.
+    final match = RegExp(
+      r'^tg://login\?token=[A-Za-z0-9_-]+$',
+    ).firstMatch(value);
+    return match?.end == value.length ? value : null;
   }
 
   Future<void> submitPhoneNumber(String number) async {
@@ -497,6 +519,43 @@ final class TelegramAccount {
       request('resendAuthenticationCode', {'reason': null});
   Future<void> requestQr() async =>
       request('requestQrCodeAuthentication', {'other_user_ids': <int>[]});
+
+  /// TDLib persists this pending state when simply closed. Wait for its
+  /// explicit logout to finish before opening a replacement instance.
+  Future<void> cancelQr() {
+    final pending = _qrCancellation;
+    if (pending != null) return pending;
+    if (authorization.stage !=
+        TelegramAuthorizationStage.otherDeviceConfirmation) {
+      return Future.value();
+    }
+    return _qrCancellation = _cancelQr().whenComplete(
+      () => _qrCancellation = null,
+    );
+  }
+
+  Future<void> _cancelQr() async {
+    final closed = Completer<void>();
+    final subscription = authorizationChanges.listen((state) {
+      if (state.stage == TelegramAuthorizationStage.closed &&
+          !closed.isCompleted) {
+        closed.complete();
+      }
+    });
+    try {
+      await logOut();
+      await closed.future.timeout(
+        const Duration(seconds: 20),
+        onTimeout: () => throw const TelegramException(
+          408,
+          'Telegram did not finish cancelling the QR sign-in. Try reconnecting.',
+        ),
+      );
+    } finally {
+      await subscription.cancel();
+    }
+  }
+
   Future<void> register({
     required String firstName,
     String lastName = '',

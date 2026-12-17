@@ -10,6 +10,7 @@ import 'package:studio_app/account_connections.dart';
 import 'package:studio_app/application_secrets.dart';
 import 'package:studio_app/connections_page.dart';
 import 'package:studio_app/oauth_browser.dart';
+import 'package:studio_app/telegram_sign_in_code.dart';
 import 'package:studio_app/workspace_controller.dart';
 import 'package:studio_database/studio_database.dart';
 import 'package:studio_platform_bridge/studio_platform_bridge.dart';
@@ -234,6 +235,153 @@ void main() {
   );
 
   testWidgets(
+    'Telegram sign-in opens directly to QR and rotates it without restarting the request',
+    (tester) async {
+      final host = _NativeTdFixture();
+      final f = fixture(telegramOpener: () async => host);
+      final semantics = tester.ensureSemantics();
+      try {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Builder(
+              builder: (context) => Scaffold(
+                body: TextButton(
+                  onPressed: () => showTelegramSignIn(context, f.model),
+                  child: const Text('Start test sign-in'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('Start test sign-in'));
+        await _pumpAccount(
+          tester,
+          () => host.sent('requestQrCodeAuthentication'),
+        );
+        expect(find.text('Sign in to Telegram'), findsOneWidget);
+        expect(find.text('Streaming accounts'), findsNothing);
+        expect(find.byType(TextField), findsNothing);
+        expect(f.db.readSetting('connected.telegram'), isNull);
+
+        const firstLink = 'tg://login?token=synthetic_example_one';
+        const nextLink = 'tg://login?token=synthetic_example_two';
+        host.auth('authorizationStateWaitOtherDeviceConfirmation', firstLink);
+        await tester.pumpAndSettle();
+        final code = find.byType(TelegramSignInCode);
+        expect(tester.widget<TelegramSignInCode>(code).link, firstLink);
+        expect(
+          find.bySemanticsLabel('Telegram sign-in QR code'),
+          findsOneWidget,
+        );
+        expect(find.textContaining(firstLink), findsNothing);
+        final paintedCode = find.descendant(
+          of: code,
+          matching: find.byType(CustomPaint),
+        );
+        final firstPainter = tester.widget<CustomPaint>(paintedCode).painter!;
+
+        host.auth('authorizationStateWaitOtherDeviceConfirmation', nextLink);
+        await tester.pumpAndSettle();
+        expect(tester.widget<TelegramSignInCode>(code).link, nextLink);
+        expect(
+          tester
+              .widget<CustomPaint>(paintedCode)
+              .painter!
+              .shouldRepaint(firstPainter),
+          isTrue,
+        );
+        expect(find.textContaining(nextLink), findsNothing);
+        expect(host.count('requestQrCodeAuthentication'), 1);
+
+        host.auth('authorizationStateWaitPassword');
+        await tester.pumpAndSettle();
+        expect(code, findsNothing);
+        expect(
+          find.text('Telegram two-step verification password'),
+          findsOneWidget,
+        );
+
+        host.auth('authorizationStateReady');
+        await tester.pumpAndSettle();
+        expect(find.text('Start test sign-in'), findsOneWidget);
+        expect(f.db.readSetting('connected.telegram'), isTrue);
+        expect(host.count('logOut'), 0);
+      } finally {
+        semantics.dispose();
+        await tester.pumpWidget(const SizedBox.shrink());
+        await _closeInWidget(tester, f);
+      }
+    },
+  );
+
+  testWidgets(
+    'phone fallback waits for pending QR logout and opens a fresh phone session',
+    (tester) async {
+      final qrHost = _NativeTdFixture();
+      final phoneHost = _NativeTdFixture();
+      var opens = 0;
+      final f = fixture(
+        telegramOpener: () async => opens++ == 0 ? qrHost : phoneHost,
+      );
+      try {
+        await _mount(tester, f.model);
+        final list = find
+            .descendant(
+              of: find.byType(ListView),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        final connect = find.text('Connect Telegram');
+        await _reveal(tester, connect, list);
+        await tester.tap(connect);
+        await _pumpAccount(
+          tester,
+          () => qrHost.sent('requestQrCodeAuthentication'),
+        );
+        qrHost.auth(
+          'authorizationStateWaitOtherDeviceConfirmation',
+          'tg://login?token=synthetic_switch_attempt',
+        );
+        await tester.pump();
+        final usePhone = find.text('Use phone number instead');
+        await _reveal(tester, usePhone, list);
+        await tester.tap(usePhone);
+        await _pumpAccount(tester, () => qrHost.sent('logOut'));
+        expect(opens, 1);
+        expect(find.byType(TelegramSignInCode), findsNothing);
+
+        qrHost.auth('authorizationStateClosed');
+        await _pumpAccount(
+          tester,
+          () => phoneHost.sent('getAuthorizationState'),
+        );
+        await tester.pumpAndSettle();
+        expect(qrHost.closed, isTrue);
+        expect(phoneHost.count('requestQrCodeAuthentication'), 0);
+        final phone = find.byType(TextField);
+        tester.state<ScrollableState>(list).position.jumpTo(0);
+        await tester.pump();
+        await _reveal(tester, phone, list);
+        expect(
+          find.text('Phone number, including country code'),
+          findsOneWidget,
+        );
+        await tester.enterText(phone, '+15550101010');
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await _pumpAccount(
+          tester,
+          () => phoneHost.sent('setAuthenticationPhoneNumber'),
+        );
+        expect(qrHost.count('setAuthenticationPhoneNumber'), 0);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await _closeInWidget(tester, f);
+      }
+    },
+  );
+
+  testWidgets(
     'unconfigured account controls fit narrow large text and never ask for developer credentials',
     (tester) async {
       final f = fixture(configured: false);
@@ -380,6 +528,19 @@ void main() {
       }
     },
   );
+}
+
+Future<void> _pumpAccount(
+  WidgetTester tester,
+  bool Function() condition,
+) async {
+  for (var attempt = 0; !condition() && attempt < 150; attempt++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 2)),
+    );
+    await tester.pump(const Duration(milliseconds: 16));
+  }
+  expect(condition(), isTrue, reason: 'The Telegram operation must settle.');
 }
 
 Future<void> _mount(WidgetTester tester, WorkspaceController model) async {
@@ -593,6 +754,17 @@ final class _NativeTdFixture implements TdJsonTransport {
   );
   final requests = <Map<String, Object?>>[];
   bool closed = false;
+  int count(String method) =>
+      requests.where((request) => request['@type'] == method).length;
+  bool sent(String method) => count(method) > 0;
+
+  void auth(String type, [String? link]) {
+    _messages.add({
+      '@type': 'updateAuthorizationState',
+      'authorization_state': {'@type': type, 'link': ?link},
+    });
+  }
+
   @override
   Stream<Map<String, Object?>> get messages => _messages.stream;
   @override

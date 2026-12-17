@@ -13,6 +13,7 @@ This is a source/dependency ledger, not evidence that a native binary release ha
 | SQLite / Dart sqlite3 | SQLite public domain; binding's own licence | Actual binding/native-assets versions in lockfile; target asset build must be tested |
 | video_player_win | **3.3.2, BSD 3-Clause** | Actual package LICENSE inspected; native Windows Media Foundation playback, no added FFmpeg runtime through this plugin |
 | url_launcher | **6.3.3, BSD 3-Clause** | Actual package LICENSE inspected; native platform link handling |
+| qr | **4.0.1, BSD 3-Clause** | Actual package LICENSE inspected. Encodes sign-in QR codes locally |
 | flutter_timezone | **5.1.1, Apache-2.0** | Actual package LICENSE inspected; native system timezone retrieval. Combined release uses GPLv3 later-version option |
 | window_manager / nativeapi / nativeapi_flutter / cnativeapi | **0.7.2 / 0.6.3 / 0.6.3 / 0.6.3, MIT** | Actual resolved LICENSE texts inspected; Windows close-request protection through the pinned window manager's compatibility API. Full resolved notices/sources collected by packaging |
 | HaishinKit | **2.3.3, BSD 3-Clause** | Native recording/RTMP composition integration source; exact tagged licence retained under `third_party/licenses` and native plugin resources |

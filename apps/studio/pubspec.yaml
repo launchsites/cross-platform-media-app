@@ -1,6 +1,6 @@
 name: studio_app
 description: Local-first recording and collaborative media workspace.
-version: 0.3.1+4
+version: 0.3.1+5
 publish_to: none
 resolution: workspace
 environment:
@@ -31,6 +31,7 @@ dependencies:
     path: ../../packages/design_system
   path: 1.9.1
   path_provider: 2.1.6
+  qr: 4.0.1
   file_selector: 1.1.0
   crypto: 3.0.8
   uuid: 4.6.0

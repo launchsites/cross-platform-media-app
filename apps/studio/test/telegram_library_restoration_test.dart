@@ -56,6 +56,13 @@ void main() {
         final host = TestTdHost(
           Directory(p.join(support.path, 'td-test-session')),
         )..state = 'authorizationStateReady';
+        host.responseOverride = (request) => request['@type'] == 'getMe'
+            ? {
+                '@type': 'user',
+                'first_name': '  Taylor  ',
+                'last_name': 'Private',
+              }
+            : null;
         final model = WorkspaceController(
           applicationDirectory: support,
           recordingEngineFactory: (_) => UnsupportedRecordingEngine(),
@@ -89,6 +96,7 @@ void main() {
             expect(model.indexing, isTrue);
           }
           expect(model.sharedFiles, isEmpty);
+          if (firstScanPending) model.setCreator('My alias');
           opening.complete(host);
           await model.connections!.initialize();
           expect(model.connections!.telegram!.ready, isTrue);
@@ -110,6 +118,8 @@ void main() {
                 ? 'Unrelated guidance arriving during the refresh.'
                 : isNull,
           );
+          expect(model.creatorName, firstScanPending ? 'My alias' : 'Taylor');
+          expect(model.identity!.participant.displayName, model.creatorName);
           expect(provider.checks, 2);
           expect(model.jobs, isEmpty);
           expect(await sha256File(original), expected.sha256);
