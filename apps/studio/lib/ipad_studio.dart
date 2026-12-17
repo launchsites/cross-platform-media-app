@@ -689,6 +689,23 @@ class _IpadRecordPageState extends State<_IpadRecordPage> {
       theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600);
 
   Widget _badge(IconData icon) {
+    if (Theme.of(context).brightness == Brightness.dark) {
+      final color = switch (icon) {
+        Icons.high_quality_outlined => const Color(0xffffce62),
+        Icons.cloud_upload_outlined => const Color(0xff58e7e0),
+        Icons.videocam_outlined => const Color(0xffff7379),
+        _ => const Color(0xff87baff),
+      };
+      return Container(
+        width: 44,
+        height: 44,
+        decoration: BoxDecoration(
+          color: Theme.of(context).colorScheme.surfaceContainerHigh,
+          shape: BoxShape.circle,
+        ),
+        child: Icon(icon, color: color, size: 26),
+      );
+    }
     final tint = switch (icon) {
       Icons.high_quality_outlined => const Color(0xff7253db),
       Icons.cloud_upload_outlined => const Color(0xff007f87),

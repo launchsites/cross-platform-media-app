@@ -52,6 +52,10 @@ void main() {
   runApp(const StudioApp());
 }
 
+ThemeMode studioAppearance(Object? value) =>
+    ThemeMode.values.where((mode) => mode.name == value).firstOrNull ??
+    ThemeMode.dark;
+
 class StudioApp extends StatefulWidget {
   const StudioApp({super.key});
   @override
@@ -60,7 +64,7 @@ class StudioApp extends StatefulWidget {
 
 class _StudioAppState extends State<StudioApp> with WidgetsBindingObserver {
   final model = WorkspaceController();
-  ThemeMode appearance = ThemeMode.system;
+  ThemeMode appearance = studioAppearance(null);
   @override
   void initState() {
     super.initState();
@@ -68,11 +72,7 @@ class _StudioAppState extends State<StudioApp> with WidgetsBindingObserver {
     model.initialize().then((_) {
       final value = model.database?.readSetting('appearance');
       if (mounted) {
-        setState(
-          () => appearance =
-              ThemeMode.values.where((v) => v.name == value).firstOrNull ??
-              ThemeMode.system,
-        );
+        setState(() => appearance = studioAppearance(value));
       }
     });
   }
@@ -410,9 +410,10 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
             const SizedBox(width: 12),
           ],
           if (page == 1)
-            TextButton(
+            TextButton.icon(
               onPressed: () => _navigateTo(2),
-              child: const Text('Transfers'),
+              icon: const Icon(Icons.swap_vert_rounded),
+              label: const Text('Transfers'),
             )
           else if (page == 2 && m.jobs.isNotEmpty)
             TextButton(
@@ -1009,6 +1010,17 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                       icon: const Icon(Icons.person_outline),
                     ),
                   IconButton(
+                    style: Theme.of(context).brightness == Brightness.dark
+                        ? IconButton.styleFrom(
+                            minimumSize: const Size.square(48),
+                            backgroundColor: Theme.of(
+                              context,
+                            ).colorScheme.surfaceContainerHigh,
+                            foregroundColor: Theme.of(
+                              context,
+                            ).colorScheme.primary,
+                          )
+                        : null,
                     tooltip: 'Refresh shared library',
                     onPressed: m.indexing
                         ? null
@@ -1046,6 +1058,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
               return Row(
                 children: [
                   Expanded(child: search),
+                  const SizedBox(width: 12),
                   actions,
                 ],
               );
@@ -1848,11 +1861,19 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
       Text('Make it yours', style: Theme.of(context).textTheme.headlineSmall),
       const SizedBox(height: 20),
       DropdownButtonFormField<ThemeMode>(
+        isExpanded: true,
         initialValue: widget.appearance,
         decoration: const InputDecoration(labelText: 'Appearance'),
         items: [
           for (final v in ThemeMode.values)
-            DropdownMenuItem(value: v, child: Text(v.name)),
+            DropdownMenuItem(
+              value: v,
+              child: Text(switch (v) {
+                ThemeMode.system => 'System',
+                ThemeMode.light => 'Light',
+                ThemeMode.dark => 'Dark',
+              }),
+            ),
         ],
         onChanged: (v) {
           if (v != null) widget.onAppearance(v);

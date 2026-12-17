@@ -17,18 +17,30 @@ abstract final class StudioTokens {
         ColorScheme.fromSeed(
           seedColor: blue,
           brightness: brightness,
-          surface: dark ? const Color(0xff10131a) : const Color(0xfff2f5fa),
+          surface: dark ? const Color(0xff202123) : const Color(0xfff2f5fa),
         ).copyWith(
           primary: accent == StudioTokens.accent
-              ? (dark ? const Color(0xff81c5ff) : blue)
+              ? (dark ? const Color(0xff58e7e0) : blue)
               : null,
+          onPrimary: dark && accent == StudioTokens.accent
+              ? const Color(0xff07282a)
+              : null,
+          primaryContainer: dark && accent == StudioTokens.accent
+              ? const Color(0xff164546)
+              : null,
+          onPrimaryContainer: dark && accent == StudioTokens.accent
+              ? const Color(0xff88fff3)
+              : null,
+          surfaceContainer: dark ? const Color(0xff313338) : null,
+          surfaceContainerHigh: dark ? const Color(0xff3c3e42) : null,
+          surfaceContainerLowest: dark ? const Color(0xff18191c) : null,
           onSurface: dark ? const Color(0xfff3f6fb) : const Color(0xff121923),
           onSurfaceVariant: dark
-              ? const Color(0xffbac5d4)
+              ? const Color(0xffc1c6ce)
               : const Color(0xff526174),
-          surfaceContainerLow: dark ? const Color(0xff202632) : Colors.white,
+          surfaceContainerLow: dark ? const Color(0xff2c2e32) : Colors.white,
           outlineVariant: dark
-              ? const Color(0xff414954)
+              ? const Color(0xff494c51)
               : const Color(0xffdfe6ee),
         );
     return ThemeData(
@@ -98,7 +110,7 @@ class StudioBackdrop extends StatelessWidget {
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
           colors: dark
-              ? const [Color(0xff15263b), Color(0xff10131a), Color(0xff1c1b30)]
+              ? const [Color(0xff252629), Color(0xff202123), Color(0xff1c1d20)]
               : const [Color(0xffd9efff), Color(0xfff4f8fc), Color(0xffe6e6ff)],
         ),
       ),

@@ -702,6 +702,7 @@ private final class GlassNavigationView: UIView, UITabBarDelegate {
               let items = bar.items, items.indices.contains(selected),
               let dark = arguments["dark"] as? Bool else { return false }
         overrideUserInterfaceStyle = dark ? .dark : .light
+        bar.tintColor = dark ? UIColor(red: 0.345, green: 0.906, blue: 0.878, alpha: 1) : nil
         bar.selectedItem = items[selected]
         return true
     }

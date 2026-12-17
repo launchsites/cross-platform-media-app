@@ -99,7 +99,11 @@ class _GalleryCard extends StatelessWidget {
     final metadata = theme.textTheme.bodySmall?.copyWith(
       color: scheme.onSurfaceVariant,
     );
-    final creatorColor = _creatorColor;
+    final dark = theme.brightness == Brightness.dark;
+    final creatorColor = dark
+        ? Color.lerp(_creatorColor, Colors.white, .32)!
+        : _creatorColor;
+    final titleColor = selected && dark ? scheme.primary : scheme.onSurface;
     final ipad = theme.platform == TargetPlatform.iOS;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -179,6 +183,8 @@ class _GalleryCard extends StatelessWidget {
                       color: ipad ? Colors.black26 : scheme.surface,
                       shape: const CircleBorder(),
                       child: Checkbox(
+                        activeColor: scheme.primary,
+                        checkColor: scheme.onPrimary,
                         shape: ipad ? const CircleBorder() : null,
                         side: ipad
                             ? const BorderSide(color: Colors.white, width: 2)
@@ -205,6 +211,7 @@ class _GalleryCard extends StatelessWidget {
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.titleMedium?.copyWith(
+                    color: titleColor,
                     fontSize: 18,
                     letterSpacing: -.35,
                     fontWeight: FontWeight.w600,
@@ -254,6 +261,7 @@ class _GalleryCard extends StatelessWidget {
                       child: Text(
                         title,
                         style: theme.textTheme.titleMedium?.copyWith(
+                          color: titleColor,
                           fontWeight: FontWeight.w600,
                         ),
                       ),

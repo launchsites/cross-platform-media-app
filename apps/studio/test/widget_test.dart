@@ -122,6 +122,16 @@ Future<void> navigate(WidgetTester tester, String destination) async {
 }
 
 void main() {
+  test(
+    'dark is the default and explicit appearance choices survive launch',
+    () {
+      expect(studioAppearance(null), ThemeMode.dark);
+      expect(studioAppearance('unknown'), ThemeMode.dark);
+      for (final mode in ThemeMode.values) {
+        expect(studioAppearance(mode.name), mode);
+      }
+    },
+  );
   testWidgets(
     'iPad record action stays in place and hides setup controls when active',
     (tester) async {

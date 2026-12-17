@@ -35,7 +35,10 @@ class _DesktopNavigation extends StatelessWidget {
       gradient: LinearGradient(
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
-        colors: [dark ? colors.surfaceContainerLow : colors.surface, tint],
+        colors: [
+          dark ? colors.surfaceContainerLow : colors.surface,
+          dark ? colors.surface : tint,
+        ],
       ),
       border: compact
           ? Border(top: BorderSide(color: edge))
