@@ -42,6 +42,40 @@ public struct CapturePolicy {
         return .invalid
     }
 
+    /// Match a nominal gameplay preset to a duration the device actually permits.
+    /// UVC intervals use 100 ns units; fixed 30/60 FPS advertisements can therefore
+    /// sit just outside their nominal reciprocal. Never use an FPS-wide tolerance
+    /// (which could merge 60 with 60000/1001), or configure an out-of-range duration.
+    public static func supportedFrameDuration(for rate: Double,
+            ranges: [(min: CMTime, max: CMTime)]) -> CMTime? {
+        guard supportsGameplayRate(rate) else { return nil }
+        let nominal = frameDuration(for: rate)
+        let quantum = CMTime(value: 1, timescale: 10_000_000)
+        // The four canonical preset denominators have an LCM with 10 MHz of
+        // at most 30 MHz. These bounds are exact, with no floating-point epsilon.
+        let lower = CMTimeSubtract(nominal, quantum)
+        let upper = CMTimeAdd(nominal, quantum)
+        func positiveDuration(_ time: CMTime) -> Bool {
+            time.isNumeric && time.timescale > 0 && time.value > 0 && time.epoch == 0
+        }
+        var nearest: CMTime?
+        for range in ranges {
+            guard positiveDuration(range.min), positiveDuration(range.max),
+                  CMTimeCompare(range.min, range.max) <= 0 else { continue }
+            if CMTimeCompare(nominal, range.min) >= 0,
+               CMTimeCompare(nominal, range.max) <= 0 { return nominal }
+            let boundary = CMTimeCompare(nominal, range.min) < 0 ? range.min : range.max
+            guard CMTimeCompare(boundary, lower) >= 0,
+                  CMTimeCompare(boundary, upper) <= 0 else { continue }
+            // Floating point only ranks already-admitted boundaries; it cannot
+            // expand the exact one-quantum acceptance interval above.
+            if nearest == nil || abs(boundary.seconds - nominal.seconds) < abs(nearest!.seconds - nominal.seconds) {
+                nearest = boundary
+            }
+        }
+        return nearest
+    }
+
     /// A target encoder rate, not a hardware capability or measured output rate.
     /// Video dimensions/cadence come from the selected supported capture format.
     public static func videoBitrate(quality: RecordingQuality, width: Int, height: Int,

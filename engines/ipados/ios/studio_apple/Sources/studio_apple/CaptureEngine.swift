@@ -30,6 +30,7 @@ public final class CaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBuffer
     private var width = 1920
     private var height = 1080
     private var fps = 30.0
+    private var inputFrameDuration = CMTime(value: 1, timescale: 30)
     private var recordingQuality: RecordingQuality = .high
     private var recordingVideoBitrate: Int {
         CapturePolicy.videoBitrate(quality: recordingQuality, width: width, height: height, frameRate: fps)
@@ -179,10 +180,11 @@ public final class CaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBuffer
                      let size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
                      // Never advertise unimplemented HDR/high-resolution paths as usable presets.
                      guard size.width > 0, size.height > 0, size.width <= 1920, size.height <= 1080 else { return nil }
-                     let rates = CapturePolicy.gameplayFrameRates.filter { rate in
-                         format.videoSupportedFrameRateRanges.contains {
-                             $0.minFrameRate <= rate && $0.maxFrameRate >= rate
-                         }
+                     let ranges = format.videoSupportedFrameRateRanges.map {
+                         (min: $0.minFrameDuration, max: $0.maxFrameDuration)
+                     }
+                     let rates = CapturePolicy.gameplayFrameRates.filter {
+                         CapturePolicy.supportedFrameDuration(for: $0, ranges: ranges) != nil
                      }
                      guard !rates.isEmpty else { return nil }
                      return ["index": index, "width": Int(size.width), "height": Int(size.height),
@@ -209,6 +211,10 @@ public final class CaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBuffer
                         "audioSignalReady": self.hasAudio && self.signalIsRecent(self.lastAudioArrival),
                         "selectedAudioInputName": (self.selectedAudioInputName as Any?) ?? NSNull(),
                         "selectedSourceId": (self.device?.uniqueID as Any?) ?? NSNull(),
+                        // Configured advertisement, not measured delivered cadence.
+                        "configuredInputFrameRate": self.device == nil ? NSNull() : NSNumber(value: 1 / self.inputFrameDuration.seconds),
+                        "configuredInputFrameDurationValue": self.device == nil ? NSNull() : NSNumber(value: self.inputFrameDuration.value),
+                        "configuredInputFrameDurationTimescale": self.device == nil ? NSNull() : NSNumber(value: self.inputFrameDuration.timescale),
                         "droppedFrames": self.droppedFrames,
                         "writerBackpressure": self.writerBackpressure,
                         "durationSeconds": self.durationSeconds,
@@ -257,11 +263,12 @@ public final class CaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBuffer
                 }
                 let format = device.formats[formatIndex]
                 let size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                let ranges = format.videoSupportedFrameRateRanges.map {
+                    (min: $0.minFrameDuration, max: $0.maxFrameDuration)
+                }
                 guard size.width > 0, size.height > 0, size.width <= 1920, size.height <= 1080,
-                      CapturePolicy.supportsGameplayRate(frameRate),
-                      format.videoSupportedFrameRateRanges.contains(where: {
-                          $0.minFrameRate <= frameRate && $0.maxFrameRate >= frameRate
-                      }) else { throw CaptureFailure.unavailable("Choose a supported 1080p or lower format at 30 or 60 FPS.") }
+                      let frameDuration = CapturePolicy.supportedFrameDuration(for: frameRate, ranges: ranges)
+                else { throw CaptureFailure.unavailable("Choose a supported 1080p or lower format at 30 or 60 FPS.") }
                 if device.deviceType == .external, audioUID == nil {
                     throw CaptureFailure.unavailable("Select and test the capture card's USB audio input before recording.")
                 }
@@ -301,7 +308,6 @@ public final class CaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBuffer
                 self.session.addInput(video)
                 try device.lockForConfiguration()
                 device.activeFormat = format
-                let frameDuration = CapturePolicy.frameDuration(for: frameRate)
                 device.activeVideoMinFrameDuration = frameDuration
                 device.activeVideoMaxFrameDuration = frameDuration
                 device.unlockForConfiguration()
@@ -340,8 +346,12 @@ public final class CaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBuffer
                 self.width = Int(size.width)
                 self.height = Int(size.height)
                 self.fps = frameRate
+                self.inputFrameDuration = frameDuration
                 self.emit(["type": "configured", "sourceId": device.uniqueID,
                            "width": self.width, "height": self.height, "frameRate": frameRate,
+                           "configuredInputFrameRate": 1 / frameDuration.seconds,
+                           "configuredInputFrameDurationValue": frameDuration.value,
+                           "configuredInputFrameDurationTimescale": frameDuration.timescale,
                            "audioEnabled": self.hasAudio,
                            "selectedAudioInputName": (self.selectedAudioInputName as Any?) ?? NSNull(),
                            "physicalValidationComplete": false])
@@ -778,7 +788,7 @@ public final class CaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBuffer
         if video {
             lastVideoPTS = pts
             let duration = CMSampleBufferGetDuration(sampleBuffer)
-            lastVideoDuration = duration.isNumeric && duration > .zero ? duration : CapturePolicy.frameDuration(for: fps)
+            lastVideoDuration = duration.isNumeric && duration > .zero ? duration : inputFrameDuration
         } else { lastAudioPTS = pts }
         guard let input = video ? videoInput : audioInput else { return }
         guard input.isReadyForMoreMediaData else {
