@@ -35,25 +35,33 @@ final class NativePipelineStressTests: XCTestCase {
         defer {
             sampler.stop()
             if !passed {
-                let failure: [String: Any] = ["mode": mode, "passed": false, "footprint": sampler.summary,
+                var failure: [String: Any] = ["mode": mode, "passed": false, "footprint": sampler.summary,
                     "failure": events.failure ?? "See XCTest error", "generatedEvidencePath": root.path,
                     "callbacks": events.callbackReports, "callbackCount": events.callbackCount,
                     "callbackReportsTruncated": events.callbackCount > events.callbackReports.count,
                     "maximumFragmentBytes": events.maximumFragment, "emittedMediaBytes": events.totalMediaBytes,
-                    "maximumFinalizationBacklog": events.maximumBacklog,
-                    "producer": ["width": 1920, "height": 1080, "frameRate": fps,
-                        "targetVideoBitrate": bitrate, "producedVideoFrames": producedVideo,
-                        "producedAudioChunks": producedAudio, "producedVideoSeconds": Double(producedVideo) / Double(fps),
-                        "wallSeconds": productionStart.map { Double(DispatchTime.now().uptimeNanoseconds - $0) / 1e9 } ?? 0,
-                        "lateFrames": lateFrames, "maximumLatenessSeconds": Double(maximumLateness) / 1e9,
-                        "generatorSetupSeconds": Double(generatorSetupNanos) / 1e9,
-                        "totalGenerationSeconds": Double(generationNanos) / 1e9,
-                        "maximumGenerationMilliseconds": Double(maximumGenerationNanos) / 1e6,
-                        "totalAppendSeconds": Double(appendNanos) / 1e9,
-                        "maximumAppendMilliseconds": Double(maximumAppendNanos) / 1e6,
-                        "pixelPoolRetryCount": poolWaitEvents, "pixelPoolWaitFrames": poolWaitFrames,
-                        "pixelPoolWaitSeconds": Double(poolWaitNanos) / 1e9,
-                        "maximumPixelPoolWaitMilliseconds": Double(maximumPoolWaitNanos) / 1e6]]
+                    "maximumFinalizationBacklog": events.maximumBacklog]
+                var producer: [String: Any] = [:]
+                producer["width"] = 1920
+                producer["height"] = 1080
+                producer["frameRate"] = fps
+                producer["targetVideoBitrate"] = bitrate
+                producer["producedVideoFrames"] = producedVideo
+                producer["producedAudioChunks"] = producedAudio
+                producer["producedVideoSeconds"] = Double(producedVideo) / Double(fps)
+                producer["wallSeconds"] = productionStart.map { Double(DispatchTime.now().uptimeNanoseconds - $0) / 1e9 } ?? 0
+                producer["lateFrames"] = lateFrames
+                producer["maximumLatenessSeconds"] = Double(maximumLateness) / 1e9
+                producer["generatorSetupSeconds"] = Double(generatorSetupNanos) / 1e9
+                producer["totalGenerationSeconds"] = Double(generationNanos) / 1e9
+                producer["maximumGenerationMilliseconds"] = Double(maximumGenerationNanos) / 1e6
+                producer["totalAppendSeconds"] = Double(appendNanos) / 1e9
+                producer["maximumAppendMilliseconds"] = Double(maximumAppendNanos) / 1e6
+                producer["pixelPoolRetryCount"] = poolWaitEvents
+                producer["pixelPoolWaitFrames"] = poolWaitFrames
+                producer["pixelPoolWaitSeconds"] = Double(poolWaitNanos) / 1e9
+                producer["maximumPixelPoolWaitMilliseconds"] = Double(maximumPoolWaitNanos) / 1e6
+                failure["producer"] = producer
                 if let bytes = try? JSONSerialization.data(withJSONObject: failure, options: [.prettyPrinted, .sortedKeys]) {
                     try? bytes.write(to: root.appendingPathComponent("StressFailure.json"), options: .atomic)
                     let attachment = XCTAttachment(data: bytes, uniformTypeIdentifier: UTType.json.identifier)
