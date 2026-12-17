@@ -1,236 +1,38 @@
-name: Source and native build qualification
+# SIDE-BRANCH ONLY: replaces the broad check.yml for this diagnostic branch.
+name: Generated FFmpeg 9.1 AAC coder comparison
 on:
   push:
-  pull_request:
-  workflow_dispatch:
+    branches:
+      - qa/ffmpeg-aac-coder-20261217
 permissions:
   contents: read
 concurrency:
-  group: checks-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
+  group: ffmpeg-aac-coder-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
-  shared-tests:
-    # Linux is a shared-code/media test host, not an application release target.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
-      - name: Install native fixture tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y ffmpeg build-essential cmake ninja-build liblua5.4-0
-          ffmpeg -version
-      - name: Install pinned Flutter source
-        shell: bash
-        run: |
-          set -euo pipefail
-          sdk_dir="$RUNNER_TEMP/flutter-sdk"
-          sdk_revision="$(python3 -c 'import json; print(json.load(open("scripts/toolchain.json"))["flutterRevision"])')"
-          sdk_version="$(python3 -c 'import json; print(json.load(open("scripts/toolchain.json"))["flutterVersion"])')"
-          git init "$sdk_dir"
-          git -C "$sdk_dir" remote add origin https://github.com/flutter/flutter.git
-          git -C "$sdk_dir" fetch --depth 1 origin "refs/tags/$sdk_version:refs/tags/$sdk_version"
-          test "$(git -C "$sdk_dir" rev-parse "refs/tags/$sdk_version^{commit}")" = "$sdk_revision"
-          git -C "$sdk_dir" checkout --detach FETCH_HEAD
-          test "$(git -C "$sdk_dir" rev-parse HEAD)" = "$sdk_revision"
-          echo "$sdk_dir/bin" >> "$GITHUB_PATH"
-      - name: Disable optional SDK telemetry
-        run: flutter config --no-analytics
-      - name: Qualify shared code, widgets and real media fixtures
-        run: bash scripts/check.sh
-
-  windows-source-build:
-    # Compilation and tests only. A release distribution requires independently
-    # reviewed FFmpeg binaries/source manifest via scripts/build-windows.ps1.
-    runs-on: windows-2022
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
-      - name: Install pinned Flutter source
-        id: windows_sdk
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $toolchain = Get-Content -Raw scripts/toolchain.json | ConvertFrom-Json
-          $revision = $toolchain.flutterRevision
-          $version = $toolchain.flutterVersion
-          $sdk = Join-Path $env:RUNNER_TEMP 'flutter-sdk'
-          git init $sdk
-          if ($LASTEXITCODE -ne 0) { throw 'SDK initialization failed.' }
-          git -C $sdk remote add origin https://github.com/flutter/flutter.git
-          git -C $sdk fetch --depth 1 origin "refs/tags/${version}:refs/tags/${version}"
-          if ((git -C $sdk rev-parse "refs/tags/${version}^{commit}") -ne $revision) { throw 'SDK tag revision mismatch.' }
-          if ($LASTEXITCODE -ne 0) { throw 'Pinned SDK fetch failed.' }
-          git -C $sdk checkout --detach FETCH_HEAD
-          if ($LASTEXITCODE -ne 0 -or (git -C $sdk rev-parse HEAD) -ne $revision) { throw 'SDK revision mismatch.' }
-          (Join-Path $sdk 'bin') | Out-File -Append -FilePath $env:GITHUB_PATH
-      - name: Resolve locked dependencies
-        id: windows_dependencies
-        shell: pwsh
-        run: |
-          flutter config --no-analytics
-          flutter pub get --enforce-lockfile
-          if ($LASTEXITCODE -ne 0) { throw 'Dependency resolution failed.' }
-      - name: Install pinned host media fixture tools
-        id: windows_media_tools
-        shell: pwsh
-        run: |
-          choco install ffmpeg --version=9.0.2 --source=https://community.chocolatey.org/api/v2/ --yes --no-progress
-          if ($LASTEXITCODE -ne 0) { throw 'Pinned host FFmpeg installation failed.' }
-          # Invoke the installed binaries directly. Chocolatey's command shims
-          # own a different PID and cannot qualify media-child cancellation.
-          $mediaBin = [IO.Path]::GetFullPath((Join-Path $env:ChocolateyInstall 'lib\ffmpeg\tools\ffmpeg\bin'))
-          function Assert-FixturePe64([string]$File) {
-            $item = Get-Item -LiteralPath $File -Force -ErrorAction Stop
-            if ($item -isnot [IO.FileInfo] -or $item.Length -lt 256) { throw 'Expected a regular native media executable.' }
-            $ancestor = $item
-            while ($null -ne $ancestor) {
-              if (($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Native fixture tools cannot contain links or junctions.' }
-              $ancestor = if ($ancestor -is [IO.DirectoryInfo]) { $ancestor.Parent } else { $ancestor.Directory }
-            }
-            $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($File))
-            try {
-              if ($reader.ReadUInt16() -ne 0x5a4d) { throw 'Missing media PE DOS header.' }
-              $reader.BaseStream.Position = 0x3c
-              $offset = $reader.ReadUInt32()
-              if ($offset -gt $reader.BaseStream.Length - 26) { throw 'Invalid media PE offset.' }
-              $reader.BaseStream.Position = $offset
-              if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) { throw 'Fixture tools must be native AMD64 images.' }
-              $reader.BaseStream.Position = $offset + 24
-              if ($reader.ReadUInt16() -ne 0x20b) { throw 'Fixture tools must be PE32+ images.' }
-            } finally { $reader.Dispose() }
-          }
-          foreach ($tool in @('ffmpeg','ffprobe')) {
-            $actual = Join-Path $mediaBin "$tool.exe"
-            Assert-FixturePe64 $actual
-            $actualHash = (Get-FileHash -LiteralPath $actual -Algorithm SHA256).Hash
-            $shim = Join-Path $env:ChocolateyInstall "bin\$tool.exe"
-            if (!(Test-Path -LiteralPath $shim -PathType Leaf) -or $actualHash -eq (Get-FileHash -LiteralPath $shim -Algorithm SHA256).Hash) { throw 'The native media executable was not distinguished from its command shim.' }
-            Write-Output "$tool native fixture SHA256: $actualHash"
-          }
-          $env:PATH = "$mediaBin;$env:PATH"
-          $mediaBin | Out-File -Append -FilePath $env:GITHUB_PATH
-          foreach ($tool in @('ffmpeg','ffprobe')) {
-            $expected = Join-Path $mediaBin "$tool.exe"
-            $resolved = (Get-Command $tool -CommandType Application -TotalCount 1 -ErrorAction Stop).Source
-            Write-Output "$tool direct fixture path: $resolved"
-            if (![string]::Equals([IO.Path]::GetFullPath($resolved),$expected,[StringComparison]::OrdinalIgnoreCase)) { throw 'Media command does not resolve to the expected direct binary.' }
-          }
-          $ffmpegInfo = @(& (Join-Path $mediaBin 'ffmpeg.exe') -version)
-          if ($LASTEXITCODE -ne 0 -or $ffmpegInfo[0] -notmatch '^ffmpeg version 9\.0\.2(?:[-\s]|$)') { throw 'Host FFmpeg pin mismatch.' }
-          $ffmpegInfo | Write-Output
-          $ffprobeInfo = @(& (Join-Path $mediaBin 'ffprobe.exe') -version)
-          if ($LASTEXITCODE -ne 0 -or $ffprobeInfo[0] -notmatch '^ffprobe version 9\.0\.2(?:[-\s]|$)') { throw 'Host FFprobe pin mismatch.' }
-          $ffprobeInfo | Write-Output
-      - name: Qualify shared native assets and OBS protocol
-        id: windows_packages
-        if: ${{ !cancelled() && steps.windows_dependencies.outcome == 'success' && steps.windows_media_tools.outcome == 'success' }}
-        shell: pwsh
-        run: |
-          foreach ($package in @('packages/core','packages/database','packages/storage','packages/telegram','packages/stream_services','engines/windows')) {
-            Push-Location $package
-            try {
-              dart test --compiler=source --concurrency=1 test
-              if ($LASTEXITCODE -ne 0) { throw "Tests failed in $package" }
-            } finally { Pop-Location }
-          }
-      - name: Qualify Windows CPU media export and recovery
-        id: windows_media
-        if: ${{ !cancelled() && steps.windows_dependencies.outcome == 'success' && steps.windows_media_tools.outcome == 'success' }}
-        working-directory: packages/media
-        shell: pwsh
-        run: |
-          dart test --compiler=source --concurrency=1 test
-          if ($LASTEXITCODE -ne 0) { throw 'Windows media tests failed.' }
-      - name: Smoke-test Windows application source
-        id: windows_smoke
-        if: ${{ !cancelled() && steps.windows_dependencies.outcome == 'success' && steps.windows_media_tools.outcome == 'success' }}
-        working-directory: apps/studio
-        shell: pwsh
-        run: |
-          flutter test --no-pub test/widget_test.dart test/apple_bridge_test.dart test/workspace_destination_test.dart
-          if ($LASTEXITCODE -ne 0) { throw 'Native smoke tests failed.' }
-      - name: Compile Windows application source
-        id: windows_build
-        if: ${{ !cancelled() && steps.windows_dependencies.outcome == 'success' && steps.windows_media_tools.outcome == 'success' }}
-        working-directory: apps/studio
-        shell: pwsh
-        run: |
-          flutter build windows --debug --no-pub --verbose
-          if ($LASTEXITCODE -ne 0) { throw 'Windows compilation failed.' }
-      - name: Retain unconfigured Windows x64 source Debug bundle (not release)
-        if: ${{ !cancelled() && steps.windows_build.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: studio-windows-x64-source-debug-unconfigured-not-release-${{ github.sha }}-${{ github.run_attempt }}
-          path: apps/studio/build/windows/x64/runner/Debug/
-          if-no-files-found: error
-          retention-days: 7
-      # Optional bounded standalone diagnostic. No OBS frontend or recording.
-      - name: Observe hosted Windows libobs capability
-        id: windows_obs_capability
-        if: ${{ !cancelled() && steps.windows_dependencies.outcome == 'success' && steps.windows_media_tools.outcome == 'success' }}
-        shell: pwsh
-        run: ./scripts/test-windows-obs-capability.ps1
-      - name: Retain exact hosted libobs diagnostic receipt
-        if: ${{ !cancelled() && hashFiles('build/qa-probe/capability-result.json') != '' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2, reviewed by parent
-        with:
-          name: studio-windows-x64-libobs-capability-not-hardware-${{ github.sha }}-${{ github.run_attempt }}
-          path: build/qa-probe/capability-result.json
-          if-no-files-found: error
-          retention-days: 7
-
-  ipados-source-build:
-    # Unsigned physical-device compilation cannot establish capture compatibility.
+  generated-aac-coder:
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Install pinned Flutter source
+      - name: Install normal host media tools
+        run: brew install ffmpeg
+      - name: Compare generated reference mux with three AAC coders
         shell: bash
         run: |
           set -euo pipefail
-          sdk_dir="$RUNNER_TEMP/flutter-sdk"
-          sdk_revision="$(python3 -c 'import json; print(json.load(open("scripts/toolchain.json"))["flutterRevision"])')"
-          sdk_version="$(python3 -c 'import json; print(json.load(open("scripts/toolchain.json"))["flutterVersion"])')"
-          git init "$sdk_dir"
-          git -C "$sdk_dir" remote add origin https://github.com/flutter/flutter.git
-          git -C "$sdk_dir" fetch --depth 1 origin "refs/tags/$sdk_version:refs/tags/$sdk_version"
-          test "$(git -C "$sdk_dir" rev-parse "refs/tags/$sdk_version^{commit}")" = "$sdk_revision"
-          git -C "$sdk_dir" checkout --detach FETCH_HEAD
-          test "$(git -C "$sdk_dir" rev-parse HEAD)" = "$sdk_revision"
-          echo "$sdk_dir/bin" >> "$GITHUB_PATH"
-      - name: Disable optional SDK telemetry
-        run: flutter config --no-analytics
-      - name: Install host-only media fixture tools
-        id: ipados_media_tools
-        # Homebrew verifies its distribution; record actual host tool versions.
-        # No Homebrew binary is redistributed in the iPad application.
-        run: |
-          brew install ffmpeg
-          ffmpeg -version
-          ffprobe -version
-      - name: Qualify and compile unsigned iPadOS source
-        id: ipados_qualification
-        run: bash scripts/build-ipados.sh
-      - name: Diagnose generated reference mux native exit and pipe completion
-        if: ${{ !cancelled() && steps.ipados_media_tools.outcome == 'success' }}
-        run: |
           mkdir -p build/qa-diagnostics
-          python3 scripts/diagnose_ffmpeg_mux.py --output-directory build/qa-diagnostics/reference-mux
-      - name: Retain exact generated mux diagnostic receipt
-        if: ${{ !cancelled() && hashFiles('build/qa-diagnostics/reference-mux/receipt.json') != '' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          python3 -u scripts/diagnose_ffmpeg_aac_coder.py --output-directory build/qa-diagnostics/aac-coder > build/qa-diagnostics/aac-coder-driver.log 2>&1
+      - name: Retain exact synthetic-only receipt and driver log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.0
         with:
-          name: studio-macos-generated-mux-diagnostic-not-app-${{ github.sha }}-${{ github.run_attempt }}
-          path: build/qa-diagnostics/reference-mux/receipt.json
+          name: ffmpeg91-aac-coder-generated-only-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            build/qa-diagnostics/aac-coder/receipt.json
+            build/qa-diagnostics/aac-coder-driver.log
           if-no-files-found: error
           retention-days: 7
+          overwrite: false
