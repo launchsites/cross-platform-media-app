@@ -190,10 +190,14 @@ void main() {
       q,
       (jobs) => jobs.single.status == TransferStatus.waitingForProvider,
     );
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    expect(fault.calls, 1);
     await waitFor(q, (jobs) => jobs.single.status == TransferStatus.failed);
     expect(fault.calls, 2);
+    // A busy runner can wake a 50 ms observer after both attempts. Check
+    // the actual provider calls against the same UTC clock as the scheduler.
+    expect(
+      fault.uploadTimes.last.difference(fault.uploadTimes.first),
+      greaterThanOrEqualTo(fault.retryAfter!),
+    );
     fault.alwaysFail = false;
     q.resume('stable-id');
     await waitFor(q, (jobs) => jobs.single.status == TransferStatus.completed);
@@ -386,7 +390,8 @@ class FaultProvider implements StorageProvider {
   final bool failAfterFirstUpload;
   bool alwaysFail;
   final Duration? retryAfter;
-  int calls = 0;
+  final uploadTimes = <DateTime>[];
+  int get calls => uploadTimes.length;
   @override
   String get id => delegate.id;
   @override
@@ -418,7 +423,7 @@ class FaultProvider implements StorageProvider {
     required ProgressCallback onProgress,
     Map<String, Object?> metadata = const {},
   }) async {
-    calls++;
+    uploadTimes.add(DateTime.now().toUtc());
     if (alwaysFail)
       throw ProviderFailure(
         'Provider unavailable.',
