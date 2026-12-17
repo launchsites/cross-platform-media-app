@@ -1088,11 +1088,9 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
           ),
         ),
         if (m.sharedIndexOffline)
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 24, vertical: 8),
-            child: Text(
-              'Showing the last known shared library. Refresh to check current availability.',
-            ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
+            child: Text(m.sharedLibraryStatus),
           ),
         if (selected.isNotEmpty || selectedClips.isNotEmpty)
           Padding(

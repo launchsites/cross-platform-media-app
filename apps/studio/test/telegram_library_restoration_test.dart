@@ -83,6 +83,8 @@ void main() {
           if (!firstScanPending) {
             await _until(() => !model.indexing);
             expect(model.sharedIndexOffline, isTrue);
+            expect(model.sharedLibraryStatus, 'Connecting to Telegram…');
+            expect(model.notice, isNot(contains('sharing folder')));
           } else {
             expect(model.indexing, isTrue);
           }

@@ -262,6 +262,26 @@ class WorkspaceController extends ChangeNotifier {
   List<RemoteRecording> remoteRecordings = [];
   List<RemoteFile> sharedFiles = [];
   bool sharedIndexOffline = false;
+  bool _restoringAccounts = false;
+
+  String get sharedLibraryStatus {
+    if (workspace?.storageProviderId != 'telegram') {
+      return 'Showing the last known shared library. Refresh to check current availability.';
+    }
+    final account = connections?.telegram;
+    if (_restoringAccounts ||
+        connections?.telegramConnecting == true ||
+        account?.authorization.stage == TelegramAuthorizationStage.starting) {
+      return 'Connecting to Telegram…';
+    }
+    if (account?.ready != true) {
+      return 'Check your Telegram connection in Settings. Saved videos are still available.';
+    }
+    return indexing
+        ? 'Checking Telegram for new videos…'
+        : 'Telegram couldn’t refresh the gallery. Try again when you’re online.';
+  }
+
   DateTime? sharedIndexObservedUtc;
   void _restoreSharedIndex() {
     remoteRecordings = [];
@@ -626,7 +646,13 @@ class WorkspaceController extends ChangeNotifier {
         );
       }
       _runtimeReady = true;
-      _track(connections!.initialize());
+      _restoringAccounts = true;
+      _track(
+        connections!.initialize().whenComplete(() {
+          _restoringAccounts = false;
+          if (sharedIndexOffline) notifyListeners();
+        }),
+      );
       _track(_restoreOverlaySecrets());
       _track(_scanEditingRecovery());
       transfers?.setForeground(appForeground);
@@ -2480,7 +2506,11 @@ class WorkspaceController extends ChangeNotifier {
         // A disconnected drive is not evidence of deletion. Keep the previously
         // loaded last-known index and its original observation timestamp.
         sharedIndexOffline = true;
-        notice = _sharedIndexUnavailableNotice;
+        // A Telegram scan can race TDLib account restoration. Gallery shows
+        // live connection state, while local folders retain their offline notice.
+        if (selected.storageProviderId != 'telegram') {
+          notice = _sharedIndexUnavailableNotice;
+        }
         return;
       }
       remoteRecordings = result.recordings;
