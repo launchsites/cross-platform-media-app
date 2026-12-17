@@ -84,6 +84,7 @@ class _ShellTestController extends WorkspaceController {
       recording: true,
       duration: Duration(seconds: 12),
     );
+    notice = 'Recording on this device. Automatic sharing is off.';
     notifyListeners();
   }
 
@@ -91,6 +92,7 @@ class _ShellTestController extends WorkspaceController {
   Future<void> stop() async {
     recorder!.phase = CapturePhase.ready;
     recorder!.state = const EngineSnapshot();
+    notice = null;
     notifyListeners();
   }
 
@@ -125,6 +127,7 @@ void main() {
     (tester) async {
       final controller = await _mountShell(
         tester,
+        size: const Size(768, 1024),
         platform: TargetPlatform.iOS,
       );
       expect(
@@ -152,6 +155,10 @@ void main() {
       expect(find.text('Stop recording'), findsOneWidget);
       expect(find.textContaining('Recording ·'), findsOneWidget);
       expect(tester.getRect(action), startRect);
+      expect(
+        find.text('Recording on this device. Automatic sharing is off.'),
+        findsNothing,
+      );
       expect(find.text('Quality'), findsNothing);
       expect(find.text('Auto-upload'), findsNothing);
 
@@ -166,6 +173,38 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('iPad recording controls stay reachable with large text', (
+    tester,
+  ) async {
+    final controller = await _mountShell(
+      tester,
+      size: const Size(390, 844),
+      textScale: 2,
+      platform: TargetPlatform.iOS,
+    );
+    controller.showCaptureSignal(true);
+    await tester.pumpAndSettle();
+    final action = find.byKey(const ValueKey('ipad-record-action'));
+    final startRect = tester.getRect(action);
+    await tester.tap(action);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(action), startRect);
+    expect(find.text('Stop recording'), findsOneWidget);
+    controller
+      ..busy = true
+      ..error = 'Check your capture card.';
+    controller.showCaptureSignal(true);
+    await tester.pump();
+    expect(tester.widget<FilledButton>(action).onPressed, isNull);
+    expect(tester.getRect(action), startRect);
+    expect(find.text('Check your capture card.'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('ipad-studio-navigation')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'iPad navigation retains Transfers and a persistent seasonal switch at large text',
@@ -205,6 +244,36 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('ipad-record-action')), findsOneWidget);
       expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'capture permission stays on Record without hiding other errors',
+    (tester) async {
+      final controller = await _mountShell(
+        tester,
+        platform: TargetPlatform.iOS,
+      );
+      final nav = find.byKey(const ValueKey('ipad-studio-navigation'));
+      Future<void> open(String label) async {
+        await tester.tap(find.descendant(of: nav, matching: find.text(label)));
+        await tester.pumpAndSettle();
+      }
+
+      const prompt = AppleRecordingEngine.capturePermissionPrompt;
+      controller.error = prompt;
+      await open('Record');
+      expect(find.text(prompt), findsOneWidget);
+      await open('Gallery');
+      expect(find.text(prompt), findsNothing);
+      await tester.tap(find.widgetWithText(TextButton, 'Transfers'));
+      await tester.pumpAndSettle();
+      expect(find.text(prompt), findsNothing);
+      await open('Record');
+      expect(find.text(prompt), findsOneWidget);
+      controller.error = 'Unable to save the recording';
+      await open('Gallery');
+      expect(find.text('Unable to save the recording'), findsOneWidget);
     },
   );
 

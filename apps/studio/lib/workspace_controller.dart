@@ -403,6 +403,13 @@ class WorkspaceController extends ChangeNotifier {
   bool get recording =>
       recorder?.state.recording == true ||
       {CapturePhase.recording, CapturePhase.stopping}.contains(phase);
+  String get _recordingStartedNotice => workspace?.autoShare == true
+      ? 'Recording. Completed segments will be shared with ${workspace!.name}.'
+      : 'Recording on this device. Automatic sharing is off.';
+
+  bool get noticeIsRecordingStart =>
+      recording && notice == _recordingStartedNotice;
+
   bool? get ipadVideoSignalReady {
     final engine = recorder?.engine;
     final ready = engine is AppleRecordingEngine
@@ -1712,9 +1719,7 @@ class WorkspaceController extends ChangeNotifier {
       });
       activeRecordingId = id;
       await recorder!.start(id);
-      notice = workspace!.autoShare
-          ? 'Recording. Completed segments will be shared with ${workspace!.name}.'
-          : 'Recording on this device. Automatic sharing is off.';
+      notice = _recordingStartedNotice;
     } catch (e) {
       // An ambiguous engine acknowledgement may still represent active capture.
       final actual = await recorder!.engine.snapshot().catchError(

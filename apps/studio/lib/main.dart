@@ -365,18 +365,13 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                                 ],
                               ),
                             ),
-                          if (m.error != null) _banner(m.error!, true),
-                          if (m.notice != null && m.exportPhase == null)
-                            _banner(m.notice!, false),
-                          if (m.sharingPausedForCapture)
-                            _banner(
-                              'Sharing is paused to protect recording performance and storage.',
-                              false,
-                            ),
+                          if (!ipad || page != 0) ..._workspaceFeedback(),
                           Expanded(
                             child: switch (page) {
                               0 when ipad => _IpadRecordPage(
                                 model: m,
+                                showDecemberAccent: _showsDecemberAccents,
+                                feedback: _workspaceFeedback(embedded: true),
                                 start: () => run(m.start),
                                 stop: () => run(m.stop),
                                 chooseSource: () => run(_chooseSource),
@@ -445,7 +440,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
             _ => labels[page],
           }, style: Theme.of(context).textTheme.headlineLarge),
         ),
-        if (_showsDecemberAccents) ...[
+        if (_showsDecemberAccents && !(_usesIpadLayout && page == 0)) ...[
           Icon(
             Icons.ac_unit_rounded,
             key: const ValueKey('december-accent'),
@@ -497,8 +492,28 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
       ],
     ),
   );
-  Widget _banner(String text, bool error) => Padding(
-    padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+  List<Widget> _workspaceFeedback({bool embedded = false}) => [
+    if (m.error case final error?
+        when !_usesIpadLayout ||
+            page == 0 ||
+            error != AppleRecordingEngine.capturePermissionPrompt)
+      _banner(error, true, embedded: embedded),
+    if (m.notice != null &&
+        m.exportPhase == null &&
+        (!embedded || !m.noticeIsRecordingStart))
+      _banner(m.notice!, false, embedded: embedded),
+    if (m.sharingPausedForCapture)
+      _banner(
+        'Sharing is paused to protect recording performance and storage.',
+        false,
+        embedded: embedded,
+      ),
+  ];
+
+  Widget _banner(String text, bool error, {bool embedded = false}) => Padding(
+    padding: embedded
+        ? const EdgeInsets.only(bottom: 12)
+        : const EdgeInsets.fromLTRB(20, 0, 20, 12),
     child: Material(
       color: error
           ? Theme.of(context).colorScheme.errorContainer

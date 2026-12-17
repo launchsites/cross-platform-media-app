@@ -17,6 +17,8 @@ export 'package:studio_apple/studio_apple.dart'
 class AppleRecordingEngine
     implements RecordingEngine, AudioInputEngine, RecordingRecoveryEngine {
   static const channel = MethodChannel(appleCaptureMethodChannel);
+  static const capturePermissionPrompt =
+      'Allow camera and microphone access in Settings to use a capture card.';
   int segmentSeconds = 300;
   void setSegmentDuration(Duration duration) {
     if (![60, 120, 300].contains(duration.inSeconds) ||
@@ -205,9 +207,7 @@ class AppleRecordingEngine
   @override
   Future<void> connect() async {
     if (await channel.invokeMethod<bool>('requestPermissions') != true) {
-      throw StateError(
-        'Allow camera and microphone access in Settings to use a capture card.',
-      );
+      throw StateError(capturePermissionPrompt);
     }
     await channel.invokeListMethod<String>('recover');
   }

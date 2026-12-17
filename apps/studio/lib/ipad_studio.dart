@@ -120,6 +120,8 @@ class _IpadStudioNavigation extends StatelessWidget {
 class _IpadRecordPage extends StatefulWidget {
   const _IpadRecordPage({
     required this.model,
+    required this.showDecemberAccent,
+    required this.feedback,
     required this.start,
     required this.stop,
     required this.chooseSource,
@@ -132,6 +134,8 @@ class _IpadRecordPage extends StatefulWidget {
   });
 
   final WorkspaceController model;
+  final bool showDecemberAccent;
+  final List<Widget> feedback;
   final VoidCallback start, stop, chooseSource, reconnect, chooseQuality;
   final VoidCallback chooseSharing, openTransfers, toggleStreaming;
   final ValueChanged<bool> setAutoShare;
@@ -173,303 +177,377 @@ class _IpadRecordPageState extends State<_IpadRecordPage> {
     final signal = m.ipadVideoSignalReady;
     final ready = signal == true || m.canRecord;
     final awaitingEquipment = !ready && !active;
-    final previewAvailable = signal == true || _showPreview;
-    final (status, detail) = switch ((m.recording, signal)) {
-      _ when saving => ('Saving recording…', null),
-      _ when starting => ('Starting recording…', null),
+    final controlsLocked = m.busy || streaming;
+    final (status, detail, statusIcon) = switch ((m.recording, signal)) {
+      _ when saving => ('Saving recording…', null, Icons.save_outlined),
+      _ when starting => ('Starting recording…', null, Icons.hourglass_top),
       (true, false) => (
         'Video signal lost',
-        'Check your console and the cable in HDMI IN. Open Gallery to see completed footage.',
+        'Check the HDMI IN connection. Elapsed · ${_duration(m.duration)}',
+        Icons.link_off_rounded,
       ),
-      (true, _) => ('Recording · ${_duration(m.duration)}', null),
+      (true, _) => (
+        'Recording · ${_duration(m.duration)}',
+        null,
+        Icons.fiber_manual_record,
+      ),
       (_, true) => (
         'Video connected',
-        m.canRecord ? 'Check the picture before you start.' : m.captureStatus,
+        m.canRecord ? null : m.captureStatus,
+        Icons.check_rounded,
       ),
       _
           when m.phase == CapturePhase.disconnected ||
               (m.recorder?.source == null && m.sources.isEmpty) =>
-        ('Connect your capture card', 'Plug the capture card into your iPad.'),
+        (
+          'Connect your capture card',
+          'Plug the capture card into your iPad.',
+          Icons.videocam_off_outlined,
+        ),
       _ when m.recorder?.source == null => (
         'Choose a video source',
-        'Select your capture card to check its video signal.',
+        null,
+        Icons.videocam_outlined,
       ),
       _ => (
         'Waiting for video signal',
         'Turn on your console and check that the HDMI cable is plugged into HDMI IN.',
+        Icons.link_off_rounded,
       ),
     };
     final workspace = m.workspace;
     final sharingConfigured =
         workspace != null && m.sharingConfigured(workspace);
     final autoShare = workspace?.autoShare == true;
-    final remaining = m.estimatedCapacitySeconds;
+    final estimate = m.estimatedCapacitySeconds;
+    final remaining = estimate != null && estimate.isFinite ? estimate : null;
     final storage = m.availableBytes;
     final lowStorage =
         (storage != null && storage < 3600000000) ||
         (remaining != null && remaining <= 600);
-    final signalStatus = Column(
+    final signalStatus = Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(status, style: theme.textTheme.headlineSmall),
-        if (detail != null) ...[
-          const SizedBox(height: 6),
-          Text(detail, style: theme.textTheme.bodyLarge),
+        Container(
+          width: 52,
+          height: 52,
+          decoration: BoxDecoration(
+            color: m.recording
+                ? colors.errorContainer
+                : colors.primaryContainer,
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Icon(
+            statusIcon,
+            size: 28,
+            color: m.recording
+                ? colors.onErrorContainer
+                : colors.onPrimaryContainer,
+          ),
+        ),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                status,
+                style: theme.textTheme.headlineMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              if (detail != null) ...[
+                const SizedBox(height: 4),
+                Text(detail, style: theme.textTheme.bodyLarge),
+              ],
+            ],
+          ),
+        ),
+        if (widget.showDecemberAccent) ...[
+          const SizedBox(width: 10),
+          Icon(
+            Icons.ac_unit_rounded,
+            key: const ValueKey('december-accent'),
+            color: colors.tertiary,
+            size: 22,
+          ),
         ],
       ],
     );
 
-    return LayoutBuilder(
-      builder: (context, viewport) => SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-        child: Center(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxWidth: 720,
-              minHeight: awaitingEquipment
-                  ? math.max(0, viewport.maxHeight - 32)
-                  : 0,
+    final controls = <Widget>[
+      if (signal == true || _showPreview)
+        _controlRow(
+          icon: _showPreview
+              ? Icons.visibility_off_outlined
+              : Icons.visibility_outlined,
+          title: _showPreview ? 'Hide picture' : 'Check picture',
+          onTap: _togglePreview,
+        ),
+      if (!active && signal != true)
+        _controlRow(
+          icon: Icons.refresh_rounded,
+          title: 'Reconnect',
+          onTap: controlsLocked ? null : widget.reconnect,
+        ),
+      if (!active)
+        _controlRow(
+          icon: Icons.videocam_outlined,
+          title: 'Video source',
+          detail: m.recorder?.source?.name,
+          onTap: controlsLocked ? null : widget.chooseSource,
+        ),
+      if (!active && ready) ...[
+        _controlRow(
+          icon: Icons.high_quality_outlined,
+          title: 'Quality',
+          detail: switch (m.recordingQuality) {
+            'standard' => 'Smaller files',
+            'best' => 'Best',
+            _ => 'Good',
+          },
+          onTap: controlsLocked ? null : widget.chooseQuality,
+        ),
+        if (sharingConfigured)
+          SwitchListTile.adaptive(
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 20,
+              vertical: 8,
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisAlignment: awaitingEquipment
-                  ? MainAxisAlignment.center
-                  : MainAxisAlignment.start,
-              children: [
-                Material(
-                  color: colors.surfaceContainerLow,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(26),
-                    side: BorderSide(color: colors.outlineVariant),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.all(20),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (awaitingEquipment) ...[
-                          signalStatus,
-                          const SizedBox(height: 18),
-                        ],
-                        FilledButton.icon(
-                          key: const ValueKey('ipad-record-action'),
-                          style: FilledButton.styleFrom(
-                            minimumSize: const Size(48, 76),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 16,
-                            ),
-                            textStyle: theme.textTheme.titleLarge?.copyWith(
-                              fontWeight: FontWeight.w600,
-                            ),
-                            backgroundColor: m.recording ? colors.error : null,
-                            foregroundColor: m.recording
-                                ? colors.onError
-                                : null,
-                          ),
-                          onPressed: m.busy || starting || saving
-                              ? null
-                              : m.recording
-                              ? widget.stop
-                              : m.canRecord
-                              ? widget.start
-                              : null,
-                          icon: Icon(
-                            m.recording
-                                ? Icons.stop_rounded
-                                : Icons.fiber_manual_record,
-                          ),
-                          label: Text(
-                            saving
-                                ? 'Saving recording…'
-                                : starting
-                                ? 'Starting recording…'
-                                : m.recording
-                                ? 'Stop recording'
-                                : 'Start recording',
-                            textAlign: TextAlign.center,
-                          ),
-                        ),
-                        if (!awaitingEquipment) ...[
-                          const SizedBox(height: 22),
-                          signalStatus,
-                        ],
-                        if (m.recording && signal == false) ...[
-                          const SizedBox(height: 6),
-                          Text('Elapsed · ${_duration(m.duration)}'),
-                        ],
-                        if (previewAvailable || !active) ...[
-                          const SizedBox(height: 8),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 6,
-                            children: [
-                              if (previewAvailable)
-                                TextButton.icon(
-                                  onPressed: _togglePreview,
-                                  icon: Icon(
-                                    _showPreview
-                                        ? Icons.visibility_off_outlined
-                                        : Icons.visibility_outlined,
-                                  ),
-                                  label: Text(
-                                    _showPreview
-                                        ? 'Hide picture'
-                                        : 'Check picture',
-                                  ),
-                                ),
-                              if (!active && signal != true)
-                                TextButton.icon(
-                                  onPressed: m.busy || streaming
-                                      ? null
-                                      : widget.reconnect,
-                                  icon: const Icon(Icons.refresh),
-                                  label: const Text('Reconnect'),
-                                ),
-                              if (!active)
-                                TextButton.icon(
-                                  onPressed: m.busy || streaming
-                                      ? null
-                                      : widget.chooseSource,
-                                  icon: const Icon(Icons.videocam_outlined),
-                                  label: const Text('Video source'),
-                                ),
-                            ],
-                          ),
-                        ],
-                        if (_showPreview) ...[
-                          const SizedBox(height: 10),
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(14),
-                            child: AspectRatio(
-                              aspectRatio: 16 / 9,
-                              child: ColoredBox(
-                                color: const Color(0xff101116),
-                                child: CapturePreview(model: m),
+            secondary: Icon(Icons.cloud_upload_outlined, color: colors.primary),
+            title: Text('Auto-upload', style: _controlTitle(theme)),
+            subtitle: Text(m.sharingDestination),
+            value: autoShare,
+            onChanged: controlsLocked ? null : widget.setAutoShare,
+          )
+        else
+          _controlRow(
+            icon: Icons.cloud_upload_outlined,
+            title: 'Auto-upload',
+            detail: 'Choose a destination',
+            onTap: controlsLocked ? null : widget.chooseSharing,
+          ),
+      ] else if (active)
+        _controlRow(
+          icon: Icons.cloud_upload_outlined,
+          title: 'Transfers',
+          detail: _uploadStatus(m, autoShare),
+          onTap: widget.openTransfers,
+        ),
+      if (streaming || m.streamingBusy || streamDestination != null)
+        _controlRow(
+          icon: Icons.sensors,
+          title: m.streamingBusy
+              ? 'Connecting…'
+              : streaming
+              ? 'Stop streaming'
+              : 'Go live',
+          detail: streaming && (m.broadcastHealth.congestion ?? 0) >= .2
+              ? m.sharingPausedForCapture
+                    ? 'Stream connection is unstable. Sharing is paused.'
+                    : 'Stream connection is unstable.'
+              : streamDestination,
+          onTap: m.streamingBusy || (m.busy && !streaming)
+              ? null
+              : widget.toggleStreaming,
+        ),
+    ];
+
+    return LayoutBuilder(
+      builder: (context, viewport) {
+        final largeText = MediaQuery.textScalerOf(context).scale(1) > 1.3;
+        // Base the portrait inset on the viewport alone so the button keeps the
+        // same position when recording replaces the setup rows below it.
+        final topInset =
+            !awaitingEquipment &&
+                !largeText &&
+                viewport.maxHeight > viewport.maxWidth
+            ? ((viewport.maxHeight - 520) / 2).clamp(0.0, 164.0)
+            : 0.0;
+        return SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(20, 12 + topInset, 20, 24),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: 670,
+                minHeight: awaitingEquipment
+                    ? math.max(0, viewport.maxHeight - 36)
+                    : 0,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisAlignment: awaitingEquipment
+                    ? MainAxisAlignment.center
+                    : MainAxisAlignment.start,
+                children: [
+                  Material(
+                    color: colors.surfaceContainerLow,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(28),
+                      side: BorderSide(color: colors.outlineVariant),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (awaitingEquipment) ...[
+                            signalStatus,
+                            const SizedBox(height: 20),
+                          ],
+                          FilledButton.icon(
+                            key: const ValueKey('ipad-record-action'),
+                            style: FilledButton.styleFrom(
+                              minimumSize: const Size(48, 88),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 16,
                               ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(18),
+                              ),
+                              textStyle: theme.textTheme.headlineSmall
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                              backgroundColor: m.recording
+                                  ? colors.error
+                                  : null,
+                              foregroundColor: m.recording
+                                  ? colors.onError
+                                  : null,
+                            ),
+                            onPressed: m.busy || starting || saving
+                                ? null
+                                : m.recording
+                                ? widget.stop
+                                : m.canRecord
+                                ? widget.start
+                                : null,
+                            icon: Icon(
+                              m.recording
+                                  ? Icons.stop_rounded
+                                  : Icons.fiber_manual_record,
+                              size: 26,
+                            ),
+                            label: Text(
+                              saving
+                                  ? 'Saving recording…'
+                                  : starting
+                                  ? 'Starting recording…'
+                                  : m.recording
+                                  ? 'Stop recording'
+                                  : 'Start recording',
+                              textAlign: TextAlign.center,
                             ),
                           ),
+                          if (!awaitingEquipment) ...[
+                            const SizedBox(height: 22),
+                            signalStatus,
+                          ],
                         ],
-                      ],
-                    ),
-                  ),
-                ),
-                if (lowStorage && (storage != null || remaining != null)) ...[
-                  const SizedBox(height: 14),
-                  Text(
-                    remaining == null
-                        ? '${_bytes(storage!)} free on this iPad.'
-                        : remaining < 60
-                        ? 'Less than a minute of recording space left.'
-                        : 'About ${(remaining / 60).floor()} minutes of recording space left.',
-                    style: theme.textTheme.bodyLarge?.copyWith(
-                      color: colors.error,
-                    ),
-                  ),
-                ],
-                if (!active && ready) ...[
-                  const SizedBox(height: 14),
-                  ListTile(
-                    leading: const Icon(Icons.high_quality_outlined),
-                    title: const Text('Quality'),
-                    subtitle: Text(switch (m.recordingQuality) {
-                      'standard' => 'Smaller files',
-                      'best' => 'Best',
-                      _ => 'Good',
-                    }),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: m.busy || streaming ? null : widget.chooseQuality,
-                  ),
-                  SwitchListTile.adaptive(
-                    secondary: const Icon(Icons.cloud_upload_outlined),
-                    title: const Text('Auto-upload'),
-                    subtitle: Text(
-                      sharingConfigured
-                          ? 'Destination · ${m.sharingDestination}'
-                          : 'Choose a destination in Settings.',
-                    ),
-                    value: autoShare,
-                    onChanged: sharingConfigured && !m.busy && !streaming
-                        ? widget.setAutoShare
-                        : null,
-                  ),
-                  if (!sharingConfigured)
-                    Align(
-                      alignment: AlignmentDirectional.centerStart,
-                      child: TextButton(
-                        onPressed: widget.chooseSharing,
-                        child: const Text('Sharing settings'),
                       ),
                     ),
-                ] else if (active)
-                  Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: TextButton.icon(
-                      onPressed: widget.openTransfers,
-                      icon: const Icon(Icons.cloud_upload_outlined),
-                      label: Text(_uploadStatus(m, autoShare)),
-                    ),
                   ),
-                if (m.audioNames['game'] case final name?)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(
-                      vertical: 8,
-                      horizontal: 16,
+                  if (widget.feedback.isNotEmpty) ...[
+                    const SizedBox(height: 16),
+                    ...widget.feedback,
+                  ],
+                  if (lowStorage && (storage != null || remaining != null)) ...[
+                    const SizedBox(height: 14),
+                    Text(
+                      remaining == null
+                          ? '${_bytes(storage!)} free on this iPad.'
+                          : remaining < 60
+                          ? 'Less than a minute of recording space left.'
+                          : 'About ${(remaining / 60).floor()} minutes of recording space left.',
+                      style: theme.textTheme.bodyLarge?.copyWith(
+                        color: colors.error,
+                      ),
                     ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('Capture audio · $name'),
-                        if (m.audioMeters
-                                .where((a) => a['slot'] == 'game')
-                                .firstOrNull
-                            case final audio?)
-                          LinearProgressIndicator(
-                            value: (audio['peak'] as num).toDouble().clamp(
-                              0,
-                              1,
+                  ],
+                  if (_showPreview) ...[
+                    const SizedBox(height: 16),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(18),
+                      child: AspectRatio(
+                        aspectRatio: 16 / 9,
+                        child: ColoredBox(
+                          color: const Color(0xff101116),
+                          child: CapturePreview(model: m),
+                        ),
+                      ),
+                    ),
+                  ],
+                  if (controls.isNotEmpty) ...[
+                    const SizedBox(height: 16),
+                    Material(
+                      color: colors.surfaceContainerLow,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(24),
+                        side: BorderSide(color: colors.outlineVariant),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: Column(
+                        children: [
+                          for (final (index, control) in controls.indexed) ...[
+                            if (index > 0)
+                              const Divider(indent: 20, endIndent: 20),
+                            control,
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                  if (m.audioNames['game'] case final name?)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('Capture audio · $name'),
+                          if (m.audioMeters
+                                  .where((a) => a['slot'] == 'game')
+                                  .firstOrNull
+                              case final audio?)
+                            LinearProgressIndicator(
+                              value: (audio['peak'] as num).toDouble().clamp(
+                                0,
+                                1,
+                              ),
+                              semanticsLabel: 'Capture audio activity',
                             ),
-                            semanticsLabel: 'Capture audio activity',
-                          ),
-                      ],
-                    ),
-                  ),
-                if (streaming || m.streamingBusy || streamDestination != null)
-                  Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: TextButton.icon(
-                      onPressed: m.streamingBusy || (m.busy && !streaming)
-                          ? null
-                          : widget.toggleStreaming,
-                      icon: const Icon(Icons.sensors),
-                      label: Text(
-                        m.streamingBusy
-                            ? 'Connecting…'
-                            : streaming
-                            ? 'Stop streaming'
-                            : 'Go live',
+                        ],
                       ),
                     ),
-                  ),
-                if (streaming && streamDestination != null)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: Text(
-                      '$streamDestination · ${m.broadcastHealth.phase}',
-                    ),
-                  ),
-                if (streaming && (m.broadcastHealth.congestion ?? 0) >= .2)
-                  const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 16),
-                    child: Text(
-                      'Stream connection is unstable. Sharing is paused.',
-                    ),
-                  ),
-              ],
+                ],
+              ),
             ),
           ),
-        ),
+        );
+      },
+    );
+  }
+
+  TextStyle? _controlTitle(ThemeData theme) =>
+      theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600);
+
+  Widget _controlRow({
+    required IconData icon,
+    required String title,
+    String? detail,
+    required VoidCallback? onTap,
+  }) {
+    final theme = Theme.of(context);
+    return ListTile(
+      minTileHeight: 64,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
+      leading: Icon(
+        icon,
+        color: onTap == null ? null : theme.colorScheme.primary,
       ),
+      title: Text(title, style: _controlTitle(theme)),
+      subtitle: detail == null ? null : Text(detail),
+      trailing: onTap == null ? null : const Icon(Icons.chevron_right),
+      onTap: onTap,
     );
   }
 
@@ -478,13 +556,11 @@ class _IpadRecordPageState extends State<_IpadRecordPage> {
       (job) => job.direction == TransferDirection.upload,
     );
     if (uploads.any((job) => job.status == TransferStatus.uploading)) {
-      return 'Uploading · Transfers';
+      return 'Uploading';
     }
     if (uploads.any((job) => !job.terminal)) {
-      return 'Uploads waiting · Transfers';
+      return 'Uploads waiting';
     }
-    return autoShare
-        ? 'Auto-upload on · Transfers'
-        : 'Auto-upload off · Transfers';
+    return autoShare ? 'Auto-upload on' : 'Auto-upload off';
   }
 }
