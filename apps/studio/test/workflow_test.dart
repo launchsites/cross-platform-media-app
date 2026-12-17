@@ -290,9 +290,39 @@ void main() {
         isTrue,
       );
       expect(receiver.model.library(), isEmpty);
+      final editingStatuses = <String>{};
+      final downloadFractions = <double>[];
+      receiver.model.transfers!.setBandwidthLimit(128 * 1024);
+      receiver.model.addListener(() {
+        if (receiver.model.editingProgress case final progress?) {
+          editingStatuses.add(progress.status);
+          final fraction = progress.fraction;
+          if (fraction != null &&
+              progress.status.startsWith('Downloading footage')) {
+            downloadFractions.add(fraction);
+          }
+          expect(receiver.model.editingCanContinueOffline, isFalse);
+        }
+      });
       final output = await receiver.model.prepareSelectionForEditing({
         recordingId,
       }, p.join(root.path, 'Editing'));
+      expect(
+        editingStatuses,
+        containsAllInOrder([
+          'Finding footage',
+          'Downloading footage',
+          'Checking downloaded footage',
+          'Checking source footage',
+          'Joining footage',
+          'Checking editing files',
+          'Saving editing files',
+        ]),
+      );
+      expect(downloadFractions, isNotEmpty);
+      expect(downloadFractions.every((fraction) => fraction < 1), isTrue);
+      expect(editingStatuses.any((status) => status.contains('100%')), isFalse);
+      expect(receiver.model.editingProgress, isNull);
       final imported = receiver.model.database!.recording(recordingId)!;
       expect(imported.workspaceId, 'receiver-workspace');
       expect(imported.creatorId, participantId);

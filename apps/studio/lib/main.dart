@@ -14,6 +14,7 @@ import 'capture_preview.dart';
 import 'connections_page.dart';
 import 'overlay_page.dart';
 import 'telegram_sponsored.dart';
+import 'transfer_progress.dart';
 import 'desktop_close.dart';
 import 'desktop_close_adapter.dart';
 import 'native_licenses.dart';
@@ -249,17 +250,47 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                     : Column(
                         children: [
                           _header(wide),
-                          if (m.exportPhase != null)
+                          if (m.editingProgress case final progress?)
                             Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 24,
-                              ),
-                              child: Row(
+                              padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
-                                  Expanded(child: Text(m.exportPhase!)),
-                                  TextButton(
-                                    onPressed: () => run(m.cancelExport),
-                                    child: const Text('Cancel export'),
+                                  Flex(
+                                    direction: wide
+                                        ? Axis.horizontal
+                                        : Axis.vertical,
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment: wide
+                                        ? CrossAxisAlignment.center
+                                        : CrossAxisAlignment.start,
+                                    children: [
+                                      if (wide)
+                                        Expanded(child: Text(progress.status))
+                                      else
+                                        Text(progress.status),
+                                      TextButton(
+                                        onPressed: () => run(m.cancelExport),
+                                        child: const Text('Cancel export'),
+                                      ),
+                                    ],
+                                  ),
+                                  if (progress.fraction
+                                      case final fraction?) ...[
+                                    ExcludeSemantics(
+                                      child: LinearProgressIndicator(
+                                        value: fraction,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 8),
+                                  ],
+                                  Text(
+                                    m.editingCanContinueOffline
+                                        ? 'You can go offline now. Keep Studio open until your editing files are ready.'
+                                        : 'Keep Studio open until your editing files are ready.',
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.bodySmall,
                                   ),
                                 ],
                               ),
@@ -308,7 +339,8 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                               ),
                             ),
                           if (m.error != null) _banner(m.error!, true),
-                          if (m.notice != null) _banner(m.notice!, false),
+                          if (m.notice != null && m.exportPhase == null)
+                            _banner(m.notice!, false),
                           if (m.sharingPausedForCapture)
                             _banner(
                               'Sharing is paused to protect recording performance and storage.',
@@ -1205,6 +1237,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                 if (Platform.isIOS && segments.isNotEmpty)
                   TextButton.icon(
                     onPressed: () => run(() async {
+                      if (c.mounted) Navigator.pop(c);
                       final folder = await m.prepareSelectionForEditing({
                         r.id,
                       }, '');
@@ -1443,7 +1476,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                 padding: const EdgeInsets.symmetric(vertical: 12),
                 child: Text(
                   telegram
-                      ? 'Telegram confirms delivery of completed messages. Downloads are checked against saved file hashes. Cancelling cannot recall a message Telegram has already accepted.'
+                      ? 'Uploads finish when Telegram confirms receipt. Studio checks downloads before marking them complete. Cancelling cannot recall an upload Telegram has already accepted.'
                       : 'Completed means your workspace folder accepted the file. If you use cloud sync, check Files or your cloud app for any remaining sync.',
                 ),
               );
@@ -1457,13 +1490,8 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
             final title = recording is Map && recording['sourceName'] is String
                 ? '${recording['sourceName']} · ${recording['creatorName'] ?? 'Player'}'
                 : metadata['displayName'] as String? ?? p.basename(j.localPath);
-            final total = j.totalBytes;
-            final progress = j.status == TransferStatus.completed
-                ? 1.0
-                : total == null || total == 0
-                ? null
-                : j.transferredBytes / total;
             return Padding(
+              key: ValueKey(j.id),
               padding: const EdgeInsets.symmetric(vertical: 16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1518,17 +1546,10 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                     '${destination?.name ?? 'Workspace'} · ${j.direction == TransferDirection.upload ? 'Sharing' : 'Downloading'}',
                   ),
                   const SizedBox(height: 12),
-                  if (progress != null ||
-                      {
-                        TransferStatus.preparing,
-                        TransferStatus.uploading,
-                        TransferStatus.downloading,
-                        TransferStatus.verifying,
-                      }.contains(j.status))
-                    LinearProgressIndicator(value: progress?.clamp(0, 1)),
-                  const SizedBox(height: 8),
-                  Text(
-                    '${_bytes(j.transferredBytes)}${total == null ? '' : ' of ${_bytes(total)}'}${j.bytesPerSecond > 0 ? ' · ${_bytes(j.bytesPerSecond.round())}/s' : ''}${j.estimatedRemaining == null ? '' : ' · about ${_duration(j.estimatedRemaining!)} left'}',
+                  TransferProgressDetails(
+                    job: j,
+                    progressAge: () =>
+                        m.transfers?.timeSinceLastMeasuredProgress(j.id),
                   ),
                   if (m.database?.readSetting(m.importErrorMarker(j.id)) !=
                       null)

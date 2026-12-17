@@ -217,7 +217,7 @@ void main() {
         500000,
       });
       expect(manifest['timelineOriginUtc'], start.toIso8601String());
-      expect(phases.any((v) => v.contains('Extracting audio')), true);
+      expect(phases, contains('Preparing audio tracks · recording 1 of 2'));
       expect(await sha256File(File(first.path)), first.sha256);
       expect(await sha256File(File(second.path)), second.sha256);
     },

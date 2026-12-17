@@ -61,6 +61,7 @@ final class TransferQueue {
 
   final _changes = StreamController<List<TransferJob>>.broadcast();
   final Map<String, CancellationToken> _active = {};
+  final Map<String, Stopwatch> _progressClocks = {};
   final Set<Future<void>> _workers = {};
   final Map<String, int> _providerAvailabilityVersions = {};
   Timer? _retryTimer;
@@ -68,6 +69,12 @@ final class TransferQueue {
   bool _closed = false;
   Stream<List<TransferJob>> get changes => _changes.stream;
   List<TransferJob> get jobs => database.list();
+  static const progressFreshness = Duration(seconds: 5);
+
+  /// Measures movement within the current attempt. Repeated provider reports
+  /// and bytes already present when resuming never restart this clock.
+  Duration? timeSinceLastMeasuredProgress(String id) =>
+      _progressClocks[id]?.elapsed;
 
   TransferJob enqueueUpload({
     required String providerId,
@@ -417,6 +424,7 @@ final class TransferQueue {
       late final Future<void> worker;
       worker = _run(job, token).whenComplete(() {
         _active.remove(job.id);
+        _progressClocks.remove(job.id);
         _workers.remove(worker);
         if (!_closed) _pump();
       });
@@ -464,41 +472,61 @@ final class TransferQueue {
         }
         token.throwIfCancelled();
       }
-      database.setStatus(
-        job.id,
-        job.direction == TransferDirection.upload
-            ? TransferStatus.uploading
-            : TransferStatus.downloading,
-      );
+      final transferring = job.direction == TransferDirection.upload
+          ? TransferStatus.uploading
+          : TransferStatus.downloading;
+      database.setStatus(job.id, transferring);
       _emit();
       final clock = Stopwatch()..start();
       var lastMicros = 0;
       var lastBytes = 0;
       var speed = 0.0;
-      var initialized = false;
+      int? observedBytes;
       var lastEmittedMicros = -200000;
+      var verifying = false;
       void progress(TransferProgress value) {
         if (token.isCancelled) return;
         final elapsed = clock.elapsedMicroseconds;
-        if (!initialized) {
+        final previous = observedBytes;
+        observedBytes = value.transferredBytes;
+        if (previous == null || value.transferredBytes < previous) {
           lastBytes = value.transferredBytes;
           lastMicros = elapsed;
-          initialized = true;
-        } else if (elapsed - lastMicros >= 200000) {
+          speed = 0;
+          _progressClocks.remove(job.id);
+        } else if (value.transferredBytes > previous) {
+          final progressClock = _progressClocks.putIfAbsent(
+            job.id,
+            () => Stopwatch()..start(),
+          );
+          if (progressClock.elapsed >= progressFreshness) {
+            // A stream waking up must earn a new rate sample.
+            lastBytes = value.transferredBytes;
+            lastMicros = elapsed;
+            speed = 0;
+          }
+          progressClock.reset();
+        }
+        if (elapsed - lastMicros >= 200000) {
           final delta = value.transferredBytes - lastBytes;
           final sample = max(0, delta) * 1000000 / (elapsed - lastMicros);
           speed = speed == 0 ? sample : speed * 0.75 + sample * 0.25;
           lastBytes = value.transferredBytes;
           lastMicros = elapsed;
         }
+        final allBytesTransferred = value.transferredBytes == value.totalBytes;
         if (elapsed - lastEmittedMicros < 200000 &&
-            value.transferredBytes != value.totalBytes)
+            verifying == allBytesTransferred)
           return;
         lastEmittedMicros = elapsed;
-        database.setProgress(job.id, value, speed);
-        if (value.transferredBytes == value.totalBytes) {
+        if (verifying && !allBytesTransferred) {
+          database.setStatus(job.id, transferring);
+        }
+        database.setProgress(job.id, value, allBytesTransferred ? 0 : speed);
+        if (allBytesTransferred && !verifying) {
           database.setStatus(job.id, TransferStatus.verifying);
         }
+        verifying = allBytesTransferred;
         _emit();
       }
 

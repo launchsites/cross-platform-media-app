@@ -1,11 +1,12 @@
 import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:studio_app/editing_progress.dart';
 import 'package:studio_app/main.dart';
 import 'package:studio_app/workspace_controller.dart';
 import 'package:studio_design_system/studio_design_system.dart';
 
-Future<WorkspaceController> mountShell(
+Future<_ShellTestController> _mountShell(
   WidgetTester tester, {
   Size size = const Size(1024, 768),
   double textScale = 1,
@@ -18,7 +19,7 @@ Future<WorkspaceController> mountShell(
     () => Directory.systemTemp.createTemp('studio-widget-support-'),
   ))!;
   addTearDown(() => support.delete(recursive: true));
-  final controller = WorkspaceController()
+  final controller = _ShellTestController()
     ..support = support
     ..loading = false;
   addTearDown(controller.dispose);
@@ -42,6 +43,24 @@ Future<WorkspaceController> mountShell(
   return controller;
 }
 
+class _ShellTestController extends WorkspaceController {
+  EditingProgress? _progress;
+  bool _offline = false;
+
+  @override
+  EditingProgress? get editingProgress => _progress;
+
+  @override
+  bool get editingCanContinueOffline => _offline;
+
+  void showEditingProgress(EditingProgress progress, {bool offline = false}) {
+    _progress = progress;
+    exportPhase = progress.status;
+    _offline = offline;
+    notifyListeners();
+  }
+}
+
 Future<void> navigate(WidgetTester tester, String destination) async {
   final rail = find.byType(NavigationRail);
   final navigation = rail.evaluate().isNotEmpty
@@ -54,10 +73,45 @@ Future<void> navigate(WidgetTester tester, String destination) async {
 }
 
 void main() {
+  testWidgets('editing shows measured progress and plain verification status', (
+    tester,
+  ) async {
+    final controller = await _mountShell(
+      tester,
+      size: const Size(390, 844),
+      textScale: 2,
+    );
+    controller.showEditingProgress((
+      status: 'Downloading footage · 76.06%',
+      fraction: .7606,
+    ));
+    await tester.pump();
+    expect(find.text('Downloading footage · 76.06%'), findsOneWidget);
+    expect(
+      find.text('Keep Studio open until your editing files are ready.'),
+      findsOneWidget,
+    );
+    final bar = tester.widget<LinearProgressIndicator>(
+      find.byType(LinearProgressIndicator),
+    );
+    expect(bar.value, .7606);
+
+    controller.showEditingProgress((
+      status: 'Checking editing files',
+      fraction: null,
+    ), offline: true);
+    await tester.pump();
+    expect(find.text('Checking editing files'), findsOneWidget);
+    expect(find.textContaining('You can go offline now.'), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    expect(find.text('Cancel export'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'empty shell initializes its recording folder without runtime services',
     (tester) async {
-      final controller = await mountShell(tester);
+      final controller = await _mountShell(tester);
       expect(
         controller.recordingRoot.path,
         Directory(
@@ -73,7 +127,7 @@ void main() {
   testWidgets(
     'four destinations expose real empty states without sample footage',
     (tester) async {
-      await mountShell(tester);
+      await _mountShell(tester);
       expect(find.byType(NavigationRail), findsOneWidget);
       for (final name in ['Studio', 'Library', 'Transfers', 'Settings']) {
         expect(
@@ -105,7 +159,7 @@ void main() {
   );
 
   testWidgets('disconnected equipment never enables recording', (tester) async {
-    final controller = await mountShell(tester);
+    final controller = await _mountShell(tester);
     expect(controller.recording, isFalse);
     expect(find.text('Not connected'), findsOneWidget);
     expect(find.text('Choose what you want to record'), findsOneWidget);
@@ -124,7 +178,7 @@ void main() {
   testWidgets('automatic sharing cannot be enabled without a destination', (
     tester,
   ) async {
-    await mountShell(tester);
+    await _mountShell(tester);
     await navigate(tester, 'Settings');
     final sharing = tester.widget<SwitchListTile>(
       find.widgetWithText(
@@ -140,7 +194,7 @@ void main() {
     testWidgets(
       'navigation and empty states fit ${size.width.toInt()}px at 200% text',
       (tester) async {
-        await mountShell(tester, size: size, textScale: 2);
+        await _mountShell(tester, size: size, textScale: 2);
         expect(tester.takeException(), isNull);
         for (final destination in [
           'Library',

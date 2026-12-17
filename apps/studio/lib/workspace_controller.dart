@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'editing_progress.dart';
 import 'export_sessions.dart';
 import 'managed_sandbox_paths.dart';
 import 'account_connections.dart';
@@ -231,6 +232,20 @@ class WorkspaceController extends ChangeNotifier {
   bool _runtimeReady = false, _initializing = false;
   Future<void>? _initializationWork, _shutdownWork;
   String? exportPhase;
+  EditingProgress? get editingProgress {
+    final phase = exportPhase;
+    if (phase == null) return null;
+    return phase == downloadingEditingFootage
+        ? editingDownloadProgress(_editingDownloadJobIds, _sharingSnapshot)
+        : (status: phase, fraction: _editingNativeFraction);
+  }
+
+  double? _editingNativeFraction;
+  final _editingDownloadJobIds = <String>{};
+  bool _editingCanContinueOffline = false;
+  bool get editingCanContinueOffline => _editingCanContinueOffline;
+  int _editingRecordingOffset = 0;
+  int _editingTotalRecordings = 0;
   MediaCancellation? _exportCancellation;
   final MediaCancellation _mediaCancellation = MediaCancellation();
   Completer<void>? _exportCompletion;
@@ -2012,9 +2027,34 @@ class WorkspaceController extends ChangeNotifier {
         }
       }
     } else if (event.type == 'exportProgress') {
-      if (data['operationId'] == _nativeExportId) {
-        exportPhase = (data['phase'] ?? 'Preparing').toString();
+      if (_nativeExportId == null || data['operationId'] != _nativeExportId) {
+        return;
       }
+      final phase = data['phase'] as String? ?? '';
+      final index = data['currentRecordingIndex'];
+      final fraction = data['progress'];
+      final measuredJoin =
+          {
+                'Joining recording',
+                'Aligning gameplay',
+                'Correcting gameplay clock',
+              }.contains(phase) &&
+              data['progressScope'] == 'phase' &&
+              fraction is num
+          ? fraction.toDouble()
+          : null;
+      final joinPercent = editingPhasePercent(measuredJoin);
+      final status = editingProcessingStatus(
+        phase,
+        recordingIndex: data['recordingId'] != null && index is int
+            ? _editingRecordingOffset + index
+            : null,
+        totalRecordings: _editingTotalRecordings,
+        joinPercent: joinPercent,
+      );
+      if (exportPhase == status) return;
+      exportPhase = status;
+      _editingNativeFraction = joinPercent == null ? null : measuredJoin;
     } else if (event.type == 'segmentReady' && data['shareable'] == true) {
       final path = data['path'] as String;
       // Native recovery events may arrive after relaunch; derive the UUID only
@@ -3630,7 +3670,7 @@ class WorkspaceController extends ChangeNotifier {
         destination,
         resumeRequestId: resumeRequestId,
       );
-      final requested = <String>[];
+      final requested = <String>{};
       for (final id in ids) {
         final local = database!.recording(id);
         if (local != null && local.workspaceId != workspace!.id) {
@@ -3645,15 +3685,19 @@ class WorkspaceController extends ChangeNotifier {
             'Some footage is still being shared or is unavailable. Refresh your workspace and try again.',
           );
         }
-        exportPhase = 'Downloading missing footage';
+        exportPhase = downloadingEditingFootage;
         notifyListeners();
         requested.addAll(await downloadRecording(shared));
       }
       if (requested.isNotEmpty) {
+        _editingDownloadJobIds.addAll(requested);
+        notifyListeners();
         await transfers!.awaitCompleted(
           requested,
           cancellation: _exportDownloadCancellation,
         );
+        exportPhase = checkingDownloadedFootage;
+        notifyListeners();
       }
       await _pendingSegments;
       await reconcileDownloads();
@@ -3702,6 +3746,15 @@ class WorkspaceController extends ChangeNotifier {
         timezone: _location(workspace!.timeZone),
       );
       final label = editingFolderLabel(ids);
+      _editingTotalRecordings = selected.length;
+      _editingCanContinueOffline =
+          Platform.isIOS &&
+          destination.isEmpty &&
+          requested.isNotEmpty &&
+          requested.every(
+            (id) => database!.readSetting(importMarker(id)) == true,
+          ) &&
+          _editingSourcesAreAppOwned(selected);
       if (sessions.length == 1) {
         final output = await _prepareEditing(
           selected,
@@ -3763,6 +3816,7 @@ class WorkspaceController extends ChangeNotifier {
           sessionName: name,
           exportIdOverride: childEditingExportId('session-$index'),
         );
+        _editingRecordingOffset += session.recordings.length;
         batchDirectory ??= p.dirname(output);
         completed.add({
           'label': session.label,
@@ -3772,6 +3826,8 @@ class WorkspaceController extends ChangeNotifier {
           'recordingIds': session.recordings.map((r) => r.id).toList(),
         });
       }
+      exportPhase = savingEditingFiles;
+      notifyListeners();
       final batchManifest = <String, Object?>{
         'schemaVersion': 1,
         'kind': 'editingSessionCollection',
@@ -3803,12 +3859,31 @@ class WorkspaceController extends ChangeNotifier {
       rethrow;
     } finally {
       exportPhase = null;
+      _editingNativeFraction = null;
+      _editingDownloadJobIds.clear();
+      _editingCanContinueOffline = false;
+      _editingRecordingOffset = 0;
+      _editingTotalRecordings = 0;
       _exportCancellation = null;
       _exportDownloadCancellation = null;
       _nativeExportId = null;
       _exportCompletion = null;
       completion.complete();
       notifyListeners();
+    }
+  }
+
+  bool _editingSourcesAreAppOwned(List<RecordingRecord> recordings) {
+    final paths = _managedSandboxPaths;
+    if (paths == null) return false;
+    try {
+      return recordings.every((recording) {
+        final segments = database!.segments(recording.id);
+        return segments.isNotEmpty &&
+            segments.every((part) => File(paths.forIO(part.path)).existsSync());
+      });
+    } on FileSystemException {
+      return false;
     }
   }
 
@@ -3842,6 +3917,7 @@ class WorkspaceController extends ChangeNotifier {
     }
     final exportId = exportIdOverride ?? const Uuid().v4();
     _nativeExportId = exportId;
+    _editingNativeFraction = null;
     database!.writeSetting('pendingExport', {
       'id': exportId,
       'recordings': selected.map((r) => r.id).toList(),
@@ -3853,7 +3929,7 @@ class WorkspaceController extends ChangeNotifier {
     final driftAnchors = <String, Duration>{};
     if (selected.length > 1 &&
         database!.readSetting('waveformAlignment') != false) {
-      exportPhase = 'Checking common audio';
+      exportPhase = 'Matching audio across recordings';
       notifyListeners();
       final ordered = [...selected]
         ..sort((a, b) => a.startUtc.compareTo(b.startUtc));
@@ -4007,15 +4083,32 @@ class WorkspaceController extends ChangeNotifier {
                 exportId: exportId,
               ),
               cancellation: _exportCancellation,
-              onProgress: (phase, completed, total) {
-                exportPhase =
-                    '$phase · $completed of $total recordings prepared';
+              onProgress: (phase, completed, _) {
+                final status = editingProcessingStatus(
+                  phase,
+                  recordingIndex:
+                      {
+                        'Joining gameplay',
+                        'Aligning gameplay',
+                        'Extracting audio',
+                        'Saving aligned audio',
+                        'Verifying files',
+                      }.contains(phase)
+                      ? _editingRecordingOffset + completed
+                      : null,
+                  totalRecordings: _editingTotalRecordings,
+                );
+                if (exportPhase == status) return;
+                exportPhase = status;
                 notifyListeners();
               },
             );
         output = result.directory.path;
         manifest = result.manifest;
       }
+      _editingNativeFraction = null;
+      exportPhase = savingEditingFiles;
+      notifyListeners();
       final enrichedManifest = {
         ...manifest,
         'audioAlignment': alignmentResults,

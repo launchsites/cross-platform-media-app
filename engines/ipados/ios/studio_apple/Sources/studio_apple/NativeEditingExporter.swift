@@ -275,6 +275,7 @@ final class NativeEditingExporter {
                 operationId: operationId, recordingId: recording.id, control: control)
         }
         if let renderedURL { try manager.removeItem(at: renderedURL) }
+        emit(operationId, recording.id, "Verifying files", progress: 0)
         let validation = try await SandboxMediaValidator.validate(path: videoURL.path)
         let outputAsset = try LocalMP4Asset.open(videoURL)
         let outputAudio = try await outputAsset.loadTracks(withMediaType: .audio)
