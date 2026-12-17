@@ -38,6 +38,10 @@ public final class StudioCapturePlugin: NSObject, FlutterPlugin, FlutterStreamHa
         FlutterEventChannel(name: "media_workspace/apple/events", binaryMessenger: registrar.messenger())
             .setStreamHandler(plugin)
         registrar.register(PreviewFactory(engine: plugin.engine), withId: "media_workspace/apple/preview")
+        if #available(iOS 26.0, *), UIDevice.current.userInterfaceIdiom == .pad {
+            registrar.register(GlassNavigationFactory(messenger: registrar.messenger()),
+                               withId: GlassNavigationFactory.viewType)
+        }
     }
 
     public func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
@@ -60,6 +64,12 @@ public final class StudioCapturePlugin: NSObject, FlutterPlugin, FlutterStreamHa
             }
         }
         switch call.method {
+        case "supportsLiquidGlassNavigation":
+            if #available(iOS 26.0, *) {
+                result(UIDevice.current.userInterfaceIdiom == .pad)
+            } else {
+                result(false)
+            }
         case "requestPermissions":
             engine.requestPermissions { allowed in
                 guard allowed else { DispatchQueue.main.async { result(false) }; return }
@@ -590,6 +600,104 @@ private final class CapturePreview: NSObject, FlutterPlatformView {
         preview.accessibilityLabel = "Live video preview"
     }
     func view() -> UIView { preview }
+}
+
+@available(iOS 26.0, *)
+private final class GlassNavigationFactory: NSObject, FlutterPlatformViewFactory {
+    static let viewType = "media_workspace/apple/liquid-glass-navigation"
+    private let messenger: FlutterBinaryMessenger
+
+    init(messenger: FlutterBinaryMessenger) {
+        self.messenger = messenger
+        super.init()
+    }
+
+    func createArgsCodec() -> FlutterMessageCodec & NSObjectProtocol {
+        FlutterStandardMessageCodec.sharedInstance()
+    }
+
+    func create(withFrame frame: CGRect, viewIdentifier viewId: Int64,
+                arguments args: Any?) -> FlutterPlatformView {
+        let channel = FlutterMethodChannel(name: "\(Self.viewType)/\(viewId)", binaryMessenger: messenger)
+        return GlassNavigationPlatformView(frame: frame, channel: channel, arguments: args)
+    }
+}
+
+@available(iOS 26.0, *)
+private final class GlassNavigationPlatformView: NSObject, FlutterPlatformView {
+    private let navigation: GlassNavigationView
+    private let channel: FlutterMethodChannel
+
+    init(frame: CGRect, channel: FlutterMethodChannel, arguments: Any?) {
+        self.channel = channel
+        navigation = GlassNavigationView(frame: frame)
+        super.init()
+        _ = navigation.configure(arguments)
+        navigation.isUserInteractionEnabled = false
+        navigation.accessibilityElementsHidden = true
+        navigation.onSelection = { [weak channel] index in
+            channel?.invokeMethod("select", arguments: index)
+        }
+        channel.setMethodCallHandler { [weak self] call, result in
+            guard let self, call.method == "configure" else {
+                result(FlutterMethodNotImplemented)
+                return
+            }
+            guard navigation.configure(call.arguments) else {
+                result(FlutterError(code: "navigation", message: "Invalid tab configuration.", details: nil))
+                return
+            }
+            navigation.isUserInteractionEnabled = true
+            navigation.accessibilityElementsHidden = false
+            result(nil)
+        }
+    }
+
+    deinit { channel.setMethodCallHandler(nil) }
+
+    func view() -> UIView { navigation }
+}
+
+@available(iOS 26.0, *)
+private final class GlassNavigationView: UIView, UITabBarDelegate {
+    private let bar = UITabBar()
+    var onSelection: ((Int) -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        let tabs = [
+            ("Record", "record.circle"),
+            ("Gallery", "play.rectangle"),
+            ("Settings", "gearshape"),
+        ]
+        bar.items = tabs.enumerated().map { index, tab in
+            let item = UITabBarItem(title: tab.0, image: UIImage(systemName: tab.1),
+                                    selectedImage: UIImage(systemName: tab.1 + ".fill"))
+            item.tag = index
+            item.accessibilityIdentifier = "studio.navigation." + tab.0.lowercased()
+            return item
+        }
+        bar.delegate = self
+        bar.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        bar.frame = bounds
+        addSubview(bar)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func configure(_ arguments: Any?) -> Bool {
+        guard let arguments = arguments as? [String: Any],
+              let selected = arguments["selectedIndex"] as? Int,
+              let items = bar.items, items.indices.contains(selected),
+              let dark = arguments["dark"] as? Bool else { return false }
+        overrideUserInterfaceStyle = dark ? .dark : .light
+        bar.selectedItem = items[selected]
+        return true
+    }
+
+    func tabBar(_ tabBar: UITabBar, didSelect item: UITabBarItem) {
+        onSelection?(item.tag)
+    }
 }
 
 private enum SecureStore {

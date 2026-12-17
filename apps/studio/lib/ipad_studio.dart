@@ -1,6 +1,6 @@
 part of 'main.dart';
 
-class _IpadStudioNavigation extends StatelessWidget {
+class _IpadStudioNavigation extends StatefulWidget {
   const _IpadStudioNavigation({
     required this.selectedIndex,
     required this.onSelected,
@@ -10,105 +10,257 @@ class _IpadStudioNavigation extends StatelessWidget {
   final ValueChanged<int> onSelected;
 
   @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final highContrast = MediaQuery.highContrastOf(context);
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    const radius = BorderRadius.all(Radius.circular(28));
-    final shape = RoundedRectangleBorder(
-      borderRadius: radius,
-      side: BorderSide(
-        color: highContrast ? colors.outline : colors.outlineVariant,
-      ),
+  State<_IpadStudioNavigation> createState() => _IpadStudioNavigationState();
+}
+
+class _IpadStudioNavigationState extends State<_IpadStudioNavigation> {
+  static const _apple = MethodChannel('media_workspace/apple');
+  static const _viewType = 'media_workspace/apple/liquid-glass-navigation';
+  static const _timeout = Duration(seconds: 2);
+  static const _destinations = [
+    (Icons.fiber_manual_record_outlined, 'Record'),
+    (Icons.video_library_outlined, 'Gallery'),
+    (Icons.settings_outlined, 'Settings'),
+  ];
+  var _appearance = (
+    dark: false,
+    highContrast: false,
+    reduceMotion: false,
+    labelSize: 13.0,
+  );
+  MethodChannel? _nativeChannel;
+  bool _supportsNative = false;
+  bool _nativeReady = false;
+
+  Map<String, Object> get _configuration => {
+    'selectedIndex': widget.selectedIndex,
+    'dark': _appearance.dark,
+    'highContrast': _appearance.highContrast,
+    'reduceMotion': _appearance.reduceMotion,
+    'labelSize': _appearance.labelSize,
+  };
+
+  @override
+  void initState() {
+    super.initState();
+    if (Platform.isIOS) unawaited(_checkNativeSupport());
+  }
+
+  Future<void> _checkNativeSupport() async {
+    try {
+      final supported = await _apple
+          .invokeMethod<bool>('supportsLiquidGlassNavigation')
+          .timeout(_timeout);
+      if (mounted && supported == true) {
+        setState(() => _supportsNative = true);
+      }
+    } on MissingPluginException {
+      // The Flutter bar is already in use.
+    } on PlatformException {
+      // The Flutter bar is already in use.
+    } on TimeoutException {
+      // The Flutter bar is already in use.
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final appearance = (
+      dark: Theme.of(context).brightness == ui.Brightness.dark,
+      highContrast: MediaQuery.highContrastOf(context),
+      reduceMotion: MediaQuery.disableAnimationsOf(context),
+      labelSize: MediaQuery.textScalerOf(context).scale(13).clamp(12.0, 42.0),
     );
-    const destinations = [
-      (Icons.fiber_manual_record_outlined, 'Record'),
-      (Icons.video_library_outlined, 'Gallery'),
-      (Icons.settings_outlined, 'Settings'),
-    ];
-    return SafeArea(
-      top: false,
-      minimum: const EdgeInsets.fromLTRB(16, 6, 16, 12),
-      child: Align(
-        alignment: Alignment.bottomCenter,
-        heightFactor: 1,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 460),
-          child: DecoratedBox(
-            key: const ValueKey('ipad-studio-navigation'),
-            decoration: BoxDecoration(
-              borderRadius: radius,
-              boxShadow: [
-                if (!highContrast)
-                  BoxShadow(
-                    color: colors.shadow.withValues(alpha: .13),
-                    blurRadius: 20,
-                    offset: const Offset(0, 5),
-                  ),
-              ],
-            ),
-            child: Material(
-              color: colors.surfaceContainerHigh,
-              shape: shape,
-              clipBehavior: Clip.antiAlias,
-              child: Padding(
-                padding: const EdgeInsets.all(6),
-                child: Row(
+    if (appearance != _appearance) {
+      _appearance = appearance;
+      if (_nativeChannel case final channel?) {
+        unawaited(_configureNative(channel));
+      }
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _IpadStudioNavigation oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final channel = _nativeChannel;
+    if (channel != null && oldWidget.selectedIndex != widget.selectedIndex) {
+      unawaited(_configureNative(channel));
+    }
+  }
+
+  void _onPlatformViewCreated(int id) {
+    if (!mounted || !_supportsNative) return;
+    final channel = MethodChannel('$_viewType/$id');
+    _nativeChannel?.setMethodCallHandler(null);
+    _nativeChannel = channel;
+    channel.setMethodCallHandler((call) async {
+      if (!mounted || !identical(_nativeChannel, channel)) return;
+      final index = call.arguments;
+      if (call.method == 'select' &&
+          index is int &&
+          index >= 0 &&
+          index < _destinations.length) {
+        widget.onSelected(index);
+      }
+    });
+    unawaited(_configureNative(channel));
+  }
+
+  Future<void> _configureNative(MethodChannel channel) async {
+    try {
+      await channel
+          .invokeMethod<void>('configure', _configuration)
+          .timeout(_timeout);
+      if (mounted && identical(_nativeChannel, channel) && !_nativeReady) {
+        setState(() => _nativeReady = true);
+      }
+    } on MissingPluginException {
+      _useFallback(channel);
+    } on PlatformException {
+      _useFallback(channel);
+    } on TimeoutException {
+      _useFallback(channel);
+    }
+  }
+
+  void _useFallback(MethodChannel channel) {
+    if (!mounted || !identical(_nativeChannel, channel)) return;
+    channel.setMethodCallHandler(null);
+    _nativeChannel = null;
+    setState(() {
+      _supportsNative = false;
+      _nativeReady = false;
+    });
+  }
+
+  @override
+  void dispose() {
+    _nativeChannel?.setMethodCallHandler(null);
+    _nativeChannel = null;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+    top: false,
+    minimum: const EdgeInsets.fromLTRB(16, 6, 16, 12),
+    child: Align(
+      alignment: Alignment.bottomCenter,
+      heightFactor: 1,
+      child: ConstrainedBox(
+        key: const ValueKey('ipad-studio-navigation'),
+        constraints: const BoxConstraints(maxWidth: 460),
+        child: _supportsNative
+            ? SizedBox(
+                width: double.infinity,
+                height: 42 + _appearance.labelSize * 2.4,
+                child: Stack(
+                  fit: StackFit.expand,
                   children: [
-                    for (final (index, (icon, label)) in destinations.indexed)
-                      Expanded(
-                        child: Semantics(
-                          button: true,
-                          selected: selectedIndex == index,
-                          child: Ink(
-                            decoration: BoxDecoration(
-                              color: selectedIndex == index
-                                  ? colors.secondaryContainer
-                                  : null,
-                              borderRadius: BorderRadius.circular(22),
-                            ),
-                            child: InkWell(
-                              borderRadius: BorderRadius.circular(22),
-                              splashFactory: reduceMotion
-                                  ? NoSplash.splashFactory
-                                  : null,
-                              onTap: () => onSelected(index),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 4,
-                                  vertical: 8,
-                                ),
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      icon,
-                                      color: selectedIndex == index
-                                          ? colors.onSecondaryContainer
-                                          : colors.onSurfaceVariant,
-                                    ),
-                                    const SizedBox(height: 3),
-                                    Text(
-                                      label,
-                                      textAlign: TextAlign.center,
-                                      style: theme.textTheme.labelLarge
-                                          ?.copyWith(
-                                            color: selectedIndex == index
-                                                ? colors.onSecondaryContainer
-                                                : colors.onSurfaceVariant,
-                                          ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
+                    UiKitView(
+                      viewType: _viewType,
+                      creationParams: _configuration,
+                      creationParamsCodec: const StandardMessageCodec(),
+                      onPlatformViewCreated: _onPlatformViewCreated,
+                    ),
+                    if (!_nativeReady) _flutterBar(context),
                   ],
                 ),
-              ),
+              )
+            : _flutterBar(context),
+      ),
+    ),
+  );
+
+  Widget _flutterBar(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    const radius = BorderRadius.all(Radius.circular(28));
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: radius,
+        boxShadow: [
+          if (!_appearance.highContrast)
+            BoxShadow(
+              color: colors.shadow.withValues(alpha: .13),
+              blurRadius: 20,
+              offset: const Offset(0, 5),
+            ),
+        ],
+      ),
+      child: Material(
+        color: colors.surfaceContainerHigh,
+        shape: RoundedRectangleBorder(
+          borderRadius: radius,
+          side: BorderSide(
+            color: _appearance.highContrast
+                ? colors.outline
+                : colors.outlineVariant,
+          ),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: const EdgeInsets.all(6),
+          child: Row(
+            children: [
+              for (final (index, (icon, label)) in _destinations.indexed)
+                Expanded(
+                  child: _flutterTab(
+                    theme,
+                    index: index,
+                    icon: icon,
+                    label: label,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _flutterTab(
+    ThemeData theme, {
+    required int index,
+    required IconData icon,
+    required String label,
+  }) {
+    final selected = widget.selectedIndex == index;
+    final colors = theme.colorScheme;
+    final foreground = selected
+        ? colors.onSecondaryContainer
+        : colors.onSurfaceVariant;
+    final radius = BorderRadius.circular(22);
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: Ink(
+        decoration: BoxDecoration(
+          color: selected ? colors.secondaryContainer : null,
+          borderRadius: radius,
+        ),
+        child: InkWell(
+          borderRadius: radius,
+          splashFactory: _appearance.reduceMotion
+              ? NoSplash.splashFactory
+              : null,
+          onTap: () => widget.onSelected(index),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, color: foreground),
+                const SizedBox(height: 3),
+                Text(
+                  label,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    color: foreground,
+                  ),
+                ),
+              ],
             ),
           ),
         ),
@@ -226,7 +378,7 @@ class _IpadRecordPageState extends State<_IpadRecordPage> {
         (storage != null && storage < 3600000000) ||
         (remaining != null && remaining <= 600);
     final signalStatus = Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         Container(
           width: 52,
@@ -234,6 +386,8 @@ class _IpadRecordPageState extends State<_IpadRecordPage> {
           decoration: BoxDecoration(
             color: m.recording
                 ? colors.errorContainer
+                : signal == true
+                ? const Color(0xff13855a)
                 : colors.primaryContainer,
             borderRadius: BorderRadius.circular(16),
           ),
@@ -242,6 +396,8 @@ class _IpadRecordPageState extends State<_IpadRecordPage> {
             size: 28,
             color: m.recording
                 ? colors.onErrorContainer
+                : signal == true
+                ? Colors.white
                 : colors.onPrimaryContainer,
           ),
         ),
@@ -314,7 +470,7 @@ class _IpadRecordPageState extends State<_IpadRecordPage> {
               horizontal: 20,
               vertical: 8,
             ),
-            secondary: Icon(Icons.cloud_upload_outlined, color: colors.primary),
+            secondary: _badge(Icons.cloud_upload_outlined),
             title: Text('Auto-upload', style: _controlTitle(theme)),
             subtitle: Text(m.sharingDestination),
             value: autoShare,
@@ -381,10 +537,12 @@ class _IpadRecordPageState extends State<_IpadRecordPage> {
                     : MainAxisAlignment.start,
                 children: [
                   Material(
-                    color: colors.surfaceContainerLow,
+                    color: colors.surfaceContainerLow.withValues(alpha: .9),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(28),
-                      side: BorderSide(color: colors.outlineVariant),
+                      side: BorderSide(
+                        color: colors.outlineVariant.withValues(alpha: .5),
+                      ),
                     ),
                     child: Padding(
                       padding: const EdgeInsets.all(20),
@@ -403,9 +561,7 @@ class _IpadRecordPageState extends State<_IpadRecordPage> {
                                 horizontal: 12,
                                 vertical: 16,
                               ),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(18),
-                              ),
+                              shape: const StadiumBorder(),
                               textStyle: theme.textTheme.headlineSmall
                                   ?.copyWith(fontWeight: FontWeight.w700),
                               backgroundColor: m.recording
@@ -425,8 +581,8 @@ class _IpadRecordPageState extends State<_IpadRecordPage> {
                             icon: Icon(
                               m.recording
                                   ? Icons.stop_rounded
-                                  : Icons.fiber_manual_record,
-                              size: 26,
+                                  : Icons.radio_button_checked_rounded,
+                              size: 32,
                             ),
                             label: Text(
                               saving
@@ -480,10 +636,12 @@ class _IpadRecordPageState extends State<_IpadRecordPage> {
                   if (controls.isNotEmpty) ...[
                     const SizedBox(height: 16),
                     Material(
-                      color: colors.surfaceContainerLow,
+                      color: colors.surfaceContainerLow.withValues(alpha: .9),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(24),
-                        side: BorderSide(color: colors.outlineVariant),
+                        side: BorderSide(
+                          color: colors.outlineVariant.withValues(alpha: .5),
+                        ),
                       ),
                       clipBehavior: Clip.antiAlias,
                       child: Column(
@@ -530,6 +688,24 @@ class _IpadRecordPageState extends State<_IpadRecordPage> {
   TextStyle? _controlTitle(ThemeData theme) =>
       theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600);
 
+  Widget _badge(IconData icon) {
+    final tint = switch (icon) {
+      Icons.high_quality_outlined => const Color(0xff7253db),
+      Icons.cloud_upload_outlined => const Color(0xff007f87),
+      Icons.videocam_outlined => const Color(0xff196ce2),
+      _ => const Color(0xff446182),
+    };
+    return Container(
+      width: 36,
+      height: 36,
+      decoration: BoxDecoration(
+        color: tint,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Icon(icon, size: 22, color: Colors.white),
+    );
+  }
+
   Widget _controlRow({
     required IconData icon,
     required String title,
@@ -540,10 +716,7 @@ class _IpadRecordPageState extends State<_IpadRecordPage> {
     return ListTile(
       minTileHeight: 64,
       contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
-      leading: Icon(
-        icon,
-        color: onTap == null ? null : theme.colorScheme.primary,
-      ),
+      leading: Opacity(opacity: onTap == null ? .45 : 1, child: _badge(icon)),
       title: Text(title, style: _controlTitle(theme)),
       subtitle: detail == null ? null : Text(detail),
       trailing: onTap == null ? null : const Icon(Icons.chevron_right),

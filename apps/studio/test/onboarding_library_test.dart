@@ -166,11 +166,12 @@ Future<void> mount(
 }
 
 Future<void> navigateTo(WidgetTester tester, String name) async {
-  final rail = find.byType(NavigationRail);
-  final navigation = rail.evaluate().isNotEmpty
-      ? rail
-      : find.byType(NavigationBar);
-  await tester.tap(find.descendant(of: navigation, matching: find.text(name)));
+  await tester.tap(
+    find.descendant(
+      of: find.byKey(const ValueKey('desktop-navigation')),
+      matching: find.text(name),
+    ),
+  );
   await tester.pumpAndSettle();
 }
 
@@ -316,7 +317,7 @@ void main() {
           200,
           scrollable: find
               .descendant(
-                of: find.byType(ListView),
+                of: find.byKey(const ValueKey('workspace-settings')),
                 matching: find.byType(Scrollable),
               )
               .first,
@@ -364,22 +365,44 @@ void main() {
             textScale: size.width < 500 ? 2 : 1,
             boundary: screenshot,
           );
-          await navigateTo(tester, 'Library');
+          await navigateTo(tester, 'Gallery');
           await settleRealImages(tester);
           expect(tester.takeException(), isNull);
           expect(find.byTooltip('Filter by creator'), findsOneWidget);
           await tester.tap(find.byTooltip('Filter by creator'));
           await tester.pumpAndSettle();
-          await tester.tap(find.text('Alex').last);
+          await tester.tap(
+            find.descendant(
+              of: find.byType(PopupMenuItem<String>),
+              matching: find.text('Alex'),
+            ),
+          );
           await tester.pumpAndSettle();
+          final galleryScroll = find
+              .descendant(
+                of: find.byType(CustomScrollView),
+                matching: find.byType(Scrollable),
+              )
+              .last;
+          await tester.scrollUntilVisible(
+            find.text('Game Alpha'),
+            100,
+            scrollable: galleryScroll,
+          );
           expect(find.text('Game Alpha'), findsOneWidget);
+          expect(find.text('Ready'), findsOneWidget);
+          expect(find.byTooltip('Recording details'), findsOneWidget);
           expect(find.text('Game Beta'), findsNothing);
           expect(find.text('Shared gameplay'), findsNothing);
           await tester.tap(find.byTooltip('Filter by creator'));
           await tester.pumpAndSettle();
           await tester.tap(find.text('Everyone'));
           await tester.pumpAndSettle();
-          await tester.ensureVisible(find.text('Select day'));
+          await tester.scrollUntilVisible(
+            find.text('Select day'),
+            -100,
+            scrollable: galleryScroll,
+          );
           await tester.tap(find.text('Select day'));
           await tester.pumpAndSettle();
           expect(find.text('Prepare 3 for editing'), findsOneWidget);

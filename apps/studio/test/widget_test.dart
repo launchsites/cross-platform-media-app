@@ -15,6 +15,7 @@ Future<_ShellTestController> _mountShell(
   double textScale = 1,
   TargetPlatform? platform,
   bool storePreferences = false,
+  Brightness brightness = Brightness.light,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -36,7 +37,7 @@ Future<_ShellTestController> _mountShell(
   addTearDown(controller.dispose);
   await tester.pumpWidget(
     MaterialApp(
-      theme: StudioTokens.theme(Brightness.light).copyWith(platform: platform),
+      theme: StudioTokens.theme(brightness).copyWith(platform: platform),
       builder: (context, child) => MediaQuery(
         data: MediaQuery.of(
           context,
@@ -111,12 +112,11 @@ class _ShellTestController extends WorkspaceController {
 }
 
 Future<void> navigate(WidgetTester tester, String destination) async {
-  final rail = find.byType(NavigationRail);
-  final navigation = rail.evaluate().isNotEmpty
-      ? rail
-      : find.byType(NavigationBar);
   await tester.tap(
-    find.descendant(of: navigation, matching: find.text(destination)),
+    find.descendant(
+      of: find.byKey(const ValueKey('desktop-navigation')),
+      matching: find.text(destination),
+    ),
   );
   await tester.pumpAndSettle();
 }
@@ -218,7 +218,7 @@ void main() {
       );
       final nav = find.byKey(const ValueKey('ipad-studio-navigation'));
       expect(nav, findsOneWidget);
-      expect(find.byType(NavigationRail), findsNothing);
+      expect(find.byKey(const ValueKey('desktop-navigation')), findsNothing);
       Finder tab(String label) =>
           find.descendant(of: nav, matching: find.text(label));
       for (final label in ['Record', 'Gallery', 'Settings']) {
@@ -226,6 +226,8 @@ void main() {
       }
       await tester.tap(tab('Gallery'));
       await tester.pumpAndSettle();
+      expect(find.byTooltip('Switch workspace'), findsNothing);
+      expect(find.byTooltip('Refresh shared library'), findsOneWidget);
       expect(find.text('A home for your footage'), findsOneWidget);
       await tester.tap(find.widgetWithText(TextButton, 'Transfers'));
       await tester.pumpAndSettle();
@@ -332,17 +334,17 @@ void main() {
     'four destinations expose real empty states without sample footage',
     (tester) async {
       await _mountShell(tester);
-      expect(find.byType(NavigationRail), findsOneWidget);
-      for (final name in ['Studio', 'Library', 'Transfers', 'Settings']) {
+      final navigation = find.byKey(const ValueKey('desktop-navigation'));
+      expect(navigation, findsOneWidget);
+      for (final name in ['Record', 'Gallery', 'Transfers', 'Settings']) {
         expect(
-          find.descendant(
-            of: find.byType(NavigationRail),
-            matching: find.text(name),
-          ),
+          find.descendant(of: navigation, matching: find.text(name)),
           findsOneWidget,
         );
       }
-      await navigate(tester, 'Library');
+      await navigate(tester, 'Gallery');
+      expect(find.byTooltip('Switch workspace'), findsNothing);
+      expect(find.byTooltip('Refresh shared library'), findsOneWidget);
       expect(find.text('A home for your footage'), findsOneWidget);
       expect(
         find.textContaining('Original recordings stay on your device'),
@@ -410,10 +412,10 @@ void main() {
         await _mountShell(tester, size: size, textScale: 2);
         expect(tester.takeException(), isNull);
         for (final destination in [
-          'Library',
+          'Gallery',
           'Transfers',
           'Settings',
-          'Studio',
+          'Record',
         ]) {
           await navigate(tester, destination);
           expect(
@@ -422,8 +424,63 @@ void main() {
             reason: '$destination at $size',
           );
         }
-        expect(find.byType(NavigationBar), findsOneWidget);
+        final navigation = find.byKey(const ValueKey('desktop-navigation'));
+        expect(tester.getBottomLeft(navigation).dy, size.height);
       },
     );
   }
+
+  testWidgets('desktop sidebar exposes the current destination in dark mode', (
+    tester,
+  ) async {
+    await _mountShell(tester, brightness: Brightness.dark);
+    final navigation = find.byKey(const ValueKey('desktop-navigation'));
+    expect(tester.getTopLeft(navigation), Offset.zero);
+    expect(tester.getSize(navigation).width, lessThan(300));
+    bool? active(int index) => tester
+        .widget<Semantics>(find.byKey(ValueKey('desktop-destination-$index')))
+        .properties
+        .selected;
+    expect(active(0), isTrue);
+    expect(active(1), isFalse);
+    await navigate(tester, 'Gallery');
+    expect(active(0), isFalse);
+    expect(active(1), isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('workspace picker switches workspace and locks during export', (
+    tester,
+  ) async {
+    final controller = await _mountShell(
+      tester,
+      size: const Size(390, 844),
+      textScale: 2,
+      storePreferences: true,
+    );
+    final first = WorkspaceRecord(id: 'first', name: 'Recording team');
+    final second = WorkspaceRecord(id: 'second', name: 'Local projects');
+    controller.database!
+      ..saveWorkspace(first)
+      ..saveWorkspace(second);
+    await controller.selectWorkspace(first);
+    await tester.pumpAndSettle();
+    final picker = find.byTooltip('Switch workspace');
+    await tester.tap(picker);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(second.name));
+    await tester.pumpAndSettle();
+    expect(controller.workspace?.id, second.id);
+    expect(controller.database!.readSetting('workspaceId'), second.id);
+
+    controller.showEditingProgress((status: 'Preparing footage', fraction: .3));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<PopupMenuButton<String>>(find.byType(PopupMenuButton<String>))
+          .enabled,
+      isFalse,
+    );
+    expect(tester.takeException(), isNull);
+  });
 }

@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
+import 'package:flutter/services.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -9,6 +11,7 @@ import 'package:studio_database/studio_database.dart';
 import 'package:studio_design_system/studio_design_system.dart';
 import 'package:studio_platform_bridge/studio_platform_bridge.dart';
 import 'package:studio_storage/studio_storage.dart';
+import 'package:timezone/timezone.dart' as tz;
 import 'package:uuid/uuid.dart';
 import 'playback.dart';
 import 'capture_preview.dart';
@@ -25,7 +28,10 @@ import 'application_version.dart';
 import 'workspace_controller.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+part 'desktop_shell.dart';
 part 'ipad_studio.dart';
+
+part 'library_gallery.dart';
 
 String _frameRate(double value) => (value - value.round()).abs() > .01
     ? value.toStringAsFixed(2)
@@ -132,14 +138,14 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
   String? creatorFilter;
   bool exporting = false;
   final selected = <String>{};
+  final selectedClips = <String, RemoteFile>{};
+  void _clearSelection() {
+    selected.clear();
+    selectedClips.clear();
+  }
+
   WorkspaceController get m => widget.model;
-  static const labels = ['Studio', 'Library', 'Transfers', 'Settings'];
-  static const icons = [
-    Icons.radio_button_checked_rounded,
-    Icons.video_library_outlined,
-    Icons.swap_vert_rounded,
-    Icons.tune_rounded,
-  ];
+  static const labels = ['Record', 'Gallery', 'Transfers', 'Settings'];
   bool get _usesIpadLayout => Theme.of(context).platform == TargetPlatform.iOS;
   StudioDatabase? _decemberSettingsDatabase;
   bool _decemberAccents = true;
@@ -211,66 +217,16 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
           MediaQuery.sizeOf(context).width >= 850 &&
           MediaQuery.textScalerOf(context).scale(1) <= 1.3;
       return Scaffold(
-        body: SafeArea(
+        extendBody: !wide,
+        body: StudioBackdrop(
           child: Row(
             children: [
-              if (wide) ...[
-                SizedBox(
-                  width: 180,
-                  child: Column(
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(24, 28, 24, 36),
-                        child: Row(
-                          children: [
-                            Image.asset(
-                              Brand.logoAsset,
-                              width: 24,
-                              height: 24,
-                              excludeFromSemantics: true,
-                            ),
-                            const SizedBox(width: 10),
-                            Flexible(
-                              child: Text(
-                                Brand.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 22,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Expanded(
-                        child: NavigationRail(
-                          extended: true,
-                          minExtendedWidth: 180,
-                          selectedIndex: page,
-                          onDestinationSelected: _navigateTo,
-                          destinations: [
-                            for (var i = 0; i < labels.length; i++)
-                              NavigationRailDestination(
-                                icon: Icon(icons[i]),
-                                label: Text(labels[i]),
-                              ),
-                          ],
-                        ),
-                      ),
-                      const Padding(
-                        padding: EdgeInsets.all(24),
-                        child: Text(
-                          'Your footage.\nYour workspace.',
-                          style: TextStyle(fontSize: 12, height: 1.6),
-                        ),
-                      ),
-                    ],
-                  ),
+              if (wide)
+                _DesktopNavigation(
+                  labels: labels,
+                  selectedIndex: page,
+                  onSelected: _navigateTo,
                 ),
-                const VerticalDivider(width: 1),
-              ],
               Expanded(
                 child: m.loading
                     ? const Center(child: CircularProgressIndicator())
@@ -412,64 +368,105 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
               )
             : wide
             ? null
-            : NavigationBar(
+            : _DesktopNavigation(
+                labels: labels,
                 selectedIndex: page,
-                onDestinationSelected: _navigateTo,
-                destinations: [
-                  for (var i = 0; i < labels.length; i++)
-                    NavigationDestination(
-                      icon: Icon(icons[i]),
-                      label: labels[i],
-                    ),
-                ],
+                onSelected: _navigateTo,
+                compact: true,
               ),
       );
     },
   );
-  Widget _header(bool wide) => Padding(
-    padding: EdgeInsets.symmetric(
-      horizontal: wide ? 36 : 20,
-      vertical: _usesIpadLayout ? 16 : 24,
-    ),
-    child: Row(
-      children: [
-        Expanded(
-          child: Text(switch (page) {
-            0 when _usesIpadLayout => 'Record',
-            1 when _usesIpadLayout => 'Gallery',
-            _ => labels[page],
-          }, style: Theme.of(context).textTheme.headlineLarge),
-        ),
-        if (_showsDecemberAccents && !(_usesIpadLayout && page == 0)) ...[
-          Icon(
+
+  Widget _header(bool wide) {
+    final ipad = _usesIpadLayout;
+    final theme = Theme.of(context);
+    final title = labels[page];
+    final season = _showsDecemberAccents && !(ipad && page == 0)
+        ? Icon(
             Icons.ac_unit_rounded,
             key: const ValueKey('december-accent'),
             size: 20,
-            color: Theme.of(context).colorScheme.tertiary,
-          ),
-          const SizedBox(width: 12),
+            color: theme.colorScheme.tertiary,
+          )
+        : null;
+    if (!ipad) {
+      return _DesktopHeader(
+        title: title,
+        wide: wide,
+        season: season,
+        workspaceMenu: page == 1 || m.workspace == null
+            ? null
+            : (compact) => _workspacePicker(ipad: false, compact: compact),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+      child: Row(
+        children: [
+          Expanded(child: Text(title, style: theme.textTheme.headlineLarge)),
+          if (season != null && page == 3) ...[
+            season,
+            const SizedBox(width: 12),
+          ],
+          if (page == 1)
+            TextButton(
+              onPressed: () => _navigateTo(2),
+              child: const Text('Transfers'),
+            )
+          else if (page == 2 && m.jobs.isNotEmpty)
+            TextButton(
+              onPressed: () => run(_shareFile),
+              child: const Text('Share file'),
+            )
+          else if (page == 3 && m.workspace != null)
+            _workspacePicker(ipad: true),
         ],
-        if (m.workspace != null)
-          PopupMenuButton<String>(
-            tooltip: 'Switch workspace',
-            enabled: !m.recording && !m.busy && m.exportPhase == null,
-            initialValue: m.workspace!.id,
-            onSelected: (id) => run(() async {
-              await m.selectWorkspace(
-                m.workspaces.firstWhere((w) => w.id == id),
-              );
-              if (mounted) {
-                setState(() {
-                  selected.clear();
-                  creatorFilter = null;
-                });
-              }
-            }),
-            itemBuilder: (_) => [
-              for (final w in m.workspaces)
-                PopupMenuItem(value: w.id, child: Text(w.name)),
-            ],
-            child: Row(
+      ),
+    );
+  }
+
+  Widget _workspacePicker({required bool ipad, bool compact = false}) {
+    final workspace = m.workspace!;
+    final enabled =
+        !m.recording && !m.busy && !exporting && m.exportPhase == null;
+    return PopupMenuButton<String>(
+      tooltip: 'Switch workspace',
+      enabled: enabled,
+      initialValue: workspace.id,
+      position: ipad ? null : PopupMenuPosition.under,
+      borderRadius: ipad ? null : BorderRadius.circular(24),
+      shape: ipad
+          ? null
+          : RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      onSelected: (id) => run(() async {
+        await m.selectWorkspace(m.workspaces.firstWhere((w) => w.id == id));
+        if (mounted) {
+          setState(() {
+            _clearSelection();
+            creatorFilter = null;
+          });
+        }
+      }),
+      itemBuilder: (_) => [
+        for (final candidate in m.workspaces)
+          PopupMenuItem(
+            value: candidate.id,
+            child: ipad
+                ? Text(candidate.name)
+                : Row(
+                    children: [
+                      _WorkspaceAvatar(workspace: candidate),
+                      const SizedBox(width: 10),
+                      Expanded(child: Text(candidate.name)),
+                      if (candidate.id == workspace.id)
+                        const Icon(Icons.check_rounded, size: 18),
+                    ],
+                  ),
+          ),
+      ],
+      child: ipad
+          ? Row(
               children: [
                 Icon(
                   Icons.people_outline,
@@ -479,19 +476,20 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                 const SizedBox(width: 8),
                 ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 180),
-                  child: Text(
-                    m.workspace!.name,
-                    overflow: TextOverflow.ellipsis,
-                  ),
+                  child: Text(workspace.name, overflow: TextOverflow.ellipsis),
                 ),
                 const SizedBox(width: 6),
                 const Icon(Icons.expand_more, size: 18),
               ],
+            )
+          : _DesktopWorkspaceChip(
+              workspace: workspace,
+              compact: compact,
+              enabled: enabled,
             ),
-          ),
-      ],
-    ),
-  );
+    );
+  }
+
   List<Widget> _workspaceFeedback({bool embedded = false}) => [
     if (m.error case final error?
         when !_usesIpadLayout ||
@@ -549,7 +547,12 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
     padding: const EdgeInsets.fromLTRB(24, 8, 24, 32),
     child: Center(
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 1100),
+        constraints: BoxConstraints(
+          maxWidth: ((MediaQuery.sizeOf(context).height - 326) * 16 / 9).clamp(
+            560.0,
+            1100.0,
+          ),
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -560,7 +563,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                   300 * MediaQuery.textScalerOf(context).scale(1),
                 ),
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(18),
+                  borderRadius: BorderRadius.circular(24),
                   child: ColoredBox(
                     color: const Color(0xff101116),
                     child: Stack(
@@ -632,120 +635,96 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                 ),
               ),
             ),
-            const SizedBox(height: 24),
-            Wrap(
-              spacing: 16,
-              runSpacing: 16,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                OutlinedButton.icon(
-                  onPressed: m.recording || m.busy || m.broadcastHealth.active
-                      ? null
-                      : () => run(_chooseSource),
-                  icon: const Icon(Icons.videocam_outlined),
-                  label: Text(
-                    m.recorder?.source?.name ?? 'Select video source',
-                  ),
-                ),
-                if (m.format != null)
-                  Text(
-                    '${m.format!.label} · ${m.fps == null ? '—' : _frameRate(m.fps!)} FPS',
-                  ),
-                if (m.phase == CapturePhase.disconnected)
-                  OutlinedButton.icon(
-                    onPressed: m.busy ? null : () => run(m.prepareEquipment),
-                    icon: const Icon(Icons.refresh),
+            const SizedBox(height: 16),
+            QuietPanel(
+              padding: const EdgeInsets.all(12),
+              child: Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                alignment: WrapAlignment.center,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  FilledButton.icon(
+                    onPressed: m.busy
+                        ? null
+                        : m.recording
+                        ? () => run(m.stop)
+                        : m.canRecord
+                        ? () => run(m.start)
+                        : null,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xffcf2439),
+                      foregroundColor: Colors.white,
+                    ),
+                    icon: Icon(
+                      m.recording
+                          ? Icons.stop_rounded
+                          : Icons.radio_button_checked_rounded,
+                      size: 18,
+                    ),
                     label: Text(
-                      Platform.isWindows
-                          ? 'Prepare equipment'
-                          : 'Connect equipment',
+                      m.busy
+                          ? 'Please wait…'
+                          : m.recording
+                          ? 'Stop recording'
+                          : 'Record',
                     ),
                   ),
-              ],
-            ),
-            const SizedBox(height: 24),
-            QuietPanel(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Save every moment.',
-                    style: Theme.of(context).textTheme.headlineSmall,
+                  OutlinedButton.icon(
+                    onPressed:
+                        m.streamingBusy || (m.busy && !m.broadcastHealth.active)
+                        ? null
+                        : () => run(m.toggleBroadcast),
+                    icon: const Icon(Icons.sensors),
+                    label: Text(
+                      m.streamingBusy
+                          ? 'Connecting…'
+                          : m.broadcastHealth.active
+                          ? 'Stop streaming'
+                          : 'Go live',
+                    ),
                   ),
-                  const SizedBox(height: 8),
-                  Text(
-                    m.workspace?.autoShare == true
-                        ? 'Completed footage will share to ${m.workspace!.name}.'
-                        : 'Your recording stays on this device. Sharing is off.',
+                  OutlinedButton.icon(
+                    onPressed: m.recording || m.busy || m.broadcastHealth.active
+                        ? null
+                        : () => run(_chooseSource),
+                    icon: const Icon(Icons.videocam_outlined),
+                    label: Text(
+                      m.recorder?.source?.name ?? 'Select video source',
+                    ),
                   ),
-                  const SizedBox(height: 20),
-                  Wrap(
-                    spacing: 16,
-                    runSpacing: 12,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      FilledButton.icon(
-                        onPressed: m.busy
-                            ? null
-                            : m.recording
-                            ? () => run(m.stop)
-                            : m.canRecord
-                            ? () => run(m.start)
-                            : null,
-                        style: m.recording
-                            ? FilledButton.styleFrom(
-                                backgroundColor: Theme.of(
-                                  context,
-                                ).colorScheme.error,
-                              )
-                            : null,
-                        icon: Icon(
-                          m.recording
-                              ? Icons.stop_rounded
-                              : Icons.fiber_manual_record,
-                          size: 18,
-                        ),
-                        label: Text(
-                          m.busy
-                              ? 'Please wait…'
-                              : m.recording
-                              ? 'Stop recording'
-                              : 'Record',
-                        ),
+                  if (m.phase == CapturePhase.disconnected)
+                    OutlinedButton.icon(
+                      onPressed: m.busy ? null : () => run(m.prepareEquipment),
+                      icon: const Icon(Icons.refresh),
+                      label: Text(
+                        Platform.isWindows
+                            ? 'Prepare equipment'
+                            : 'Connect equipment',
                       ),
-                      OutlinedButton.icon(
-                        onPressed:
-                            m.streamingBusy ||
-                                (m.busy && !m.broadcastHealth.active)
-                            ? null
-                            : () => run(m.toggleBroadcast),
-                        icon: const Icon(Icons.sensors),
-                        label: Text(
-                          m.streamingBusy
-                              ? 'Connecting…'
-                              : m.broadcastHealth.active
-                              ? 'Stop streaming'
-                              : 'Go live',
-                        ),
-                      ),
-                    ],
-                  ),
+                    ),
+                  if (!m.recording)
+                    OutlinedButton.icon(
+                      onPressed: m.recording || m.broadcastHealth.active
+                          ? null
+                          : () => run(_chooseQuality),
+                      icon: const Icon(Icons.high_quality_outlined),
+                      label: Text('Quality · ${m.recordingQuality}'),
+                    ),
                 ],
               ),
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: 18),
             Wrap(
+              alignment: WrapAlignment.center,
               spacing: 16,
               runSpacing: 12,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                OutlinedButton.icon(
-                  onPressed: m.recording || m.broadcastHealth.active
-                      ? null
-                      : () => run(_chooseQuality),
-                  icon: const Icon(Icons.high_quality_outlined),
-                  label: Text('Quality · ${m.recordingQuality}'),
-                ),
+                if (m.format != null)
+                  Text(
+                    '${m.format!.label} · ${m.fps == null ? '—' : _frameRate(m.fps!)} FPS',
+                  ),
                 if (m.availableBytes != null)
                   Text(
                     '${_bytes(m.availableBytes!)} free${m.estimatedCapacitySeconds == null ? '' : ' · about ${(m.estimatedCapacitySeconds! / 60).floor()} minutes'}',
@@ -762,13 +741,16 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
               ],
             ),
             const SizedBox(height: 16),
+            if (m.workspace?.autoShare == true)
+              Text(
+                'Sharing destination: ${m.sharingDestination}',
+                textAlign: TextAlign.center,
+              ),
             Text(
-              m.workspace?.autoShare == true
-                  ? 'Sharing destination: ${m.sharingDestination}'
-                  : 'Automatic sharing is off · footage stays on this device.',
+              m.sharingStatus,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodyMedium,
             ),
-            const SizedBox(height: 8),
-            Text(m.sharingStatus, style: Theme.of(context).textTheme.bodySmall),
             if (Platform.isWindows) ...[
               const SizedBox(height: 24),
               _audioControls(),
@@ -793,11 +775,13 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
               Platform.isIOS
                   ? 'HDMI audio depends on your capture card and the active audio route. Test a short recording before a long session.'
                   : 'Speech uses gentle compression and limiting. Game audio stays separate for editing.',
+              textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodySmall,
             ),
             const SizedBox(height: 8),
             const Text(
               'Let everyone in the conversation know when audio is being recorded or shared.',
+              textAlign: TextAlign.center,
               style: TextStyle(fontSize: 12),
             ),
           ],
@@ -958,70 +942,114 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                   .contains(query.toLowerCase()),
         )
         .toList();
+    final clipsByDay = <String, List<RemoteFile>>{};
+    if (_usesIpadLayout) {
+      sharedDocs.removeWhere((file) {
+        if (file.metadata['mediaCollection'] != null ||
+            !const {
+              '.mp4',
+              '.mov',
+              '.m4v',
+            }.contains(p.extension(file.key).toLowerCase())) {
+          return false;
+        }
+        (clipsByDay[m.dateLabel(file.createdUtc)] ??= []).add(file);
+        return true;
+      });
+    }
+    final localsByDay = <String, List<RecordingRecord>>{};
+    final sharedByDay = <String, List<RemoteRecording>>{};
+    for (final recording in recordings) {
+      (localsByDay[m.dateLabel(recording.startUtc)] ??= []).add(recording);
+    }
+    for (final recording in shared) {
+      (sharedByDay[m.dateLabel(recording.startUtc)] ??= []).add(recording);
+    }
+    final localIds = {for (final recording in recordings) recording.id};
+    final sharedIds = {for (final recording in shared) recording.id};
     final dates = {
-      ...recordings.map((r) => m.dateLabel(r.startUtc)),
-      ...shared.map((r) => m.dateLabel(r.startUtc)),
+      ...localsByDay.keys,
+      ...sharedByDay.keys,
+      ...clipsByDay.keys,
     }.toList()..sort((a, b) => b.compareTo(a));
     return Column(
       children: [
-        if (_usesIpadLayout)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24),
-            child: Align(
-              alignment: AlignmentDirectional.centerEnd,
-              child: TextButton.icon(
-                onPressed: () => _navigateTo(2),
-                icon: const Icon(Icons.swap_vert_rounded),
-                label: const Text('Transfers'),
-              ),
-            ),
-          ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
-          child: Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  decoration: const InputDecoration(
-                    hintText: 'Search your recordings',
-                    prefixIcon: Icon(Icons.search),
-                  ),
-                  onChanged: (v) => setState(() => query = v),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final search = TextField(
+                decoration: const InputDecoration(
+                  hintText: 'Search your recordings',
+                  prefixIcon: Icon(Icons.search),
                 ),
-              ),
-              PopupMenuButton<String>(
-                tooltip: 'Filter by creator',
-                onSelected: (v) =>
-                    setState(() => creatorFilter = v.isEmpty ? null : v),
-                itemBuilder: (c) => [
-                  const PopupMenuItem(value: '', child: Text('Everyone')),
-                  for (final entry in {
-                    for (final r in m.library())
-                      (r.creatorId ?? r.creatorName): r.creatorName,
-                    for (final r in m.remoteRecordings)
-                      (r.creatorId ?? r.creatorName): r.creatorName,
-                  }.entries)
-                    PopupMenuItem(value: entry.key, child: Text(entry.value)),
+                onChanged: (v) => setState(() => query = v),
+              );
+              final actions = Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (!_usesIpadLayout)
+                    PopupMenuButton<String>(
+                      tooltip: 'Filter by creator',
+                      onSelected: (v) =>
+                          setState(() => creatorFilter = v.isEmpty ? null : v),
+                      itemBuilder: (c) => [
+                        const PopupMenuItem(value: '', child: Text('Everyone')),
+                        for (final entry in {
+                          for (final r in m.library())
+                            (r.creatorId ?? r.creatorName): r.creatorName,
+                          for (final r in m.remoteRecordings)
+                            (r.creatorId ?? r.creatorName): r.creatorName,
+                        }.entries)
+                          PopupMenuItem(
+                            value: entry.key,
+                            child: Text(entry.value),
+                          ),
+                      ],
+                      icon: const Icon(Icons.person_outline),
+                    ),
+                  IconButton(
+                    tooltip: 'Refresh shared library',
+                    onPressed: m.indexing
+                        ? null
+                        : () => run(m.synchronizeLibrary),
+                    icon: m.indexing
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.refresh_rounded),
+                  ),
+                  if (!_usesIpadLayout)
+                    IconButton(
+                      tooltip: 'Share file',
+                      onPressed: () => run(_shareFile),
+                      icon: const Icon(Icons.upload_file_outlined),
+                    ),
                 ],
-                icon: const Icon(Icons.person_outline),
-              ),
-              IconButton(
-                tooltip: 'Refresh shared library',
-                onPressed: m.indexing ? null : () => run(m.synchronizeLibrary),
-                icon: m.indexing
-                    ? const SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.sync),
-              ),
-              IconButton(
-                tooltip: 'Share file',
-                onPressed: () => run(_shareFile),
-                icon: const Icon(Icons.upload_file_outlined),
-              ),
-            ],
+              );
+              if (!_usesIpadLayout &&
+                  (constraints.maxWidth < 460 ||
+                      MediaQuery.textScalerOf(context).scale(14) > 19)) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    search,
+                    Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: actions,
+                    ),
+                  ],
+                );
+              }
+              return Row(
+                children: [
+                  Expanded(child: search),
+                  actions,
+                ],
+              );
+            },
           ),
         ),
         if (m.sharedIndexOffline)
@@ -1031,17 +1059,35 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
               'Showing the last known shared library. Refresh to check current availability.',
             ),
           ),
-        if (selected.isNotEmpty)
+        if (selected.isNotEmpty || selectedClips.isNotEmpty)
           Padding(
-            padding: const EdgeInsets.all(16),
-            child: FilledButton.icon(
-              onPressed: exporting ? null : () => run(_exportSelection),
-              icon: const Icon(Icons.movie_creation_outlined),
-              label: Text(
-                exporting
-                    ? 'Preparing…'
-                    : 'Prepare ${selected.length} for editing',
-              ),
+            padding: const EdgeInsets.fromLTRB(24, 4, 24, 8),
+            child: Wrap(
+              alignment: WrapAlignment.center,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 12,
+              runSpacing: 4,
+              children: [
+                FilledButton.icon(
+                  onPressed: exporting ? null : () => run(_exportSelection),
+                  icon: Icon(
+                    _usesIpadLayout
+                        ? Icons.download_rounded
+                        : Icons.movie_creation_outlined,
+                  ),
+                  label: Text(
+                    exporting
+                        ? 'Preparing…'
+                        : _usesIpadLayout
+                        ? 'Download (${selected.length + selectedClips.length})'
+                        : 'Prepare ${selected.length} for editing',
+                  ),
+                ),
+                TextButton(
+                  onPressed: exporting ? null : () => setState(_clearSelection),
+                  child: const Text('Clear selection'),
+                ),
+              ],
             ),
           ),
         Expanded(
@@ -1054,122 +1100,74 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                         'Record a session and your saved footage will appear here. Original recordings stay on your device until you choose to delete them.',
                   ),
                 )
-              : ListView(
-                  padding: const EdgeInsets.all(24),
-                  children: [
-                    if (m.workspace?.storageProviderId == 'telegram' &&
-                        m.connections?.telegram?.ready == true &&
-                        !m.recording &&
-                        !m.broadcastHealth.active)
-                      TelegramSponsoredSection(
-                        account: m.connections!.telegram!,
-                        chatId: int.parse(m.workspace!.storageDestinationId!),
-                      ),
-                    for (final date in dates) ...[
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 16),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                date,
-                                style: Theme.of(
-                                  context,
-                                ).textTheme.headlineSmall,
+              : CustomScrollView(
+                  slivers: [
+                    SliverPadding(
+                      padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
+                      sliver: SliverMainAxisGroup(
+                        slivers: [
+                          if (m.workspace?.storageProviderId == 'telegram' &&
+                              m.connections?.telegram?.ready == true &&
+                              !m.recording &&
+                              !m.broadcastHealth.active)
+                            SliverToBoxAdapter(
+                              child: TelegramSponsoredSection(
+                                account: m.connections!.telegram!,
+                                chatId: int.parse(
+                                  m.workspace!.storageDestinationId!,
+                                ),
                               ),
                             ),
-                            if (recordings.any(
-                                  (r) => m.dateLabel(r.startUtc) == date,
-                                ) ||
-                                shared.any(
-                                  (r) => m.dateLabel(r.startUtc) == date,
-                                ))
-                              TextButton(
-                                onPressed: () => setState(
-                                  () => selected.addAll({
-                                    ...recordings
-                                        .where(
-                                          (r) =>
-                                              m.dateLabel(r.startUtc) == date,
-                                        )
-                                        .map((r) => r.id),
-                                    ...shared
-                                        .where(
-                                          (r) =>
-                                              m.dateLabel(r.startUtc) == date,
-                                        )
-                                        .map((r) => r.id),
-                                  }),
+                          for (final date in dates)
+                            _galleryDay(
+                              date,
+                              localsByDay[date] ?? const [],
+                              sharedByDay[date] ?? const [],
+                              clips: clipsByDay[date] ?? const [],
+                              localIds: localIds,
+                              sharedIds: sharedIds,
+                            ),
+                          if (sharedDocs.isNotEmpty)
+                            SliverList.list(
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 20,
+                                  ),
+                                  child: Semantics(
+                                    header: true,
+                                    child: Text(
+                                      'Shared files',
+                                      style: Theme.of(
+                                        context,
+                                      ).textTheme.headlineSmall,
+                                    ),
+                                  ),
                                 ),
-                                child: const Text('Select day'),
-                              ),
-                          ],
-                        ),
+                                for (final file in sharedDocs)
+                                  ListTile(
+                                    leading: const Icon(
+                                      Icons.insert_drive_file_outlined,
+                                    ),
+                                    title: Text(
+                                      file.metadata['displayName'] as String? ??
+                                          p.basename(file.key),
+                                    ),
+                                    subtitle: Text(
+                                      '${_bytes(file.bytes)} · ${file.metadata['creatorName'] as String? ?? 'Shared file'}',
+                                    ),
+                                    trailing: IconButton(
+                                      tooltip: 'Download shared file',
+                                      icon: const Icon(Icons.download),
+                                      onPressed: () =>
+                                          run(() => _downloadSharedFile(file)),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                        ],
                       ),
-                      for (final r in recordings.where(
-                        (r) => m.dateLabel(r.startUtc) == date,
-                      ))
-                        _localRecordingTile(r, shared.any((s) => s.id == r.id)),
-                      for (final r in shared.where(
-                        (r) =>
-                            m.dateLabel(r.startUtc) == date &&
-                            (!recordings.any((local) => local.id == r.id) ||
-                                m.database!.segments(r.id).length <
-                                    r.segments.length),
-                      ))
-                        ListTile(
-                          contentPadding: const EdgeInsets.symmetric(
-                            vertical: 12,
-                          ),
-                          leading: Checkbox(
-                            value: selected.contains(r.id),
-                            onChanged: (v) => setState(() {
-                              v == true
-                                  ? selected.add(r.id)
-                                  : selected.remove(r.id);
-                            }),
-                          ),
-                          title: Text(r.sourceName),
-                          subtitle: Text(
-                            '${r.creatorName} · ${_bytes(r.sizeBytes)} · ${r.isComplete ? 'Shared footage' : 'Sharing incomplete'}',
-                          ),
-                          trailing: IconButton(
-                            tooltip: 'Download missing footage',
-                            onPressed: () => run(() => m.downloadRecording(r)),
-                            icon: const Icon(Icons.download),
-                          ),
-                        ),
-                      const Divider(),
-                    ],
-                    if (sharedDocs.isNotEmpty) ...[
-                      const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 20),
-                        child: Text(
-                          'Shared files',
-                          style: TextStyle(
-                            fontSize: 22,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                      for (final file in sharedDocs)
-                        ListTile(
-                          leading: const Icon(Icons.insert_drive_file_outlined),
-                          title: Text(
-                            file.metadata['displayName'] as String? ??
-                                p.basename(file.key),
-                          ),
-                          subtitle: Text(
-                            '${_bytes(file.bytes)} · ${file.metadata['creatorName'] as String? ?? 'Shared file'}',
-                          ),
-                          trailing: IconButton(
-                            tooltip: 'Download shared file',
-                            icon: const Icon(Icons.download),
-                            onPressed: () =>
-                                run(() => _downloadSharedFile(file)),
-                          ),
-                        ),
-                    ],
+                    ),
                   ],
                 ),
         ),
@@ -1177,55 +1175,184 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
     );
   }
 
-  Widget _localRecordingTile(RecordingRecord r, bool shared) {
-    final segments = m.database!.segments(r.id);
-    final bytes = segments.fold<int>(0, (a, s) => a + s.sizeBytes);
-    return ListTile(
-      contentPadding: const EdgeInsets.symmetric(vertical: 12),
-      leading: Checkbox(
-        value: selected.contains(r.id),
-        onChanged: (v) => setState(() {
-          v == true ? selected.add(r.id) : selected.remove(r.id);
-        }),
-      ),
-      title: Row(
-        children: [
-          FutureBuilder<String?>(
-            future: m.thumbnailFor(r),
-            builder: (context, snapshot) => snapshot.data == null
-                ? const SizedBox.shrink()
-                : Padding(
-                    padding: const EdgeInsets.only(right: 12),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(8),
-                      child: Image.file(
-                        File(snapshot.data!),
-                        width: 96,
-                        height: 54,
-                        fit: BoxFit.cover,
-                      ),
+  Widget _galleryDay(
+    String date,
+    List<RecordingRecord> local,
+    List<RemoteRecording> shared, {
+    required List<RemoteFile> clips,
+    required Set<String> localIds,
+    required Set<String> sharedIds,
+  }) {
+    final compactDate =
+        MediaQuery.sizeOf(context).width < 550 ||
+        MediaQuery.textScalerOf(context).scale(1) > 1.3;
+    final dates = MaterialLocalizations.of(context);
+    final remote = shared
+        .where(
+          (r) =>
+              !localIds.contains(r.id) ||
+              m.database!.segments(r.id).length < r.segments.length,
+        )
+        .toList();
+    return SliverMainAxisGroup(
+      slivers: [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.only(top: 16, bottom: 10),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Semantics(
+                    header: true,
+                    child: Text(
+                      switch (DateTime.tryParse(date)) {
+                        final day? =>
+                          compactDate
+                              ? dates.formatShortDate(day)
+                              : dates.formatFullDate(day),
+                        null => date,
+                      },
+                      style: compactDate
+                          ? Theme.of(context).textTheme.titleMedium
+                          : Theme.of(context).textTheme.headlineSmall,
                     ),
                   ),
-          ),
-          Expanded(
-            child: Text(
-              r.sourceName,
-              style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                TextButton(
+                  onPressed: () => setState(() {
+                    for (final clip in clips) {
+                      selectedClips[clip.key] = clip;
+                    }
+                    selected.addAll([
+                      for (final r in local) r.id,
+                      for (final r in shared) r.id,
+                    ]);
+                  }),
+                  child: const Text('Select day'),
+                ),
+              ],
             ),
           ),
-        ],
-      ),
-      subtitle: Text(
-        '${r.creatorName} · ${r.width} × ${r.height} · ${_frameRate(r.fps)} FPS\n${segments.isEmpty ? 'Finalising or needs recovery' : '${_duration(Duration(microseconds: segments.last.endOffsetUs))} · ${_bytes(bytes)}'} · ${segments.any((s) => !File(s.path).existsSync()) ? (m.localCopyRemoved(r.id) ? 'Not on this device' : 'Local files missing') : r.status}${shared ? ' · shared' : ''}',
-      ),
-      isThreeLine: true,
-      trailing: IconButton(
-        tooltip: 'Recording details',
-        icon: const Icon(Icons.chevron_right),
-        onPressed: () => _details(r),
-      ),
+        ),
+        _GalleryGrid(
+          itemCount: local.length + remote.length + clips.length,
+          itemBuilder: (index) {
+            if (index < local.length) {
+              final recording = local[index];
+              return _localRecordingCard(
+                recording,
+                sharedIds.contains(recording.id),
+              );
+            }
+            if (index < local.length + remote.length) {
+              return _remoteRecordingCard(remote[index - local.length]);
+            }
+            final clip = clips[index - local.length - remote.length];
+            final creator =
+                clip.metadata['creatorName'] as String? ?? 'Shared video';
+            return _GalleryCard(
+              key: ValueKey('clip-${clip.key}'),
+              title: p.basenameWithoutExtension(
+                clip.metadata['displayName'] as String? ?? clip.key,
+              ),
+              creatorName: creator,
+              creatorKey: clip.metadata['creatorId'] as String? ?? creator,
+              time: _galleryTime(clip.createdUtc),
+              fileDescription: _bytes(clip.bytes),
+              status: 'Shared footage',
+              remote: true,
+              thumbnail: m.sharedThumbnail(clip),
+              selected: selectedClips.containsKey(clip.key),
+              onSelected: (value) => setState(() {
+                if (value) {
+                  selectedClips[clip.key] = clip;
+                } else {
+                  selectedClips.remove(clip.key);
+                }
+              }),
+              actionLabel: 'Download video',
+              actionIcon: Icons.download_outlined,
+              onActivate: () => run(() => _downloadSharedFile(clip)),
+            );
+          },
+        ),
+      ],
     );
   }
+
+  String _galleryTime(DateTime value) {
+    final location =
+        tz.timeZoneDatabase.locations[m.workspace?.timeZone] ?? tz.UTC;
+    final local = tz.TZDateTime.from(value, location);
+    return TimeOfDay.fromDateTime(local).format(context);
+  }
+
+  void _selectGalleryRecording(String id, bool value) => setState(() {
+    if (value) {
+      selected.add(id);
+    } else {
+      selected.remove(id);
+    }
+  });
+
+  Widget _localRecordingCard(RecordingRecord recording, bool shared) {
+    final segments = m.database!.segments(recording.id);
+    final bytes = segments.fold<int>(
+      0,
+      (sum, segment) => sum + segment.sizeBytes,
+    );
+    final missing = segments.any((segment) => !File(segment.path).existsSync());
+    final status = missing
+        ? (m.localCopyRemoved(recording.id)
+              ? 'Not on this device'
+              : 'Local files missing')
+        : recording.status;
+    return _GalleryCard(
+      key: ValueKey('library-local-${recording.id}'),
+      title: recording.sourceName,
+      creatorName: recording.creatorName,
+      creatorKey: recording.creatorId ?? recording.creatorName,
+      time: _galleryTime(recording.startUtc),
+      duration: segments.isEmpty
+          ? null
+          : _duration(Duration(microseconds: segments.last.endOffsetUs)),
+      fileDescription:
+          '${recording.width} × ${recording.height} · ${_frameRate(recording.fps)} FPS'
+          '${segments.isEmpty ? '' : ' · ${_bytes(bytes)}'}',
+      status: segments.isEmpty ? 'Finalising or needs recovery' : status,
+      ready:
+          !missing &&
+          segments.isNotEmpty &&
+          recording.captureComplete &&
+          recording.status == 'completed',
+      shared: shared,
+      thumbnail: m.thumbnailFor(recording),
+      selected: selected.contains(recording.id),
+      onSelected: (value) => _selectGalleryRecording(recording.id, value),
+      actionLabel: 'Recording details',
+      actionIcon: Icons.chevron_right,
+      onActivate: () => _details(recording),
+    );
+  }
+
+  Widget _remoteRecordingCard(RemoteRecording recording) => _GalleryCard(
+    key: ValueKey('library-shared-${recording.id}'),
+    title: recording.sourceName,
+    creatorName: recording.creatorName,
+    creatorKey: recording.creatorId ?? recording.creatorName,
+    time: _galleryTime(recording.startUtc),
+    duration: recording.duration > Duration.zero
+        ? _duration(recording.duration)
+        : null,
+    fileDescription: _bytes(recording.sizeBytes),
+    status: recording.isComplete ? 'Shared footage' : 'Sharing incomplete',
+    remote: true,
+    selected: selected.contains(recording.id),
+    onSelected: (value) => _selectGalleryRecording(recording.id, value),
+    actionLabel: 'Download missing footage',
+    actionIcon: Icons.download_outlined,
+    onActivate: () => run(() => m.downloadRecording(recording)),
+  );
 
   void _details(RecordingRecord r) {
     final segments = m.database!.segments(r.id);
@@ -1422,7 +1549,31 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
   }
 
   Future<void> _exportSelection() async {
-    if (selected.isEmpty) return;
+    final recordingIds = {...selected};
+    final clips = selectedClips.values.toList();
+    if (clips.isNotEmpty) {
+      setState(() => exporting = true);
+      try {
+        for (final clip in clips) {
+          await m.downloadSharedFile(clip);
+          if (!mounted) return;
+          setState(() => selectedClips.remove(clip.key));
+        }
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              clips.length == 1
+                  ? 'Video saved locally.'
+                  : '${clips.length} videos saved locally.',
+            ),
+          ),
+        );
+      } finally {
+        if (mounted) setState(() => exporting = false);
+      }
+    }
+    if (recordingIds.isEmpty) return;
     String? parent = m.database?.readSetting('exportDirectory') as String?;
     if (!Platform.isIOS &&
         (parent == null || !await Directory(parent).exists())) {
@@ -1436,7 +1587,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
     try {
       var destination = '';
       if (!Platform.isIOS) {
-        final label = m.editingFolderLabel(selected);
+        final label = m.editingFolderLabel(recordingIds);
         destination = p.join(parent!, label);
         var suffix = 2;
         while (await FileSystemEntity.type(destination, followLinks: false) !=
@@ -1445,9 +1596,10 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
           suffix++;
         }
       }
-      final folder = await m.prepareSelectionForEditing({
-        ...selected,
-      }, destination);
+      final folder = await m.prepareSelectionForEditing(
+        recordingIds,
+        destination,
+      );
       if (Platform.isIOS) await m.shareSavedPart(folder);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

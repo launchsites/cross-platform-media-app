@@ -9,81 +9,142 @@ import 'package:studio_design_system/studio_design_system.dart';
 import 'package:studio_storage/studio_storage.dart';
 
 void main() {
-  testWidgets(
-    'Select day includes every visible remote-only recording on that date',
-    (tester) async {
-      tester.view.physicalSize = const Size(1200, 1000);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-      final directory = Directory.systemTemp.createTempSync(
-        'studio-library-selection-',
-      );
-      final database = StudioDatabase.open('${directory.path}/metadata.sqlite');
-      final workspace = WorkspaceRecord(id: 'friends', name: 'Friends');
-      database.saveWorkspace(workspace);
-      database.writeSetting('onboardingComplete', true);
-      final model = CachedLibraryTestController()
-        ..database = database
-        ..workspace = workspace
-        ..loading = false;
-      // This fixture never initializes an engine/queue or any background work.
-      // Synchronous cleanup avoids awaiting framework-zone futures in teardown.
-      addTearDown(() {
-        database.close();
-        model.dispose();
-        directory.deleteSync(recursive: true);
-      });
-      RemoteRecording remote(String id, String creator, DateTime start) =>
-          RemoteRecording(
-            id: id,
-            creatorName: creator,
-            sourceName: 'Gameplay $id',
-            startUtc: start,
-            endUtc: start.add(const Duration(minutes: 5)),
-            width: 1920,
-            height: 1080,
-            fps: 60,
-            segments: const [],
-            hasGaps: false,
-          );
-      model.remoteRecordings = [
-        remote('one', 'Player One', DateTime.utc(2026, 12, 2, 16)),
-        remote('two', 'Player Two', DateTime.utc(2026, 12, 2, 17)),
-        remote('other-day', 'Player Three', DateTime.utc(2026, 12, 3, 10)),
-      ];
-      expect(model.library(), isEmpty);
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: StudioTokens.theme(Brightness.light),
-          home: WorkspaceShell(
-            model: model,
-            appearance: ThemeMode.light,
-            onAppearance: (_) {},
+  for (final ipad in [false, true]) {
+    testWidgets(
+      'Select day includes every visible remote-only recording on that date (iPad: $ipad)',
+      (tester) async {
+        tester.view.physicalSize = const Size(1200, 1000);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final directory = Directory.systemTemp.createTempSync(
+          'studio-library-selection-',
+        );
+        final database = StudioDatabase.open(
+          '${directory.path}/metadata.sqlite',
+        );
+        final workspace = WorkspaceRecord(id: 'friends', name: 'Friends');
+        database.saveWorkspace(workspace);
+        database.writeSetting('onboardingComplete', true);
+        final model = CachedLibraryTestController()
+          ..database = database
+          ..workspace = workspace
+          ..loading = false;
+        // This fixture never initializes an engine/queue or any background work.
+        // Synchronous cleanup avoids awaiting framework-zone futures in teardown.
+        addTearDown(() {
+          database.close();
+          model.dispose();
+          directory.deleteSync(recursive: true);
+        });
+        RemoteRecording remote(String id, String creator, DateTime start) =>
+            RemoteRecording(
+              id: id,
+              creatorName: creator,
+              sourceName: 'Gameplay $id',
+              startUtc: start,
+              endUtc: start.add(const Duration(minutes: 5)),
+              width: 1920,
+              height: 1080,
+              fps: 60,
+              segments: const [],
+              hasGaps: false,
+            );
+        model.remoteRecordings = [
+          remote('one', 'Player One', DateTime.utc(2026, 12, 2, 16)),
+          remote('two', 'Player Two', DateTime.utc(2026, 12, 2, 17)),
+          remote('other-day', 'Player Three', DateTime.utc(2026, 12, 3, 10)),
+        ];
+        expect(model.library(), isEmpty);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: StudioTokens.theme(Brightness.light).copyWith(
+              platform: ipad ? TargetPlatform.iOS : TargetPlatform.windows,
+            ),
+            home: WorkspaceShell(
+              model: model,
+              appearance: ThemeMode.light,
+              onAppearance: (_) {},
+            ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(
-        find.descendant(
-          of: find.byType(NavigationRail),
-          matching: find.text('Library'),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('Select day'), findsNWidgets(2));
-      final olderDay = find.widgetWithText(TextButton, 'Select day').last;
-      await tester.ensureVisible(olderDay);
-      await tester.tap(olderDay);
-      await tester.pumpAndSettle();
-      expect(find.text('Prepare 2 for editing'), findsOneWidget);
-      final selected = tester
-          .widgetList<Checkbox>(find.byType(Checkbox))
-          .where((checkbox) => checkbox.value == true);
-      expect(selected, hasLength(2));
-      expect(tester.takeException(), isNull);
-    },
-  );
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.descendant(
+            of: find.byKey(
+              ValueKey(ipad ? 'ipad-studio-navigation' : 'desktop-navigation'),
+            ),
+            matching: find.text('Gallery'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Select day'), findsNWidgets(2));
+        final newerDayRecording = find.byWidgetPredicate(
+          (widget) =>
+              widget is Checkbox &&
+              widget.semanticLabel == 'Select Gameplay other-day',
+        );
+        expect(newerDayRecording, findsOneWidget);
+        expect(find.byIcon(Icons.cloud_download_outlined), findsWidgets);
+        if (ipad) {
+          expect(find.text('Friends'), findsNothing);
+          expect(find.byTooltip('Share file'), findsNothing);
+          expect(find.byTooltip('Filter by creator'), findsNothing);
+          expect(find.textContaining('Download ('), findsNothing);
+        } else {
+          expect(find.byTooltip('Download missing footage'), findsWidgets);
+        }
+        expect(find.text('Ready'), findsNothing);
+        await tester.tap(newerDayRecording);
+        await tester.pumpAndSettle();
+        expect(
+          find.text(ipad ? 'Download (1)' : 'Prepare 1 for editing'),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('Clear selection'));
+        await tester.pumpAndSettle();
+        expect(tester.widget<Checkbox>(newerDayRecording).value, isFalse);
+        final olderDay = find.widgetWithText(TextButton, 'Select day').last;
+        await tester.ensureVisible(olderDay);
+        await tester.tap(olderDay);
+        await tester.pumpAndSettle();
+        expect(
+          find.text(ipad ? 'Download (2)' : 'Prepare 2 for editing'),
+          findsOneWidget,
+        );
+        final selected = tester
+            .widgetList<Checkbox>(find.byType(Checkbox))
+            .where((checkbox) => checkbox.value == true);
+        expect(selected, hasLength(2));
+        if (ipad) {
+          await tester.tap(find.text('Clear selection'));
+          model.remoteRecordings = [];
+          model.sharedFiles = [
+            for (final name in ['a.mp4', 'b.mov', 'notes.txt'])
+              RemoteFile(
+                providerId: workspace.id,
+                key: 'shared-files/$name',
+                bytes: 50,
+                sha256: 'a' * 64,
+                createdUtc: DateTime.utc(2026, 12, 2),
+              ),
+          ];
+          model.refreshFixture();
+          await tester.pumpAndSettle();
+          expect(find.text('notes.txt'), findsOneWidget);
+          expect(find.byType(Checkbox), findsNWidgets(2));
+          expect(model.downloads, isEmpty);
+          await tester.tap(find.text('Select day'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Download (2)'));
+          await tester.pumpAndSettle();
+          expect(model.downloads, ['shared-files/a.mp4', 'shared-files/b.mov']);
+          expect(find.textContaining('Download ('), findsNothing);
+        }
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
 }
 
 /// Test-only UI fixture: retain an already-loaded last-known index while the
@@ -91,4 +152,14 @@ void main() {
 class CachedLibraryTestController extends WorkspaceController {
   @override
   Future<void> synchronizeLibrary() async {}
+  final downloads = <String>[];
+  @override
+  Future<String?> sharedThumbnail(RemoteFile file) async => null;
+  @override
+  Future<String> downloadSharedFile(RemoteFile file) async {
+    downloads.add(file.key);
+    return file.key;
+  }
+
+  void refreshFixture() => notifyListeners();
 }

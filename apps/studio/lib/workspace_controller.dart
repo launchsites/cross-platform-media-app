@@ -392,7 +392,7 @@ class WorkspaceController extends ChangeNotifier {
     }
     return workspace?.autoShare == true
         ? 'No files waiting for transfer. Completed parts are copied automatically.'
-        : 'Automatic sharing is off. Your footage stays on this device.';
+        : 'Your recording stays on this device. Sharing is off.';
   }
 
   List<RecordingRecord> library({String query = ''}) =>
@@ -3394,26 +3394,46 @@ class WorkspaceController extends ChangeNotifier {
     if (_shuttingDown) return Future.value(null);
     final parts = database!.segments(recording.id);
     if (parts.isEmpty) return Future.value(null);
-    return _thumbnails.putIfAbsent(recording.id, () {
+    return _thumbnail(recording.id, parts.first.path, parts.first.sha256);
+  }
+
+  Future<String?> sharedThumbnail(RemoteFile file) async {
+    if (_shuttingDown || file.providerId != workspace?.id) return null;
+    final hash = sha256.convert(utf8.encode(file.key)).toString();
+    final source = File(
+      p.join(
+        support.path,
+        'shared-files',
+        workspace!.id,
+        hash,
+        _sharedFilename(file.key),
+      ),
+    );
+    if (await FileSystemEntity.type(source.path, followLinks: false) !=
+            FileSystemEntityType.file ||
+        await source.length() != file.bytes ||
+        _shuttingDown) {
+      return null;
+    }
+    // Only read an existing local copy. A thumbnail never enqueues a download.
+    return _thumbnail('shared:$hash:${file.sha256}', source.path, hash);
+  }
+
+  Future<String?> _thumbnail(String key, String source, String digest) {
+    return _thumbnails.putIfAbsent(key, () {
       final result = Completer<String?>();
       _thumbnailWork = _thumbnailWork.then((_) async {
         try {
-          if (this.recording || broadcastHealth.active) {
+          if (recording || broadcastHealth.active) {
             result.complete(null);
-            _thumbnails.remove(recording.id);
+            _thumbnails.remove(key);
             return;
           }
           if (Platform.isIOS) {
-            result.complete(
-              await AppleRecordingEngine.thumbnail(parts.first.path),
-            );
+            result.complete(await AppleRecordingEngine.thumbnail(source));
             return;
           }
-          final path = p.join(
-            support.path,
-            'thumbnails',
-            '${parts.first.sha256}.png',
-          );
+          final path = p.join(support.path, 'thumbnails', '$digest.png');
           if (await File(path).exists()) {
             result.complete(path);
             return;
@@ -3425,7 +3445,7 @@ class WorkspaceController extends ChangeNotifier {
                   ffprobePath: ffprobePath,
                 ),
               ).create(
-                sourcePath: parts.first.path,
+                sourcePath: source,
                 destinationPath: path,
                 position: Duration.zero,
                 cancellation: _mediaCancellation,
