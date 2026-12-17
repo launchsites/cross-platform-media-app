@@ -9,6 +9,8 @@ import 'package:studio_database/studio_database.dart';
 import 'package:studio_media/studio_media.dart';
 import 'package:studio_platform_bridge/studio_platform_bridge.dart';
 
+import 'fixture_media_tools.dart';
+
 /// Delay the real idle export-recovery directory enumeration, without changing
 /// production cancellation or introducing an alternate export implementation.
 final class _RecoveryGate extends IOOverrides {
@@ -124,6 +126,8 @@ Future<void> _withApp(Future<void> Function(_Harness) check) async {
   try {
     await IOOverrides.runWithIOOverrides(() async {
       app = WorkspaceController(
+        ffmpegExecutable: fixtureMediaTool('ffmpeg'),
+        ffprobeExecutable: fixtureMediaTool('ffprobe'),
         applicationDirectory: root,
         recordingEngineFactory: (_) => engine,
       );

@@ -11,6 +11,8 @@ import 'package:studio_database/studio_database.dart';
 import 'package:studio_media/studio_media.dart';
 import 'package:studio_storage/studio_storage.dart';
 
+import 'fixture_media_tools.dart';
+
 void main() {
   late Directory fixtureDirectory, root, shared;
   late File fixture;
@@ -68,8 +70,8 @@ void main() {
         mediaDuration,
         firstCaptureUtc,
       ),
-      ffmpegExecutable: 'ffmpeg',
-      ffprobeExecutable: 'ffprobe',
+      ffmpegExecutable: fixtureMediaTool('ffmpeg'),
+      ffprobeExecutable: fixtureMediaTool('ffprobe'),
     );
     await model.initialize();
     expect(model.error, isNull);

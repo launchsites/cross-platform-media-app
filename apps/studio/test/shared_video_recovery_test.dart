@@ -6,6 +6,8 @@ import 'package:studio_database/studio_database.dart';
 import 'package:studio_platform_bridge/studio_platform_bridge.dart';
 import 'package:studio_storage/studio_storage.dart';
 
+import 'fixture_media_tools.dart';
+
 /// Real folder IO with a deliberately small provider limit, not a fake upload.
 class _LimitedFolder implements StorageProvider {
   _LimitedFolder(WorkspaceRecord w)
@@ -63,6 +65,8 @@ void main() {
   late WorkspaceController model;
   Future<WorkspaceController> open(int limit) async {
     final m = WorkspaceController(
+      ffmpegExecutable: fixtureMediaTool('ffmpeg'),
+      ffprobeExecutable: fixtureMediaTool('ffprobe'),
       applicationDirectory: support,
       recordingEngineFactory: (_) => UnsupportedRecordingEngine(),
       storageProviderFactory: _LimitedFolder.new,

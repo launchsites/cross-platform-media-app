@@ -6,6 +6,10 @@ import 'package:studio_windows/studio_windows.dart';
 /// Packaged AOT tool; the installer runs this without a visible console.
 /// It controls only the exact managed installation and never prints credentials.
 Future<void> main(List<String> arguments) async {
+  if (arguments.length == 1 && arguments.single == '--version') {
+    stdout.writeln('studio-engine-maintenance-v1');
+    return;
+  }
   if (!Platform.isWindows ||
       arguments.length != 1 ||
       arguments.single != '--close-idle') {

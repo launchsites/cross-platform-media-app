@@ -213,6 +213,26 @@ try {
     Copy-Item -LiteralPath $runtimeSource -Destination $runtimeTarget -Force
     Copy-Item -LiteralPath $runtimeSource -Destination (Join-Path (Join-Path $tools 'engine-maintenance\bin') $runtimeName) -Force
   }
+  $maintenanceExecutable = Get-ReleaseFile $stage 'tools/engine-maintenance/bin/engine_maintenance.exe'
+  $maintenance = [Diagnostics.Process]::new()
+  try {
+    $maintenance.StartInfo.FileName = $maintenanceExecutable
+    $maintenance.StartInfo.Arguments = '--version'
+    $maintenance.StartInfo.UseShellExecute = $false
+    $maintenance.StartInfo.CreateNoWindow = $true
+    $maintenance.StartInfo.RedirectStandardOutput = $true
+    if (!$maintenance.Start()) { throw 'The native maintenance CLI did not launch.' }
+    if (!$maintenance.WaitForExit(10000)) { $maintenance.Kill(); throw 'The maintenance CLI version check timed out.' }
+    if ($maintenance.ExitCode -ne 0 -or $maintenance.StandardOutput.ReadToEnd().Trim() -cne 'studio-engine-maintenance-v1') {
+      throw 'The qualified maintenance CLI did not report its expected identity.'
+    }
+  } finally { $maintenance.Dispose() }
+  $maintenanceIdentity = @{
+    schemaVersion = 1
+    runtimeProbePassed = $true
+    executableSha256 = (Get-FileHash -LiteralPath $maintenanceExecutable -Algorithm SHA256).Hash.ToLowerInvariant()
+    libraries = @(Get-MaintenanceBundleLibraries $stage)
+  }
   $tdlibReceipt = $null
   if ($null -ne $tdlibInput) {
     $tdlibCopied = Copy-TdlibPayload $tdlibInput.Root (Join-Path $tools 'tdlib')
@@ -260,6 +280,7 @@ try {
     mediaManifestSha256 = (Get-FileHash -LiteralPath $receiptMediaManifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
     accountFeatures = $accountFeatures
     tdlib = $tdlibReceipt
+    maintenanceBundle = $maintenanceIdentity
     acceptance = 'Source/tests/build qualification only; hardware, signing, installer and long-session acceptance remain separate.'
   }
   if ($externalMedia) {

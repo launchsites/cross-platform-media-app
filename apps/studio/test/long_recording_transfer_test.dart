@@ -12,6 +12,8 @@ import 'package:studio_core/studio_core.dart';
 import 'package:studio_media/studio_media.dart';
 import 'package:studio_storage/studio_storage.dart';
 
+import 'fixture_media_tools.dart';
+
 const _partCount = 120;
 const _partDuration = Duration(minutes: 1);
 const _pendingLimit = 8;
@@ -212,8 +214,8 @@ void main() {
         applicationDirectory: support,
         recordingEngineFactory: (support) =>
             engine = _TimelineEngine(support, fixture),
-        ffmpegExecutable: 'ffmpeg',
-        ffprobeExecutable: 'ffprobe',
+        ffmpegExecutable: fixtureMediaTool('ffmpeg'),
+        ffprobeExecutable: fixtureMediaTool('ffprobe'),
         maximumPendingTransfers: _pendingLimit,
       );
 

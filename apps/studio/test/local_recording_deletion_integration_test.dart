@@ -10,6 +10,8 @@ import 'package:studio_core/studio_core.dart';
 import 'package:studio_database/studio_database.dart';
 import 'package:studio_storage/studio_storage.dart';
 
+import 'fixture_media_tools.dart';
+
 void main() {
   late Directory fixtures, root, shared;
   late File rawFixture;
@@ -67,8 +69,8 @@ void main() {
     model = WorkspaceController(
       applicationDirectory: support,
       recordingEngineFactory: (_) => engine = ClosedFileTestEngine(),
-      ffmpegExecutable: 'ffmpeg',
-      ffprobeExecutable: 'ffprobe',
+      ffmpegExecutable: fixtureMediaTool('ffmpeg'),
+      ffprobeExecutable: fixtureMediaTool('ffprobe'),
     );
     await model!.initialize();
     expect(model!.error, isNull);

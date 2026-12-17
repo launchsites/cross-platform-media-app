@@ -12,6 +12,8 @@ import 'package:studio_storage/studio_storage.dart';
 // Reuse the explicitly test-only event engine, never a production substitute.
 import 'recording_lifecycle_test.dart' show LifecycleTestEngine, waitUntil;
 
+import 'fixture_media_tools.dart';
+
 void main() {
   late Directory fixtureDirectory, root, shared;
   late File fixture;
@@ -79,8 +81,8 @@ void main() {
         engines[controller] = engine;
         return engine;
       },
-      ffmpegExecutable: 'ffmpeg',
-      ffprobeExecutable: 'ffprobe',
+      ffmpegExecutable: fixtureMediaTool('ffmpeg'),
+      ffprobeExecutable: fixtureMediaTool('ffprobe'),
     );
     controllers.add(controller);
     return controller;

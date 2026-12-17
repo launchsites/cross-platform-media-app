@@ -8,11 +8,12 @@ import 'package:studio_database/studio_database.dart';
 import 'package:studio_platform_bridge/studio_platform_bridge.dart';
 import 'package:studio_storage/studio_storage.dart';
 
+import 'fixture_media_tools.dart';
+
 /// Delays actual streamed integrity verification after a real folder download.
 /// All file bytes, SQLite writes, media probes and decoding remain real.
 final class _HashGate extends IOOverrides {
   String? path;
-  final entered = Completer<void>();
   final release = Completer<void>();
   int reads = 0;
   final unexpected = <Symbol>[];
@@ -48,7 +49,6 @@ final class _GatedFile implements File {
   @override
   Stream<List<int>> openRead([int? start, int? end]) async* {
     gate.reads++;
-    if (!gate.entered.isCompleted) gate.entered.complete();
     await gate.release.future;
     yield* delegate.openRead(start, end);
   }
@@ -77,13 +77,15 @@ void main() {
   test(
     'slow integrity checking coalesces history/progress snapshots and explicit reconciliation without losing completed downloads',
     () async {
+      final ffmpeg = fixtureMediaTool('ffmpeg');
+      final ffprobe = fixtureMediaTool('ffprobe');
       final root = await Directory.systemTemp.createTemp(
         'transfer-reconciliation-',
       );
       final support = await Directory(p.join(root.path, 'app')).create();
       final shared = await Directory(p.join(root.path, 'shared')).create();
       final fixture = File(p.join(root.path, 'generated.mp4'));
-      final generated = await Process.run('ffmpeg', [
+      final generated = await Process.run(ffmpeg, [
         '-v',
         'error',
         '-nostdin',
@@ -175,6 +177,8 @@ void main() {
           final app = model = WorkspaceController(
             applicationDirectory: support,
             recordingEngineFactory: (_) => UnsupportedRecordingEngine(),
+            ffmpegExecutable: ffmpeg,
+            ffprobeExecutable: ffprobe,
           );
           await app.initialize();
           expect(app.error, isNull);
@@ -186,7 +190,27 @@ void main() {
             expectedFile: remotes[0],
             destinationPath: gate.path!,
           );
-          await gate.entered.future.timeout(const Duration(seconds: 15));
+          await app.transfers!.awaitCompleted([
+            first.id,
+          ], timeout: const Duration(seconds: 15));
+          await _until(() {
+            final importFailure = app.database!.readSetting(
+              app.importErrorMarker(first.id),
+            );
+            if (importFailure != null) {
+              throw StateError(
+                'Fixture media validation failed before the hash gate: '
+                '${app.error ?? importFailure}',
+              );
+            }
+            if (app.database!.readSetting(app.importMarker(first.id)) == true &&
+                gate.reads == 0) {
+              throw StateError(
+                'The fixture import bypassed the expected hash gate.',
+              );
+            }
+            return gate.reads > 0;
+          });
           expect(
             app.transferDatabase!.get(first.id)!.status,
             TransferStatus.completed,
@@ -197,11 +221,9 @@ void main() {
             expectedFile: remotes[1],
             destinationPath: p.join(support.path, 'download-1.mp4'),
           );
-          await _until(
-            () =>
-                app.transferDatabase!.get(second.id)!.status ==
-                TransferStatus.completed,
-          );
+          await app.transfers!.awaitCompleted([
+            second.id,
+          ], timeout: const Duration(seconds: 15));
           app.transfers!.suspend();
           // A changing bandwidth setting emits authentic queue snapshots without
           // generating any extra remote requests or fabricated byte progress.

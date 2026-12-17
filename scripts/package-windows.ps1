@@ -107,6 +107,10 @@ try {
   }
   $maintenance = Join-Path $stage 'maintenance'
   New-Item -ItemType Directory -Path $maintenance | Out-Null
+  $maintenanceIdentity = $null
+  if ($buildReceipt.PSObject.Properties.Name -contains 'maintenanceBundle') {
+    $maintenanceIdentity = Assert-MaintenanceBuildReceipt $payload $buildReceipt.maintenanceBundle
+  }
   foreach ($name in @('update-apply.ps1','update-rollback.ps1')) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $maintenance }
   foreach ($name in @('update-common.ps1','install-guard.ps1')) { Copy-Item -LiteralPath (Join-Path $repo "packaging\windows\$name") -Destination $maintenance }
   function Sign-ReleaseFile([string]$Path) {
@@ -119,11 +123,24 @@ try {
     Sign-ReleaseFile (Get-ReleaseFile $payload $relative)
   }
   if ($externalMedia) { Sign-ReleaseFile (Get-ReleaseFile $payload 'tools/windows-media-tools.ps1') }
-  foreach ($library in Get-ChildItem -LiteralPath (Join-Path $payload 'tools\engine-maintenance\lib') -Filter '*.dll' -File) { Sign-ReleaseFile $library.FullName }
+  $libraryRoot = Join-Path $payload 'tools\engine-maintenance\lib'
+  if (Test-Path -LiteralPath $libraryRoot -PathType Container) {
+    foreach ($library in Get-ChildItem -LiteralPath $libraryRoot -Filter '*.dll' -File -Recurse) {
+      Sign-ReleaseFile $library.FullName
+    }
+  }
   $lines = [Collections.Generic.List[string]]::new()
   $lines.Add('@{'); $lines.Add('SchemaVersion = 1'); $lines.Add("ProductId = 'media.workspace.desktop'")
   $lines.Add("Version = '$Version'"); $lines.Add("MinimumDatabaseSchema = $MinimumDatabaseSchema"); $lines.Add("MaximumDatabaseSchema = $MaximumDatabaseSchema")
   if ($externalMedia) { $lines.Add("MediaDelivery = 'upstream-download-v1'") }
+  if ($null -ne $maintenanceIdentity) {
+    $lines.Add('MaintenanceLibraries = @(')
+    foreach ($path in $maintenanceIdentity.LibraryPaths) {
+      $safePath = $path.Replace("'","''")
+      $lines.Add("'$safePath'")
+    }
+    $lines.Add(')')
+  }
   $lines.Add('Files = @(')
   foreach ($file in Get-ChildItem -LiteralPath $payload -Recurse -File | Sort-Object FullName) {
     $relative = $file.FullName.Substring($payload.Length + 1).Replace('\','/')
