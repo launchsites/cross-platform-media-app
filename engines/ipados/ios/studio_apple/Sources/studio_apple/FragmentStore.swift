@@ -148,26 +148,28 @@ final class FragmentStore: NSObject, AVAssetWriterDelegate {
     @discardableResult
     func finish() -> Int {
         io.sync {
-            do { try closeCurrent() }
+            do { try closeCurrent(finalPart: true) }
             catch { event(["type": "captureFailure", "message": error.localizedDescription]) }
             return sequence
         }
     }
 
-    private func writeJournal() throws {
+    private func writeJournal(finalPart: Bool = false) throws {
         guard let partialURL, let start else { return }
         var body: [String: Any] = ["schemaVersion": 1, "sequence": sequence,
             "file": partialURL.lastPathComponent, "committedBytes": bytes,
             "startSeconds": start, "endSeconds": end, "requiresAudio": requiresAudio,
             "sourceStartSeconds": sourceStart]
+        body["finalPart"] = finalPart
         if let sourceAudioStart { body["sourceAudioStartSeconds"] = sourceAudioStart }
         try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
             .write(to: partialURL.appendingPathExtension("json"), options: .atomic)
     }
 
-    private func closeCurrent() throws {
+    private func closeCurrent(finalPart: Bool = false) throws {
         guard let handle, let partialURL, let start else { return }
         try handle.synchronize()
+        if finalPart { try writeJournal(finalPart: true) }
         try handle.close()
         self.handle = nil
         let closed = partialURL.deletingPathExtension()
@@ -188,11 +190,30 @@ final class FragmentStore: NSObject, AVAssetWriterDelegate {
         FragmentPreparationTracker.begin(recordingId)
         Task { await finalizer.enqueue(source: closed, sequence: currentSequence,
             start: start, end: currentEnd, sourceStart: currentSourceStart,
-            audioStart: currentAudioStart, requiresAudio: requiresAudio, event: event,
+            audioStart: currentAudioStart, finalPart: finalPart, requiresAudio: requiresAudio, event: event,
             onComplete: { FragmentPreparationTracker.end(recordingId) }) }
         self.partialURL = nil
         self.start = nil
         bytes = 0
+    }
+
+    // Old journals did not identify the stop edge. Only use the final capture
+    // timestamp as evidence, never infer finality from a missing neighbour.
+    private static func legacyFinalPart(directory: URL, end: Double) -> Bool {
+        guard let manifest = try? readJournal(directory.appendingPathComponent("CaptureManifest.json")),
+              let length = manifest["durationSeconds"] as? Double,
+              let id = manifest["recordingId"] as? String,
+              id.lowercased() == directory.lastPathComponent.lowercased() else { return false }
+        return abs(length - end) < 0.05
+    }
+
+    // A USB audio callback and AAC encoder may stop just before the last video
+    // frame. Allow up to 100 ms only at stop. Never relax joins or start times.
+    static func coversAudio(start: Double, end: Double, expected: Double, finalPart: Bool) -> Bool {
+        let precision = 2.0 / 48_000
+        let allowance = finalPart ? min(0.100, expected * 0.1) : precision
+        return start.isFinite && end.isFinite && expected.isFinite && expected > 0 &&
+            start <= precision && end > start && end >= expected - allowance
     }
 
     static func prepareRecovered(directory: URL, event: @escaping ([String: Any]) -> Void) {
@@ -215,6 +236,8 @@ final class FragmentStore: NSObject, AVAssetWriterDelegate {
                     FragmentPreparationTracker.begin(recordingId)
                     await SegmentFinalizer.shared.enqueue(source: source, sequence: sequence, start: start, end: end,
                         sourceStart: sourceStart, audioStart: journal["sourceAudioStartSeconds"] as? Double,
+                        finalPart: journal["finalPart"] as? Bool ??
+                            legacyFinalPart(directory: directory, end: end),
                         requiresAudio: journal["requiresAudio"] as? Bool ?? true, event: event,
                         onComplete: { FragmentPreparationTracker.end(recordingId) })
                     } catch { event(["type": "segmentNeedsRecovery", "path": source.path,
@@ -310,7 +333,7 @@ final class FragmentStore: NSObject, AVAssetWriterDelegate {
 private actor SegmentFinalizer {
     struct Job {
         let source: URL; let sequence: Int; let start: Double; let end: Double
-        let sourceStart: Double; let audioStart: Double?
+        let sourceStart: Double; let audioStart: Double?; let finalPart: Bool
         let requiresAudio: Bool; let event: ([String: Any]) -> Void; let onComplete: () -> Void
     }
     static let shared = SegmentFinalizer()
@@ -318,11 +341,11 @@ private actor SegmentFinalizer {
     private var running = false
     private var queued: Set<String> = []
     func enqueue(source: URL, sequence: Int, start: Double, end: Double,
-                 sourceStart: Double, audioStart: Double?, requiresAudio: Bool,
+                 sourceStart: Double, audioStart: Double?, finalPart: Bool, requiresAudio: Bool,
                  event: @escaping ([String: Any]) -> Void, onComplete: @escaping () -> Void) async {
         guard queued.insert(source.path).inserted else { onComplete(); return }
         pending.append(Job(source: source, sequence: sequence, start: start, end: end,
-                           sourceStart: sourceStart, audioStart: audioStart,
+                           sourceStart: sourceStart, audioStart: audioStart, finalPart: finalPart,
                            requiresAudio: requiresAudio, event: event, onComplete: onComplete))
         guard !running else { return }
         running = true
@@ -382,7 +405,9 @@ private actor SegmentFinalizer {
                 duration: sourceRange.duration)
             let intersection = CMTimeRangeGetIntersection(range, otherRange: mappedRange)
             if track.mediaType == .audio, job.requiresAudio,
-               abs(intersection.duration.seconds - range.duration.seconds) > 2.0 / 48_000 {
+               !FragmentStore.coversAudio(start: CMTimeSubtract(intersection.start, origin).seconds,
+                    end: CMTimeSubtract(intersection.end, origin).seconds,
+                    expected: range.duration.seconds, finalPart: job.finalPart) {
                 throw CaptureFailure.writer("The saved audio has not reached the video boundary; original footage was kept")
             }
             if intersection.duration > .zero {
@@ -429,8 +454,8 @@ private actor SegmentFinalizer {
             for track in finishedAudio {
                 let range = try await track.load(.timeRange)
                 guard range.start.seconds.isFinite, range.duration.seconds.isFinite,
-                      range.start.seconds <= 2.0 / 48_000,
-                      CMTimeRangeGetEnd(range).seconds >= expected - 2.0 / 48_000 else {
+                      FragmentStore.coversAudio(start: range.start.seconds, end: range.end.seconds,
+                          expected: expected, finalPart: job.finalPart) else {
                     throw CaptureFailure.writer("The completed MP4 has an incomplete audio timeline; original footage was kept")
                 }
             }

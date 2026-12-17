@@ -14,6 +14,7 @@ import 'package:studio_storage/studio_storage.dart';
 import 'package:timezone/timezone.dart' as tz;
 import 'package:uuid/uuid.dart';
 import 'playback.dart';
+import 'capture_format_choice.dart';
 import 'capture_preview.dart';
 import 'connections_page.dart';
 import 'controller_navigation.dart';
@@ -812,7 +813,8 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
       ),
     ),
   );
-  Future<void> _chooseSource() async {
+  Future<void> _chooseSource({bool manualFormat = false}) async {
+    final automaticFormat = _usesIpadLayout && !manualFormat;
     if (m.phase != CapturePhase.ready) {
       await m.reconnect();
       if (m.phase != CapturePhase.ready) return;
@@ -901,7 +903,15 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
     }
     CaptureFormat? format;
     double? rate;
-    if (source.formats.isNotEmpty) {
+    if (automaticFormat) {
+      final preferred = preferredIpadCaptureFormat(source);
+      if (preferred == null) {
+        throw StateError(
+          'This video source has no supported recording mode. Check its connection or choose another source.',
+        );
+      }
+      (format, rate) = preferred;
+    } else if (source.formats.isNotEmpty) {
       if (!mounted) return;
       final choice = await showDialog<(CaptureFormat, double)>(
         context: context,
@@ -2138,6 +2148,17 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
               'Footage stays continuous. Parts also close before reaching the safe sharing size.',
             ),
           ),
+          if (_usesIpadLayout)
+            ListTile(
+              leading: const Icon(Icons.tune_rounded),
+              title: const Text('Manual capture format'),
+              subtitle: const Text(
+                'Choose the source, resolution and frame rate.',
+              ),
+              onTap: m.busy || m.recording || m.broadcastHealth.active
+                  ? null
+                  : () => run(() => _chooseSource(manualFormat: true)),
+            ),
           if (Platform.isIOS)
             SwitchListTile(
               title: const Text('Development camera source'),

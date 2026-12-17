@@ -3,6 +3,20 @@ import XCTest
 @testable import CaptureCore
 
 final class RecoveryTests: XCTestCase {
+    func testUSBStopTailDoesNotRelaxInternalJoinsOrMissingAudio() {
+        // 1080p30 UGREEN sample on iPad A16 as reported by AVFoundation.
+        let duration = 83.145
+        let audioEnd = 83.07066666666667
+        XCTAssertTrue(FragmentStore.coversAudio(start: 0, end: audioEnd, expected: duration, finalPart: true))
+        XCTAssertFalse(FragmentStore.coversAudio(start: 0, end: audioEnd, expected: duration, finalPart: false))
+        XCTAssertFalse(FragmentStore.coversAudio(start: 0.05, end: duration, expected: duration, finalPart: true))
+        XCTAssertFalse(FragmentStore.coversAudio(start: 0, end: duration - 0.101, expected: duration, finalPart: true))
+        XCTAssertFalse(FragmentStore.coversAudio(start: 0, end: 0, expected: 0.05, finalPart: true))
+        XCTAssertFalse(FragmentStore.coversAudio(start: 0, end: .nan, expected: duration, finalPart: true))
+        XCTAssertTrue(FragmentStore.coversAudio(start: 0, end: duration, expected: duration, finalPart: false))
+    }
+
+
     func testOnlyFlushedBytesAreKeptAndOriginalContentIsNotDeleted() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

@@ -489,9 +489,9 @@ class WorkspaceController extends ChangeNotifier {
 
   bool? get ipadVideoSignalReady {
     final engine = recorder?.engine;
-    final ready = engine is AppleRecordingEngine
-        ? engine.diagnostics['videoSignalReady']
-        : null;
+    if (engine is! AppleRecordingEngine) return null;
+    if (recorder?.source == null || _sourceConfiguring) return false;
+    final ready = engine.diagnostics['videoSignalReady'];
     return ready is bool ? ready : null;
   }
 
@@ -507,8 +507,7 @@ class WorkspaceController extends ChangeNotifier {
     if (phase == CapturePhase.disconnected) return 'Not connected';
     if (recorder?.source == null) return 'Choose a video source';
     final engine = recorder?.engine;
-    if (engine is AppleRecordingEngine &&
-        engine.diagnostics['videoSignalReady'] != true) {
+    if (engine is AppleRecordingEngine && ipadVideoSignalReady != true) {
       return 'Waiting for video signal';
     }
     if (engine is AppleRecordingEngine &&
@@ -1707,6 +1706,8 @@ class WorkspaceController extends ChangeNotifier {
     busy = true;
     _sourceConfiguring = true;
     previewBytes = null;
+    final engine = recorder!.engine;
+    if (engine is AppleRecordingEngine) audioMeters = [];
     notifyListeners();
     try {
       await recorder!.select(source, format: selectedFormat, fps: rate);
@@ -1727,6 +1728,13 @@ class WorkspaceController extends ChangeNotifier {
       );
       error = null;
     } finally {
+      if (engine is AppleRecordingEngine) {
+        engine.diagnostics = {
+          ...engine.diagnostics,
+          'videoSignalReady': false,
+          'audioSignalReady': false,
+        };
+      }
       _sourceConfiguring = false;
       busy = previousBusy;
       notifyListeners();
@@ -1861,7 +1869,7 @@ class WorkspaceController extends ChangeNotifier {
         }
       }
       notice = Platform.isIOS
-          ? 'Recording stopped. Finalising footage. Keep the app open to finish sharing.'
+          ? 'Recording stopped. Keep Studio open while your video is saved.'
           : 'Recording stopped. Finalising and validating footage.';
     } catch (e) {
       error = messageFor(e);

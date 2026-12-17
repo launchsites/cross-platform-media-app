@@ -9,15 +9,15 @@ final class CaptureLifecycleTests: XCTestCase {
         let engine = CaptureEngine { event in
             if event["type"] as? String == "interruption" { interruptions += 1 }
         }
-        let notifications = [
-            UIApplication.didEnterBackgroundNotification,
-            AVCaptureSession.wasInterruptedNotification,
-            AVCaptureSession.runtimeErrorNotification,
-            AVAudioSession.interruptionNotification,
-            AVAudioSession.mediaServicesWereResetNotification
+        let notifications: [(Notification.Name, AnyObject?)] = [
+            (UIApplication.didEnterBackgroundNotification, nil),
+            (AVCaptureSession.wasInterruptedNotification, engine.session),
+            (AVCaptureSession.runtimeErrorNotification, engine.session),
+            (AVAudioSession.interruptionNotification, nil),
+            (AVAudioSession.mediaServicesWereResetNotification, nil),
         ]
-        for name in notifications {
-            NotificationCenter.default.post(name: name, object: nil)
+        for (name, sender) in notifications {
+            NotificationCenter.default.post(name: name, object: sender)
         }
         // state() runs after the notification handlers on the engine's serial
         // queue, so this checks their actual delivery without a timed sleep.

@@ -43,10 +43,19 @@ public final class StudioCapturePlugin: NSObject, FlutterPlugin, FlutterStreamHa
         FlutterEventChannel(name: "media_workspace/apple/events", binaryMessenger: registrar.messenger())
             .setStreamHandler(plugin)
         registrar.register(PreviewFactory(engine: plugin.engine), withId: "media_workspace/apple/preview")
+        NotificationCenter.default.addObserver(plugin, selector: #selector(windowBecameKey(_:)),
+            name: UIWindow.didBecomeKeyNotification, object: nil)
         if #available(iOS 26.0, *), UIDevice.current.userInterfaceIdiom == .pad {
             registrar.register(GlassNavigationFactory(messenger: registrar.messenger()),
                                withId: GlassNavigationFactory.viewType)
         }
+    }
+
+    @objc private func windowBecameKey(_ notification: Notification) {
+        // Returning from a secondary window does not activate the app again.
+        guard let window = notification.object as? UIWindow,
+              window.rootViewController is FlutterViewController else { return }
+        engine.recoverPreview()
     }
 
     public func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
@@ -710,16 +719,51 @@ private final class PreviewFactory: NSObject, FlutterPlatformViewFactory {
 
 private final class PreviewView: UIView {
     override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
+
+    func connect(to session: AVCaptureSession) {
+        guard let layer = layer as? AVCaptureVideoPreviewLayer else { return }
+        layer.videoGravity = .resizeAspect
+        layer.session = session
+        NotificationCenter.default.addObserver(self, selector: #selector(sessionDidStart(_:)),
+            name: AVCaptureSession.didStartRunningNotification, object: session)
+        applyExternalVideoGeometry()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { applyExternalVideoGeometry() }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        applyExternalVideoGeometry()
+    }
+
+    @objc private func sessionDidStart(_ notification: Notification) {
+        // The session can replace the preview connection on source changes.
+        DispatchQueue.main.async { [weak self] in self?.applyExternalVideoGeometry() }
+    }
+
+    private func applyExternalVideoGeometry() {
+        guard let connection = (layer as? AVCaptureVideoPreviewLayer)?.connection,
+              connection.inputPorts.contains(where: { $0.sourceDeviceType == .external }) else { return }
+        // A capture card supplies an already oriented HDMI image. Only affect
+        // the preview connection, leaving the video data output untouched.
+        if connection.videoRotationAngle != 0, connection.isVideoRotationAngleSupported(0) {
+            connection.videoRotationAngle = 0
+        }
+        if connection.isVideoMirroringSupported {
+            if connection.automaticallyAdjustsVideoMirroring { connection.automaticallyAdjustsVideoMirroring = false }
+            if connection.isVideoMirrored { connection.isVideoMirrored = false }
+        }
+    }
 }
 private final class CapturePreview: NSObject, FlutterPlatformView {
     private let preview: PreviewView
     init(frame: CGRect, session: AVCaptureSession) {
         preview = PreviewView(frame: frame)
         super.init()
-        if let layer = preview.layer as? AVCaptureVideoPreviewLayer {
-            layer.session = session
-            layer.videoGravity = .resizeAspect
-        }
+        preview.connect(to: session)
         preview.accessibilityLabel = "Live video preview"
     }
     func view() -> UIView { preview }

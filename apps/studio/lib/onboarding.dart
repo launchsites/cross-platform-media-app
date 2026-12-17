@@ -129,6 +129,15 @@ class _OnboardingPageState extends State<OnboardingPage> {
                     ),
                   ),
                   if (widget.model.recorder?.source != null) ...[
+                    if ((widget.model.format, widget.model.fps)
+                        case (final format?, final rate?)
+                        when Theme.of(context).platform ==
+                            TargetPlatform.iOS) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        '${format.label} · ${rate.toStringAsFixed(rate % 1 == 0 ? 0 : 2)} FPS',
+                      ),
+                    ],
                     const SizedBox(height: 20),
                     ClipRRect(
                       borderRadius: BorderRadius.circular(12),
