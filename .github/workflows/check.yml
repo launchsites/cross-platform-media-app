@@ -190,10 +190,27 @@ jobs:
     # Unsigned physical-device compilation cannot establish capture compatibility.
     runs-on: macos-15
     timeout-minutes: 45
+    env:
+      # Preinstalled on the reviewed macos-15 ARM image; no global selection change.
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      - name: Verify preinstalled hosted Xcode and SDK pins
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -d "$DEVELOPER_DIR"
+          selected_xcode="$(xcodebuild -version)"
+          printf '%s\n' "$selected_xcode"
+          test "$selected_xcode" = $'Xcode 26.2\nBuild version 17C52'
+          device_sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
+          simulator_sdk="$(xcrun --sdk iphonesimulator --show-sdk-version)"
+          printf 'Device SDK: %s; Simulator SDK: %s\n' "$device_sdk" "$simulator_sdk"
+          test "$device_sdk" = '26.2'
+          test "$simulator_sdk" = '26.2'
+          xcrun swift --version
       - name: Install pinned Flutter source
         shell: bash
         run: |

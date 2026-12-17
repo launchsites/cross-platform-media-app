@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Generated-only host FFmpeg mux diagnostic, not an application qualification.
 
-Reconstructs the reference half of clock_correction_test and runs the exact
-15th export invocation observed in Mac CI run49794484910/job153410248717.
+Reconstructs the reference half of clock_correction_test and runs its current
+one-audio export mux, including the production explicit two-loop AAC coder.
 It preserves inputs/artifacts and separately observes native exit and pipe EOF.
 """
 import argparse
@@ -24,7 +24,7 @@ SAFE = ['-protocol_whitelist', 'file,pipe', '-format_whitelist', 'mov,matroska,w
 ACTIVE = None
 CAPTURE_LIMIT = 65536
 FIXTURE_LIMIT = 64 * 1024 * 1024
-SOURCE_ARGUMENTS_SHA256 = '2d0cfc5b65cfcfb7dc1b09f06fbac46a998bdb7db4717ee1e4a1e98d16901151'
+SOURCE_ARGUMENTS_SHA256 = '1e87ca7aa2d74e0a41d5c314cc7a4bd9b1959414a72e71e3f50939ac1f2e7692'
 
 
 def digest(path):
@@ -81,7 +81,7 @@ def run(command, *, stage, deadline, root, records):
                       for x in command[1:]]
         actual = hashlib.sha256(json.dumps(normalized, separators=(',', ':')).encode()).hexdigest()
         if actual != SOURCE_ARGUMENTS_SHA256:
-            raise RuntimeError('Mux arguments differ from the actual fifteenth CI START.')
+            raise RuntimeError('Mux arguments differ from the current production reference recipe.')
         row['sourceArgumentsSHA256'] = actual
     records.append(row)
     started = time.monotonic()
@@ -164,8 +164,9 @@ def main():
         signal.signal(number, interrupted)
     receipt = {'schemaVersion': 1, 'createdUtc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
                'passed': False, 'scope': 'Standalone generated96s reference mux; not app/clock/physical qualification',
-               'sourceTrace': 'run49794484910/job153410248717, fifteenth export START',
-               'sourceLogSHA256': '732ca2e1cc0f4b436890aa7349c17a3c173d7f15ca33ef21465c5cb9a44b6db3',
+               'sourceRecipe': 'Current clock fixture reference export; explicit two-loop AAC',
+               'historicalDefaultSourceTrace': 'run49794484910/job153410248717, fifteenth export START',
+               'historicalDefaultSourceLogSHA256': '732ca2e1cc0f4b436890aa7349c17a3c173d7f15ca33ef21465c5cb9a44b6db3',
                'sourceArgumentsSHA256': SOURCE_ARGUMENTS_SHA256,
                'commands': [], 'inputsUnchanged': False}
     try:
@@ -232,7 +233,7 @@ def main():
             '-nostdin', '-hide_banner', '-v', 'error', '-xerror', '-n',
             *SAFE, '-i', str(video), *SAFE, '-i', str(audio),
             '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac',
-            '-b:a', '192k', '-movflags', '+faststart', '-disposition:a:0', 'default', str(output)
+            '-aac_coder:a:0', 'twoloop', '-b:a', '192k', '-movflags', '+faststart', '-disposition:a:0', 'default', str(output)
         ], 'exact-last-reference-mux', 20)
         command('ffmpeg', [
             '-nostdin', '-hide_banner', '-v', 'error', '-xerror', '-err_detect', 'explode',
