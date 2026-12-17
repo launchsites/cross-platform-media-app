@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 import 'package:file_selector/file_selector.dart';
@@ -24,9 +25,20 @@ import 'application_version.dart';
 import 'workspace_controller.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+part 'ipad_studio.dart';
+
 String _frameRate(double value) => (value - value.round()).abs() > .01
     ? value.toStringAsFixed(2)
     : value.toStringAsFixed(0);
+String _duration(Duration d) =>
+    '${d.inHours.toString().padLeft(2, '0')}:${(d.inMinutes % 60).toString().padLeft(2, '0')}:${(d.inSeconds % 60).toString().padLeft(2, '0')}';
+String _bytes(int bytes) => bytes >= 1000000000
+    ? '${(bytes / 1000000000).toStringAsFixed(2)} GB'
+    : bytes >= 1000000
+    ? '${(bytes / 1000000).toStringAsFixed(1)} MB'
+    : bytes >= 1000
+    ? '${(bytes / 1000).toStringAsFixed(1)} KB'
+    : '$bytes B';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -128,6 +140,18 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
     Icons.swap_vert_rounded,
     Icons.tune_rounded,
   ];
+  bool get _usesIpadLayout => Theme.of(context).platform == TargetPlatform.iOS;
+  StudioDatabase? _decemberSettingsDatabase;
+  bool _decemberAccents = true;
+  bool get _showsDecemberAccents =>
+      _decemberAccents && DateTime.now().month == DateTime.december;
+
+  void _navigateTo(int destination) {
+    final shouldRefresh = destination == 1 && (!_usesIpadLayout || page != 2);
+    setState(() => page = destination);
+    if (shouldRefresh) run(m.synchronizeLibrary);
+  }
+
   Future<void> run(Future<void> Function() action) async {
     try {
       await action();
@@ -144,6 +168,10 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: m,
     builder: (context, _) {
+      if (!identical(_decemberSettingsDatabase, m.database)) {
+        _decemberSettingsDatabase = m.database;
+        _decemberAccents = m.database?.readSetting('decemberAccents') != false;
+      }
       if (!m.loading && m.initializationFailed) {
         return Scaffold(
           body: SafeArea(
@@ -177,7 +205,9 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
           audioControls: Platform.isWindows ? _audioControls() : null,
         );
       }
+      final ipad = _usesIpadLayout;
       final wide =
+          !ipad &&
           MediaQuery.sizeOf(context).width >= 850 &&
           MediaQuery.textScalerOf(context).scale(1) <= 1.3;
       return Scaffold(
@@ -219,10 +249,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                           extended: true,
                           minExtendedWidth: 180,
                           selectedIndex: page,
-                          onDestinationSelected: (v) {
-                            setState(() => page = v);
-                            if (v == 1) run(m.synchronizeLibrary);
-                          },
+                          onDestinationSelected: _navigateTo,
                           destinations: [
                             for (var i = 0; i < labels.length; i++)
                               NavigationRailDestination(
@@ -348,6 +375,25 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                             ),
                           Expanded(
                             child: switch (page) {
+                              0 when ipad => _IpadRecordPage(
+                                model: m,
+                                start: () => run(m.start),
+                                stop: () => run(m.stop),
+                                chooseSource: () => run(_chooseSource),
+                                reconnect: () => run(m.prepareEquipment),
+                                chooseQuality: () => run(_chooseQuality),
+                                chooseSharing: () => _navigateTo(3),
+                                openTransfers: () => _navigateTo(2),
+                                toggleStreaming: () => run(m.toggleBroadcast),
+                                setAutoShare: (value) => run(() async {
+                                  final workspace = m.workspace;
+                                  if (workspace != null) {
+                                    await m.saveWorkspace(
+                                      workspace.copyWith(autoShare: value),
+                                    );
+                                  }
+                                }),
+                              ),
                               0 => _studio(),
                               1 => _library(),
                               2 => _transfers(),
@@ -360,14 +406,20 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
             ],
           ),
         ),
-        bottomNavigationBar: wide
+        bottomNavigationBar: ipad
+            ? _IpadStudioNavigation(
+                selectedIndex: switch (page) {
+                  0 => 0,
+                  3 => 2,
+                  _ => 1,
+                },
+                onSelected: (index) => _navigateTo([0, 1, 3][index]),
+              )
+            : wide
             ? null
             : NavigationBar(
                 selectedIndex: page,
-                onDestinationSelected: (v) {
-                  setState(() => page = v);
-                  if (v == 1) run(m.synchronizeLibrary);
-                },
+                onDestinationSelected: _navigateTo,
                 destinations: [
                   for (var i = 0; i < labels.length; i++)
                     NavigationDestination(
@@ -380,15 +432,28 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
     },
   );
   Widget _header(bool wide) => Padding(
-    padding: EdgeInsets.symmetric(horizontal: wide ? 36 : 20, vertical: 24),
+    padding: EdgeInsets.symmetric(
+      horizontal: wide ? 36 : 20,
+      vertical: _usesIpadLayout ? 16 : 24,
+    ),
     child: Row(
       children: [
         Expanded(
-          child: Text(
-            labels[page],
-            style: Theme.of(context).textTheme.headlineLarge,
-          ),
+          child: Text(switch (page) {
+            0 when _usesIpadLayout => 'Record',
+            1 when _usesIpadLayout => 'Gallery',
+            _ => labels[page],
+          }, style: Theme.of(context).textTheme.headlineLarge),
         ),
+        if (_showsDecemberAccents) ...[
+          Icon(
+            Icons.ac_unit_rounded,
+            key: const ValueKey('december-accent'),
+            size: 20,
+            color: Theme.of(context).colorScheme.tertiary,
+          ),
+          const SizedBox(width: 12),
+        ],
         if (m.workspace != null)
           PopupMenuButton<String>(
             tooltip: 'Switch workspace',
@@ -884,6 +949,18 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
     }.toList()..sort((a, b) => b.compareTo(a));
     return Column(
       children: [
+        if (_usesIpadLayout)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+            child: Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: TextButton.icon(
+                onPressed: () => _navigateTo(2),
+                icon: const Icon(Icons.swap_vert_rounded),
+                label: const Text('Transfers'),
+              ),
+            ),
+          ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
           child: Row(
@@ -1598,6 +1675,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
   }
 
   Widget _settings() => ListView(
+    key: const ValueKey('workspace-settings'),
     padding: const EdgeInsets.all(24),
     children: [
       Text('Make it yours', style: Theme.of(context).textTheme.headlineSmall),
@@ -1612,6 +1690,19 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
         onChanged: (v) {
           if (v != null) widget.onAppearance(v);
         },
+      ),
+      SwitchListTile.adaptive(
+        contentPadding: EdgeInsets.zero,
+        secondary: const Icon(Icons.ac_unit_rounded),
+        title: const Text('December accents'),
+        subtitle: const Text('Show seasonal details during December.'),
+        value: _decemberAccents,
+        onChanged: m.database == null
+            ? null
+            : (value) {
+                m.database!.writeSetting('decemberAccents', value);
+                setState(() => _decemberAccents = value);
+              },
       ),
       const SizedBox(height: 16),
       TextFormField(
@@ -2081,9 +2172,13 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
             SimpleDialogOption(
               onPressed: () => Navigator.pop(c, value),
               child: Text(switch (value) {
-                'standard' => 'Standard · smaller files',
-                'best' => 'Best available',
-                _ => 'High · recommended',
+                'standard' =>
+                  _usesIpadLayout
+                      ? 'Smaller files'
+                      : 'Standard · smaller files',
+                'best' => _usesIpadLayout ? 'Best' : 'Best available',
+                _ =>
+                  _usesIpadLayout ? 'Good · recommended' : 'High · recommended',
               }),
             ),
         ],
@@ -2477,15 +2572,6 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
     }
   }
 
-  static String _duration(Duration d) =>
-      '${d.inHours.toString().padLeft(2, '0')}:${(d.inMinutes % 60).toString().padLeft(2, '0')}:${(d.inSeconds % 60).toString().padLeft(2, '0')}';
-  static String _bytes(int bytes) => bytes >= 1000000000
-      ? '${(bytes / 1000000000).toStringAsFixed(2)} GB'
-      : bytes >= 1000000
-      ? '${(bytes / 1000000).toStringAsFixed(1)} MB'
-      : bytes >= 1000
-      ? '${(bytes / 1000).toStringAsFixed(1)} KB'
-      : '$bytes B';
   static String _transferLabel(TransferStatus status) => switch (status) {
     TransferStatus.waitingForNetwork => 'Waiting for network',
     TransferStatus.waitingForProvider => 'Waiting for destination',

@@ -62,6 +62,7 @@ final class TelegramStorageProvider
   static final Set<String> _activeKeys = {};
   static final Set<String> _downloadOwners = {};
   static final Map<String, Future<void>> _nativeDownloads = {};
+  static const _maximumLegacyIdentitySearches = 8;
 
   ProviderFailure _failure(TelegramException error) => ProviderFailure(
     error.message,
@@ -147,6 +148,43 @@ final class TelegramStorageProvider
     }
   }
 
+  Future<Map<String, Object?>?> _searchLegacyMedia(
+    int messageId,
+    CancellationToken? cancellation,
+  ) async {
+    cancellation?.throwIfCancelled();
+    try {
+      // A nonempty query takes TDLib's server search path even when the
+      // getMessage response is already cached (see the package README).
+      final result = await account.request('searchChatMessages', {
+        'chat_id': chatId,
+        'query': 'Studio',
+        'from_message_id': messageId,
+        'offset': -1,
+        'limit': 2,
+      }, const Duration(seconds: 5));
+      final rows = result['messages'];
+      if (result['@type'] != 'foundChatMessages' ||
+          rows is! List ||
+          rows.length > 2)
+        return null;
+      // TDLib can return an adjacent search result around the exact anchor.
+      final matches = rows.whereType<Map>().where(
+        (message) => message['id'] == messageId,
+      );
+      if (matches.length != 1) return null;
+      final message = matches.single;
+      if (message['@type'] != 'message' || message['chat_id'] != chatId)
+        return null;
+      return Map<String, Object?>.from(message);
+    } on TelegramException {
+      // The original candidate remains excluded if optional recovery fails.
+      return null;
+    } finally {
+      cancellation?.throwIfCancelled();
+    }
+  }
+
   Future<
     ({
       Map<String, _Reference> files,
@@ -162,6 +200,7 @@ final class TelegramStorageProvider
     final linked = <(String, String), _LinkedMediaGroup>{};
     final pending = <_PendingV2Index>[];
     final v2Tokens = <String>{};
+    final legacyIdentitySearches = <int>{};
     var scannedIndexBytes = 0;
     void add(
       RemoteFile remote,
@@ -315,33 +354,65 @@ final class TelegramStorageProvider
           );
           continue;
         }
+        final mediaMessageId = reference['messageId'];
+        final expectedUniqueId = reference['uniqueId'];
         if (caption.substring('Studio index v1 '.length).trim() != token ||
             !_isIndexFilename(document.name, token) ||
-            reference['messageId'] is! int ||
-            reference['uniqueId'] is! String ||
-            (reference['uniqueId'] as String).isEmpty)
+            mediaMessageId is! int ||
+            expectedUniqueId is! String ||
+            expectedUniqueId.isEmpty)
           throw const FormatException();
         Map<String, Object?> actual;
         try {
           actual = await account.request('getMessage', {
             'chat_id': chatId,
-            'message_id': reference['messageId'],
+            'message_id': mediaMessageId,
           });
         } on TelegramException catch (e) {
           if (e.code == 404 || e.code == 400) continue;
           rethrow;
         }
-        final media = _document(actual);
+        var media = _document(actual);
+        final mediaCaption = _caption(actual);
         if (actual['chat_id'] != chatId ||
-            actual['id'] != reference['messageId'] ||
+            actual['id'] != mediaMessageId ||
             actual['can_be_saved'] == false ||
             media == null ||
-            _remoteUnique(media.file) != reference['uniqueId'] ||
             _number(media.file['size']) != remote.bytes ||
-            !_caption(
-              actual,
-            ).endsWith('Studio file v1 $token ${remote.sha256}'))
+            !mediaCaption.endsWith('Studio file v1 $token ${remote.sha256}'))
           throw const FormatException();
+        if (_remoteUnique(media.file) != expectedUniqueId) {
+          if (mediaMessageId <= 0 ||
+              actual['@type'] != 'message' ||
+              actual['sending_state'] != null ||
+              actual['can_be_saved'] != true ||
+              legacyIdentitySearches.length >= _maximumLegacyIdentitySearches ||
+              !legacyIdentitySearches.add(mediaMessageId)) {
+            throw const FormatException();
+          }
+          final refreshed = await _searchLegacyMedia(
+            mediaMessageId,
+            cancellation,
+          );
+          final refreshedMedia = refreshed == null
+              ? null
+              : _document(refreshed);
+          if (refreshed == null ||
+              refreshedMedia == null ||
+              refreshedMedia.file['@type'] != 'file' ||
+              _number(refreshedMedia.file['id']) <= 0 ||
+              refreshed['can_be_saved'] != true ||
+              refreshed['sending_state'] != null ||
+              _map(refreshed['content'])['@type'] !=
+                  _map(actual['content'])['@type'] ||
+              _caption(refreshed) != mediaCaption ||
+              _number(refreshedMedia.file['size']) != remote.bytes ||
+              _remoteUnique(refreshedMedia.file) != expectedUniqueId) {
+            throw const FormatException();
+          }
+          actual = refreshed;
+          media = refreshedMedia;
+        }
         add(remote, media.file, (
           indexMessageId: _number(message['id']),
           indexUniqueId: _remoteUnique(document.file),

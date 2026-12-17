@@ -291,7 +291,7 @@ class WorkspaceController extends ChangeNotifier {
   static const _sharedIndexUnavailableNotice =
       'The sharing folder is unavailable. Showing your last-known shared files.';
   static const _sharedIndexIncompleteNotice =
-      'Some shared files could not be indexed. Your saved offline index and original files were kept.';
+      'Some shared videos or files couldn’t be checked. Refresh the gallery to try again. Your saved files are safe.';
   static const _sharedIndexUnsupportedNotice =
       'This sharing destination is unavailable on this device. Showing last-known shared files.';
   bool _queueRebuilding = false;
@@ -403,6 +403,14 @@ class WorkspaceController extends ChangeNotifier {
   bool get recording =>
       recorder?.state.recording == true ||
       {CapturePhase.recording, CapturePhase.stopping}.contains(phase);
+  bool? get ipadVideoSignalReady {
+    final engine = recorder?.engine;
+    final ready = engine is AppleRecordingEngine
+        ? engine.diagnostics['videoSignalReady']
+        : null;
+    return ready is bool ? ready : null;
+  }
+
   bool get finalizingCapture =>
       recorder?.engine is AppleRecordingEngine &&
       (recorder!.engine as AppleRecordingEngine).diagnostics['finishing'] ==

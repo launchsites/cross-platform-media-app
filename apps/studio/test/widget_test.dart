@@ -4,12 +4,17 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:studio_app/editing_progress.dart';
 import 'package:studio_app/main.dart';
 import 'package:studio_app/workspace_controller.dart';
+import 'package:studio_core/studio_core.dart';
+import 'package:studio_database/studio_database.dart';
 import 'package:studio_design_system/studio_design_system.dart';
+import 'package:studio_platform_bridge/studio_platform_bridge.dart';
 
 Future<_ShellTestController> _mountShell(
   WidgetTester tester, {
   Size size = const Size(1024, 768),
   double textScale = 1,
+  TargetPlatform? platform,
+  bool storePreferences = false,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -22,10 +27,16 @@ Future<_ShellTestController> _mountShell(
   final controller = _ShellTestController()
     ..support = support
     ..loading = false;
+  if (storePreferences) {
+    final database = StudioDatabase.open(':memory:');
+    database.writeSetting('onboardingComplete', true);
+    controller.database = database;
+    addTearDown(database.close);
+  }
   addTearDown(controller.dispose);
   await tester.pumpWidget(
     MaterialApp(
-      theme: StudioTokens.theme(Brightness.light),
+      theme: StudioTokens.theme(Brightness.light).copyWith(platform: platform),
       builder: (context, child) => MediaQuery(
         data: MediaQuery.of(
           context,
@@ -46,6 +57,42 @@ Future<_ShellTestController> _mountShell(
 class _ShellTestController extends WorkspaceController {
   EditingProgress? _progress;
   bool _offline = false;
+  bool? _signal;
+
+  @override
+  bool? get ipadVideoSignalReady => _signal;
+
+  @override
+  bool get canRecord => _signal == false ? false : super.canRecord;
+
+  void showCaptureSignal(bool ready) {
+    recorder ??= RecordingController(UnsupportedRecordingEngine())
+      ..source = const CaptureSource(
+        id: 'test-card',
+        name: 'Test capture card',
+        kind: SourceKind.captureCard,
+      )
+      ..phase = CapturePhase.ready;
+    _signal = ready;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> start() async {
+    recorder!.phase = CapturePhase.recording;
+    recorder!.state = const EngineSnapshot(
+      recording: true,
+      duration: Duration(seconds: 12),
+    );
+    notifyListeners();
+  }
+
+  @override
+  Future<void> stop() async {
+    recorder!.phase = CapturePhase.ready;
+    recorder!.state = const EngineSnapshot();
+    notifyListeners();
+  }
 
   @override
   EditingProgress? get editingProgress => _progress;
@@ -73,6 +120,94 @@ Future<void> navigate(WidgetTester tester, String destination) async {
 }
 
 void main() {
+  testWidgets(
+    'iPad record action stays in place and hides setup controls when active',
+    (tester) async {
+      final controller = await _mountShell(
+        tester,
+        platform: TargetPlatform.iOS,
+      );
+      expect(
+        find.text('Plug the capture card into your iPad.'),
+        findsOneWidget,
+      );
+      final action = find.byKey(const ValueKey('ipad-record-action'));
+      expect(tester.widget<FilledButton>(action).onPressed, isNull);
+
+      controller.showCaptureSignal(false);
+      await tester.pump();
+      expect(find.textContaining('HDMI IN'), findsOneWidget);
+      expect(tester.widget<FilledButton>(action).onPressed, isNull);
+
+      controller.showCaptureSignal(true);
+      await tester.pumpAndSettle();
+      expect(find.text('Video connected'), findsOneWidget);
+      expect(find.text('Check picture'), findsOneWidget);
+      expect(find.text('Quality'), findsOneWidget);
+      expect(find.text('Auto-upload'), findsOneWidget);
+      expect(find.text('Mic off'), findsNothing);
+      final startRect = tester.getRect(action);
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+      expect(find.text('Stop recording'), findsOneWidget);
+      expect(find.textContaining('Recording ·'), findsOneWidget);
+      expect(tester.getRect(action), startRect);
+      expect(find.text('Quality'), findsNothing);
+      expect(find.text('Auto-upload'), findsNothing);
+
+      controller.showCaptureSignal(false);
+      await tester.pump();
+      expect(find.text('Video signal lost'), findsOneWidget);
+      expect(find.textContaining('Elapsed ·'), findsOneWidget);
+      expect(find.text('Stop recording'), findsOneWidget);
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+      expect(find.text('Start recording'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'iPad navigation retains Transfers and a persistent seasonal switch at large text',
+    (tester) async {
+      final controller = await _mountShell(
+        tester,
+        size: const Size(768, 1024),
+        textScale: 2,
+        platform: TargetPlatform.iOS,
+        storePreferences: true,
+      );
+      final nav = find.byKey(const ValueKey('ipad-studio-navigation'));
+      expect(nav, findsOneWidget);
+      expect(find.byType(NavigationRail), findsNothing);
+      Finder tab(String label) =>
+          find.descendant(of: nav, matching: find.text(label));
+      for (final label in ['Record', 'Gallery', 'Settings']) {
+        expect(tab(label), findsOneWidget);
+      }
+      await tester.tap(tab('Gallery'));
+      await tester.pumpAndSettle();
+      expect(find.text('A home for your footage'), findsOneWidget);
+      await tester.tap(find.widgetWithText(TextButton, 'Transfers'));
+      await tester.pumpAndSettle();
+      expect(find.text('Nothing waiting to share'), findsOneWidget);
+      expect(tab('Transfers'), findsNothing);
+
+      await tester.tap(tab('Settings'));
+      await tester.pumpAndSettle();
+      final seasonal = find.widgetWithText(SwitchListTile, 'December accents');
+      expect(tester.widget<SwitchListTile>(seasonal).value, isTrue);
+      await tester.tap(seasonal);
+      await tester.pumpAndSettle();
+      expect(controller.database!.readSetting('decemberAccents'), isFalse);
+      expect(find.byKey(const ValueKey('december-accent')), findsNothing);
+      await tester.tap(tab('Record'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('ipad-record-action')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('editing shows measured progress and plain verification status', (
     tester,
   ) async {
@@ -180,12 +315,21 @@ void main() {
   ) async {
     await _mountShell(tester);
     await navigate(tester, 'Settings');
-    final sharing = tester.widget<SwitchListTile>(
-      find.widgetWithText(
-        SwitchListTile,
-        'Automatically share completed footage',
-      ),
+    final tile = find.widgetWithText(
+      SwitchListTile,
+      'Automatically share completed footage',
     );
+    await tester.scrollUntilVisible(
+      tile,
+      150,
+      scrollable: find
+          .descendant(
+            of: find.byKey(const ValueKey('workspace-settings')),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    final sharing = tester.widget<SwitchListTile>(tile);
     expect(sharing.value, isFalse);
     expect(sharing.onChanged, isNull);
   });

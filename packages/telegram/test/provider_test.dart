@@ -77,6 +77,202 @@ void main() {
     );
   }
 
+  String captionOf(Map<String, Object?> message) =>
+      ((message['content'] as Map)['caption'] as Map)['text'] as String;
+
+  Map<String, Object?> legacyMedia(Map<String, Object?> original) => {
+    ...Map<String, Object?>.from(jsonDecode(jsonEncode(original)) as Map),
+    'can_be_saved': true,
+  };
+
+  Map documentFileOf(Map<String, Object?> message) =>
+      ((message['content'] as Map)['document'] as Map)['document'] as Map;
+
+  Map<String, Object?> staleLegacyMedia(Map<String, Object?> original) {
+    final stale = legacyMedia(original);
+    (documentFileOf(stale)['remote'] as Map)['unique_id'] = 'stale-unique';
+    return stale;
+  }
+
+  test('legacy server search restores only the exact saved identity', () async {
+    final remote = await upload();
+    final original = host.cloud.messages.values.singleWhere(
+      (message) => captionOf(message).contains('Studio file v1 '),
+    );
+    final peer = await receiverFor('refreshed-legacy');
+    peer.host.responseOverride = (request) {
+      if (request['@type'] == 'getMessage') return staleLegacyMedia(original);
+      if (request['@type'] == 'searchChatMessages') {
+        return {
+          '@type': 'foundChatMessages',
+          'messages': [
+            legacyMedia(original)..['id'] = (original['id'] as int) + 1,
+            legacyMedia(original),
+          ],
+        };
+      }
+      return null;
+    };
+    final listed = (await peer.provider.list().toList()).single;
+    expect(listed.key, remote.key);
+    expect(listed.sha256, remote.sha256);
+    final request = peer.host.requests.singleWhere(
+      (request) => request['@type'] == 'searchChatMessages',
+    );
+    expect(request, {
+      '@type': 'searchChatMessages',
+      '@extra': isA<String>(),
+      'chat_id': original['chat_id'],
+      'query': 'Studio',
+      'from_message_id': original['id'],
+      'offset': -1,
+      'limit': 2,
+    });
+    final schema =
+        jsonDecode(await File('upstream/td_api.selected.json').readAsString())
+            as Map;
+    final search = (schema['definitions'] as Map)['searchChatMessages'] as Map;
+    expect(search['returnType'], 'FoundChatMessages');
+    expect(
+      (search['fields'] as Map).keys,
+      containsAll(request.keys.where((key) => !key.startsWith('@'))),
+    );
+
+    final destination = p.join(root.path, 'restored-legacy.mp4');
+    await peer.provider.download(
+      key: listed.key,
+      destinationPath: destination,
+      cancellation: CancellationToken(),
+      onProgress: (_) {},
+    );
+    expect(await sha256File(File(destination)), await sha256File(source));
+  });
+
+  test('legacy server search preserves all original exclusions', () async {
+    await upload();
+    final original = host.cloud.messages.values.singleWhere(
+      (message) => captionOf(message).contains('Studio file v1 '),
+    );
+    final peer = await receiverFor('rejected-legacy-refresh');
+    final mutations = <String, void Function(Map<String, Object?>)>{
+      'message ID': (message) => message['id'] = -1,
+      'channel': (message) => message['chat_id'] = -101100,
+      'save permission': (message) => message['can_be_saved'] = false,
+      'unknown permission': (message) => message.remove('can_be_saved'),
+      'size': (message) => documentFileOf(message)['size'] = 1,
+      'caption': (message) =>
+          ((message['content'] as Map)['caption'] as Map)['text'] = 'Edited',
+      'pending state': (message) => message['sending_state'] = {},
+    };
+    Future<void> expectExcluded({required bool searched}) async {
+      peer.host.requests.clear();
+      final errors = <Object>[];
+      final listed = await peer.provider.list().handleError((Object error) {
+        errors.add(error);
+      }).toList();
+      expect(listed, isEmpty);
+      expect(errors, [isA<ProviderFailure>()]);
+      expect(
+        peer.host.requests.where(
+          (request) => request['@type'] == 'searchChatMessages',
+        ),
+        hasLength(searched ? 1 : 0),
+      );
+    }
+
+    for (final entry in mutations.entries) {
+      final stale = staleLegacyMedia(original);
+      entry.value(stale);
+      peer.host.responseOverride = (request) =>
+          request['@type'] == 'getMessage' ? stale : null;
+      await expectExcluded(searched: false);
+    }
+    Map<String, Object?> changedMedia(
+      void Function(Map<String, Object?>) mutate,
+    ) {
+      final message = legacyMedia(original);
+      mutate(message);
+      return message;
+    }
+
+    final badRows = [
+      [],
+      [legacyMedia(original), legacyMedia(original)],
+      [legacyMedia(original), null, null],
+      [staleLegacyMedia(original)],
+      for (final mutate in mutations.values) [changedMedia(mutate)],
+      [legacyMedia(original)..['@type'] = 'other'],
+      [changedMedia((message) => documentFileOf(message)['@type'] = 'other')],
+      [changedMedia((message) => documentFileOf(message)['id'] = 0)],
+      [
+        changedMedia((message) {
+          final caption = (message['content'] as Map)['caption'] as Map;
+          caption['text'] = 'Edited ${caption['text']}';
+        }),
+      ],
+      [
+        changedMedia((message) {
+          (documentFileOf(message)['remote'] as Map).remove('unique_id');
+        }),
+      ],
+    ];
+    for (final rows in badRows) {
+      peer.host.responseOverride = (request) => switch (request['@type']) {
+        'getMessage' => staleLegacyMedia(original),
+        'searchChatMessages' => {
+          '@type': 'foundChatMessages',
+          'messages': rows,
+        },
+        _ => null,
+      };
+      await expectExcluded(searched: true);
+    }
+  });
+
+  test(
+    'legacy server search has a per-scan budget and never repeats a message',
+    () async {
+      await source.writeAsString('small legacy test bytes');
+      for (var i = 0; i < 10; i++) {
+        await provider.upload(
+          sourcePath: source.path,
+          key: 'capture/legacy-$i.mp4',
+          cancellation: CancellationToken(),
+          onProgress: (_) {},
+          metadata: {'schemaVersion': 1, 'kind': 'sharedFile'},
+        );
+      }
+      final duplicateIndex = host.cloud.messages.values.last;
+      final duplicateId = host.cloud.nextMessageId++;
+      host.cloud.messages[duplicateId] = {...duplicateIndex, 'id': duplicateId};
+      final peer = await receiverFor('bounded-legacy-refresh');
+      peer.host.responseOverride = (request) => switch (request['@type']) {
+        'getMessage' => staleLegacyMedia(
+          host.cloud.messages[request['message_id']]!,
+        ),
+        'searchChatMessages' => {
+          '@type': 'error',
+          'code': 503,
+          'message': 'TEST_OPTIONAL_SEARCH_UNAVAILABLE',
+        },
+        _ => null,
+      };
+      final errors = <Object>[];
+      final listed = await peer.provider.list().handleError((Object error) {
+        errors.add(error);
+      }).toList();
+      expect(listed, isEmpty);
+      expect(errors, hasLength(11));
+      expect(errors, everyElement(isA<ProviderFailure>()));
+      final searched = peer.host.requests
+          .where((request) => request['@type'] == 'searchChatMessages')
+          .map((request) => request['from_message_id'])
+          .toList();
+      expect(searched, hasLength(8));
+      expect(searched.toSet(), hasLength(8));
+    },
+  );
+
   test(
     'independent peers index normalized truncated legacy names and download exact originals',
     () async {
