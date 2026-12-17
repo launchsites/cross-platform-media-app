@@ -179,10 +179,12 @@ final class _PendingV2Index {
     this.remote,
     this.mediaType,
     this.mediaCaption,
+    this.uniqueId,
+    this.publicationId,
   );
   final int messageId;
   final RemoteFile remote;
-  final String mediaType, mediaCaption;
+  final String mediaType, mediaCaption, uniqueId, publicationId;
 }
 
 extension _VersionedPublication on TelegramStorageProvider {

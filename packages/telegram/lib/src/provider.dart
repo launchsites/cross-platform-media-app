@@ -163,7 +163,11 @@ final class TelegramStorageProvider
     final pending = <_PendingV2Index>[];
     final v2Tokens = <String>{};
     var scannedIndexBytes = 0;
-    void add(RemoteFile remote, Map<String, Object?> file) {
+    void add(
+      RemoteFile remote,
+      Map<String, Object?> file,
+      _MediaAssociation association,
+    ) {
       if (conflicted.contains(remote.key)) return;
       final old = files[remote.key];
       if (old != null &&
@@ -190,6 +194,7 @@ final class TelegramStorageProvider
           metadata: remote.metadata,
         ),
         _minimalFile(file),
+        association,
       );
     }
 
@@ -304,6 +309,8 @@ final class TelegramStorageProvider
               remote,
               reference['mediaType'] as String,
               mediaCaption,
+              _remoteUnique(document.file),
+              envelope['publicationId'] as String,
             ),
           );
           continue;
@@ -326,6 +333,7 @@ final class TelegramStorageProvider
         }
         final media = _document(actual);
         if (actual['chat_id'] != chatId ||
+            actual['id'] != reference['messageId'] ||
             actual['can_be_saved'] == false ||
             media == null ||
             _remoteUnique(media.file) != reference['uniqueId'] ||
@@ -334,7 +342,15 @@ final class TelegramStorageProvider
               actual,
             ).endsWith('Studio file v1 $token ${remote.sha256}'))
           throw const FormatException();
-        add(remote, media.file);
+        add(remote, media.file, (
+          indexMessageId: _number(message['id']),
+          indexUniqueId: _remoteUnique(document.file),
+          mediaMessageId: _number(actual['id']),
+          mediaType: _map(actual['content'])['@type'] as String,
+          link: null,
+          publicationId: null,
+          caption: _caption(actual),
+        ));
       } on FormatException {
         issues.add(
           const ProviderFailure(
@@ -381,7 +397,15 @@ final class TelegramStorageProvider
         );
         continue;
       }
-      add(index.remote, media.file);
+      add(index.remote, media.file, (
+        indexMessageId: index.messageId,
+        indexUniqueId: index.uniqueId,
+        mediaMessageId: media.messageId,
+        mediaType: media.kind,
+        link: link,
+        publicationId: index.publicationId,
+        caption: index.mediaCaption,
+      ));
     }
     return (
       files: files,
@@ -1165,6 +1189,7 @@ final class TelegramStorageProvider
     CancellationToken cancellation,
     void Function(int, int) progress, {
     int maximumBytes = maximumFileBytes,
+    bool allowBindingRefresh = false,
   }) {
     final key =
         '${account.configuration.sessionDirectory.path}:${_number(initial['id'])}';
@@ -1178,6 +1203,7 @@ final class TelegramStorageProvider
         cancellation,
         progress,
         maximumBytes: maximumBytes,
+        allowBindingRefresh: allowBindingRefresh,
       );
     });
     late final Future<void> tail;
@@ -1205,6 +1231,7 @@ final class TelegramStorageProvider
     CancellationToken cancellation,
     void Function(int, int) progress, {
     int maximumBytes = maximumFileBytes,
+    bool allowBindingRefresh = false,
   }) async {
     final fileId = _number(initial['id']), bytes = _number(initial['size']);
     if (fileId <= 0 || bytes < 0 || bytes > maximumBytes)
@@ -1212,13 +1239,53 @@ final class TelegramStorageProvider
         'This Telegram file exceeds the supported size.',
       );
     Map<String, Object?> file = initial;
+    final expectedUnique = _remoteUnique(initial);
+    bool sameIdentity(Map<String, Object?> snapshot) =>
+        snapshot['@type'] == 'file' &&
+        _number(snapshot['id']) == fileId &&
+        _number(snapshot['size']) == bytes &&
+        (expectedUnique.isEmpty || _remoteUnique(snapshot) == expectedUnique);
+    // Keep metadata reads bounded even when the file transfer is unrestricted.
+    final paced =
+        maximumBytes <= 256 * 1024 || cancellation.requiresByteCheckpoints;
     var updateVersion = 0;
+    var invalidCompletion = false;
+    Completer<void>? downloadChanged;
+    Timer? deadlineAlarm;
+    var deadlineExpired = false;
+    void wakeDownload() {
+      final waiting = downloadChanged;
+      if (waiting != null && !waiting.isCompleted) waiting.complete();
+    }
+
     final listener = account.updates.listen((update) {
       if (update['@type'] == 'updateFile' &&
           update['file'] is Map &&
           (update['file'] as Map)['id'] == fileId) {
-        file = _map(update['file']);
+        final next = _map(update['file']);
+        if (!sameIdentity(next)) {
+          // A partial update with incomplete identity cannot advance progress
+          // or change the binding. A mismatched completion cannot publish.
+          if (_map(next['local'])['is_downloading_completed'] == true) {
+            invalidCompletion = true;
+            wakeDownload();
+          }
+          return;
+        }
+        final old = file;
+        file = next;
         updateVersion++;
+        if (!paced) {
+          final before = _map(old['local']);
+          final after = _map(next['local']);
+          if (after['downloaded_size'] != before['downloaded_size'] ||
+              after['is_downloading_completed'] !=
+                  before['is_downloading_completed'] ||
+              after['is_downloading_active'] !=
+                  before['is_downloading_active']) {
+            wakeDownload();
+          }
+        }
       }
     });
     final timeout =
@@ -1226,16 +1293,27 @@ final class TelegramStorageProvider
             operationTimeout > const Duration(seconds: 30)
         ? const Duration(seconds: 30)
         : operationTimeout;
-    final deadline = DateTime.now().add(timeout);
+    final clock = Stopwatch()..start();
     void acceptResponse(Map<String, Object?> response, int requestedVersion) {
+      if (invalidCompletion) throw _changedNativeFile;
+      final responseId = _number(response['id']);
+      final responseSize = _number(response['size']);
+      final responseUnique = _remoteUnique(response);
       if (response['@type'] != 'file' ||
-          _number(response['id']) != fileId ||
-          _number(response['size']) != bytes ||
-          (_remoteUnique(initial).isNotEmpty &&
-              _remoteUnique(response) != _remoteUnique(initial))) {
-        throw const ProviderFailure(
-          'Telegram returned an inconsistent shared file. Refresh the library.',
-        );
+          (expectedUnique.isNotEmpty && responseUnique != expectedUnique)) {
+        throw _inconsistentNativeFile;
+      }
+      if (responseId != fileId || responseSize != bytes) {
+        // A native file ID is local to this TDLib account. A reply alone never
+        // authorizes adopting a new ID or an unknown size as the selected file.
+        if (allowBindingRefresh &&
+            responseId > 0 &&
+            expectedUnique.isNotEmpty &&
+            responseUnique == expectedUnique &&
+            (responseSize == bytes || response['size'] == 0)) {
+          throw _DownloadBindingNeedsRefresh(responseId);
+        }
+        throw _inconsistentNativeFile;
       }
       // Native updates in the same receive batch can be newer than the awaited
       // request snapshot. Never overwrite their completed/range state with an
@@ -1252,16 +1330,24 @@ final class TelegramStorageProvider
       cancellation.throwIfCancelled();
       final before = _map(file['local']);
       if (before['is_downloading_completed'] != true) {
-        // TDLib resumes its own verified ranges. Limit requests release bounded
-        // network chunks only as the queue's shared byte budget permits.
-        var offset = _number(before['download_offset']) == 0
+        // For a capped transfer, release bounded ranges as the queue budget
+        // permits. Otherwise let TDLib request all missing parts, including
+        // any gaps in its existing cache, without an artificial range limit.
+        var offset = paced && _number(before['download_offset']) == 0
             ? _number(before['downloaded_prefix_size']).clamp(0, bytes)
             : 0;
+        if (!paced) {
+          deadlineAlarm = Timer(timeout - clock.elapsed, () {
+            deadlineExpired = true;
+            wakeDownload();
+          });
+          unawaited(cancellation.whenCancelled.then((_) => wakeDownload()));
+        }
+        int? lastReported;
         while (offset < bytes || bytes == 0) {
           cancellation.throwIfCancelled();
-          final remaining = bytes - offset;
-          final chunk = math.min(256 * 1024, remaining);
-          await cancellation.checkpoint(bytes: chunk);
+          final chunk = paced ? math.min(256 * 1024, bytes - offset) : 0;
+          if (paced) await cancellation.checkpoint(bytes: chunk);
           final requestedVersion = updateVersion;
           final requested = await account.request('downloadFile', {
             'file_id': fileId,
@@ -1272,14 +1358,22 @@ final class TelegramStorageProvider
           });
           acceptResponse(requested, requestedVersion);
           while (true) {
+            if (!paced) downloadChanged = Completer<void>();
             cancellation.throwIfCancelled();
-            if (DateTime.now().isAfter(deadline))
+            if (invalidCompletion) throw _changedNativeFile;
+            if (deadlineExpired || clock.elapsed >= timeout)
               throw const TelegramException(
                 408,
                 'The Telegram download timed out. It can resume when you retry.',
               );
             final local = _map(file['local']);
-            progress(_number(local['downloaded_size']).clamp(0, bytes), bytes);
+            final downloaded = _number(
+              local['downloaded_size'],
+            ).clamp(0, bytes);
+            if (paced || downloaded != lastReported) {
+              progress(downloaded, bytes);
+              lastReported = downloaded;
+            }
             if (local['is_downloading_completed'] == true) {
               offset = bytes;
               break;
@@ -1291,26 +1385,40 @@ final class TelegramStorageProvider
               offset += chunk;
               break;
             }
-            if (local['is_downloading_active'] == false)
+            if (local['is_downloading_active'] == false) {
+              if (!paced) {
+                // An update from a just-cancelled previous attempt can race the
+                // new request's response. Confirm inactivity before retrying.
+                final version = updateVersion;
+                final confirmed = await account.request('getFile', {
+                  'file_id': fileId,
+                });
+                acceptResponse(confirmed, version);
+                cancellation.throwIfCancelled();
+                final current = _map(file['local']);
+                if (current['is_downloading_active'] == true ||
+                    current['is_downloading_completed'] == true) {
+                  continue;
+                }
+              }
               throw const ProviderFailure(
                 'Telegram paused this download. It can resume when you retry.',
                 retryable: true,
               );
-            await Future.any([
-              Future<void>.delayed(const Duration(milliseconds: 50)),
-              cancellation.whenCancelled,
-            ]);
+            }
+            if (paced) {
+              await Future.any([
+                Future<void>.delayed(const Duration(milliseconds: 50)),
+                cancellation.whenCancelled,
+              ]);
+            } else {
+              await downloadChanged!.future;
+            }
           }
-          if (offset >= bytes) break;
+          if (!paced || offset >= bytes) break;
         }
       }
-      if (_number(file['id']) != fileId ||
-          _number(file['size']) != bytes ||
-          (_remoteUnique(initial).isNotEmpty &&
-              _remoteUnique(file) != _remoteUnique(initial)))
-        throw const ProviderFailure(
-          'Telegram changed the referenced file identity. Refresh the library.',
-        );
+      if (invalidCompletion || !sameIdentity(file)) throw _changedNativeFile;
       final local = _map(file['local']);
       if (local['is_downloading_completed'] != true || local['path'] is! String)
         throw const ProviderFailure(
@@ -1323,9 +1431,12 @@ final class TelegramStorageProvider
         throw const ProviderFailure(
           'The Telegram download is incomplete. Retry it.',
         );
+      if (invalidCompletion) throw _changedNativeFile;
       progress(bytes, bytes);
       return result;
     } finally {
+      deadlineAlarm?.cancel();
+      downloadChanged = null;
       await listener.cancel();
       try {
         await account.request('cancelDownloadFile', {
@@ -1335,6 +1446,43 @@ final class TelegramStorageProvider
       } catch (_) {
         /* Completed/missing file requests require no further cancellation. */
       }
+    }
+  }
+
+  Future<File> _downloadSelected(
+    _Reference reference,
+    CancellationToken cancellation,
+    ProgressCallback onProgress,
+  ) async {
+    void progress(int done, int total) =>
+        onProgress(TransferProgress(done, total));
+    try {
+      return await _downloadCached(
+        reference.file,
+        cancellation,
+        progress,
+        allowBindingRefresh: true,
+      );
+    } on _DownloadBindingNeedsRefresh catch (change) {
+      cancellation.throwIfCancelled();
+      // Rebuild the selected entry through the same authenticated destination,
+      // details-link, conflict and envelope checks before using any new ID.
+      final refreshed = (await _scan(cancellation)).files[reference.remote.key];
+      final unique = _remoteUnique(reference.file);
+      final association = reference.association;
+      if (refreshed == null ||
+          unique.isEmpty ||
+          _remoteUnique(refreshed.file) != unique ||
+          _number(refreshed.file['id']) != change.fileId ||
+          association.indexMessageId <= 0 ||
+          association.mediaMessageId <= 0 ||
+          association.indexUniqueId.isEmpty ||
+          refreshed.association != association ||
+          _canonicalJson(refreshed.remote.toJson()) !=
+              _canonicalJson(reference.remote.toJson())) {
+        throw _inconsistentNativeFile;
+      }
+      return _downloadCached(refreshed.file, cancellation, progress);
     }
   }
 
@@ -1410,10 +1558,10 @@ final class TelegramStorageProvider
           'Another local file already uses this destination. It was kept.',
         );
       }
-      final cached = await _downloadCached(
-        reference.file,
+      final cached = await _downloadSelected(
+        reference,
         cancellation,
-        (done, total) => onProgress(TransferProgress(done, total)),
+        onProgress,
       );
       if (await sha256File(cached, cancellation: cancellation) !=
           reference.remote.sha256)
@@ -1459,10 +1607,33 @@ bool _isIndexFilename(String name, String token) {
   return false;
 }
 
+const _inconsistentNativeFile = ProviderFailure(
+  'Telegram returned an inconsistent shared file. Refresh the library.',
+);
+const _changedNativeFile = ProviderFailure(
+  'Telegram changed the referenced file identity. Refresh the library.',
+);
+
+final class _DownloadBindingNeedsRefresh implements Exception {
+  const _DownloadBindingNeedsRefresh(this.fileId);
+  final int fileId;
+}
+
+typedef _MediaAssociation = ({
+  int indexMessageId,
+  String indexUniqueId,
+  int mediaMessageId,
+  String mediaType,
+  String? link,
+  String? publicationId,
+  String caption,
+});
+
 final class _Reference {
-  const _Reference(this.remote, this.file);
+  const _Reference(this.remote, this.file, this.association);
   final RemoteFile remote;
   final Map<String, Object?> file;
+  final _MediaAssociation association;
 }
 
 ({String name, Map<String, Object?> file})? _document(

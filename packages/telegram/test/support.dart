@@ -50,10 +50,14 @@ final class TestTdHost implements TdJsonTransport {
   bool reuseGeneratedFiles = false, failNextDocumentSend = false;
   bool withholdUploadPayload = false;
   bool staleDownloadResponses = false;
+  Future<void>? releaseWholeDownload;
+  final _pendingWholeDownloads = <int, Object>{};
+  final fileUniqueIds = <int, String>{};
   final generatedConversions = <String, int>{};
   int? nextErrorCode;
   String? nextErrorMessage;
   void Function(Map<String, Object?>)? beforeRequest;
+  Map<String, Object?>? Function(Map<String, Object?>)? responseOverride;
   @override
   Stream<Map<String, Object?>> get messages => _messages.stream;
   void update(Map<String, Object?> value) {
@@ -76,7 +80,8 @@ final class TestTdHost implements TdJsonTransport {
     unawaited(() async {
       try {
         beforeRequest?.call(request);
-        final result = await _handle(request);
+        final result =
+            responseOverride?.call(request) ?? await _handle(request);
         update({...result, '@extra': request['@extra']});
       } catch (_) {
         update({
@@ -446,23 +451,43 @@ final class TestTdHost implements TdJsonTransport {
         final end = limit == 0
             ? bytes.length
             : (offset + limit).clamp(0, bytes.length);
-        final handle = await target.open(
-          mode: target.existsSync() ? FileMode.append : FileMode.write,
-        );
-        await handle.setPosition(offset);
-        await handle.writeFrom(bytes, offset, end);
-        await handle.close();
-        final complete = end == bytes.length;
-        files[id] = _file(
-          id,
-          bytes.length,
-          path: target.path,
-          complete: complete,
-          downloaded: end,
-          downloadOffset: offset,
-          prefix: end - offset,
-        );
-        update({'@type': 'updateFile', 'file': files[id]});
+        Future<void> writeRange() async {
+          final handle = await target.open(
+            mode: offset != 0 && target.existsSync()
+                ? FileMode.append
+                : FileMode.write,
+          );
+          await handle.setPosition(offset);
+          await handle.writeFrom(bytes, offset, end);
+          await handle.close();
+          files[id] = _file(
+            id,
+            bytes.length,
+            path: target.path,
+            complete: end == bytes.length,
+            downloaded: end,
+            downloadOffset: offset,
+            prefix: end - offset,
+          );
+          update({'@type': 'updateFile', 'file': files[id]});
+        }
+        final release = releaseWholeDownload;
+        if (limit == 0 && release != null) {
+          final active = _file(id, bytes.length, downloadOffset: offset);
+          (active['local'] as Map)['is_downloading_active'] = true;
+          files[id] = active;
+          final pending = Object();
+          _pendingWholeDownloads[id] = pending;
+          unawaited(
+            release.then((_) async {
+              if (!identical(_pendingWholeDownloads[id], pending)) return;
+              _pendingWholeDownloads.remove(id);
+              await writeRange();
+            }),
+          );
+          return active;
+        }
+        await writeRange();
         if (staleDownloadResponses) {
           return {
             ...files[id]!,
@@ -476,6 +501,9 @@ final class TestTdHost implements TdJsonTransport {
           };
         }
         return files[id]!;
+      case 'cancelDownloadFile':
+        _pendingWholeDownloads.remove(q['file_id']);
+        return {'@type': 'ok'};
       default:
         return {'@type': 'ok'};
     }
@@ -547,7 +575,7 @@ final class TestTdHost implements TdJsonTransport {
     'remote': {
       '@type': 'remoteFile',
       'id': 'remote-$id',
-      'unique_id': 'unique-$id',
+      'unique_id': fileUniqueIds[id] ?? 'unique-$id',
       'is_uploading_active': uploadActive,
       'is_uploading_completed': uploadComplete,
       'uploaded_size': uploaded,

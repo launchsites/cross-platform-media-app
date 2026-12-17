@@ -55,8 +55,9 @@ void main() {
       );
 
   Future<({TestTdHost host, TelegramStorageProvider provider})> receiverFor(
-    String name,
-  ) async {
+    String name, {
+    Duration operationTimeout = const Duration(hours: 12),
+  }) async {
     final peer = TestTdHost(
       Directory(p.join(root.path, name)),
       cloud: host.cloud,
@@ -71,6 +72,7 @@ void main() {
         account: peerAccount,
         chatId: -100100,
         workDirectory: Directory(p.join(root.path, '$name-work')),
+        operationTimeout: operationTimeout,
       ),
     );
   }
@@ -298,7 +300,13 @@ void main() {
       final chunks = receiverHost.requests
           .where((r) => r['@type'] == 'downloadFile' && r['file_id'] != jsonId)
           .toList();
-      expect(chunks.map((r) => r['offset']), [0, 262144, 524288]);
+      expect(chunks, hasLength(1));
+      expect(chunks.single['offset'], 0);
+      expect(chunks.single['limit'], 0);
+      final index = receiverHost.requests.singleWhere(
+        (r) => r['@type'] == 'downloadFile' && r['file_id'] == jsonId,
+      );
+      expect(index['limit'], inInclusiveRange(1, 256 * 1024));
       expect(await source.exists(), isTrue);
       expect(host.requests.any((r) => r['@type'] == 'deleteMessages'), isFalse);
     },
@@ -379,6 +387,129 @@ void main() {
   );
 
   test(
+    'unrestricted media waits for native updates and cancellation owns one request',
+    () async {
+      final remote = await upload();
+      final peer = await receiverFor('unrestricted-peer');
+      final mediaId = host.cloud.names.keys.singleWhere(
+        (id) => host.cloud.names[id] == 'Part000.mp4',
+      );
+      final blocked = Completer<void>();
+      peer.host.releaseWholeDownload = blocked.future;
+      final observed = <int>[];
+      final firstUpdate = Completer<void>();
+      final cancellation = CancellationToken(
+        beforeBytes: (bytes) async {
+          // The small details read keeps a bounded request. The whole file
+          // does not charge the unlimited queue's byte hook per range.
+          expect(bytes, lessThan(256 * 1024));
+        },
+        bytesPerSecond: () => null,
+      );
+      final target = File(p.join(root.path, 'unrestricted.mp4'));
+      final operation = peer.provider.download(
+        key: remote.key,
+        destinationPath: target.path,
+        cancellation: cancellation,
+        onProgress: (progress) {
+          observed.add(progress.transferredBytes);
+          if (!firstUpdate.isCompleted) firstUpdate.complete();
+        },
+      );
+      final cancelled = expectLater(
+        operation,
+        throwsA(isA<TransferCancellation>()),
+      );
+      try {
+        await firstUpdate.future.timeout(const Duration(seconds: 3));
+        final same = peer.host.files[mediaId]!;
+        for (var repeat = 0; repeat < 3; repeat++) {
+          peer.host.update({'@type': 'updateFile', 'file': same});
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+        expect(observed, [0]);
+        expect(await target.exists(), isFalse);
+        cancellation.cancel();
+        await cancelled;
+        final first = peer.host.requests.where(
+          (r) => r['@type'] == 'downloadFile' && r['file_id'] == mediaId,
+        );
+        expect(first, hasLength(1));
+        expect(first.single['limit'], 0);
+        expect(
+          peer.host.requests.where(
+            (r) =>
+                r['@type'] == 'cancelDownloadFile' && r['file_id'] == mediaId,
+          ),
+          hasLength(1),
+        );
+        expect(await target.exists(), isFalse);
+
+        peer.host.releaseWholeDownload = null;
+        blocked.complete();
+        await peer.provider.download(
+          key: remote.key,
+          destinationPath: target.path,
+          cancellation: CancellationToken(),
+          onProgress: (_) {},
+        );
+        expect(await sha256File(target), remote.sha256);
+        expect(first, hasLength(2));
+      } finally {
+        cancellation.cancel();
+        if (!blocked.isCompleted) blocked.complete();
+        await cancelled;
+      }
+    },
+  );
+
+  test(
+    'a whole download without native updates times out and releases its request',
+    () async {
+      final remote = await upload();
+      final peer = await receiverFor(
+        'timed-out-whole-file',
+        operationTimeout: const Duration(milliseconds: 300),
+      );
+      final blocked = Completer<void>();
+      peer.host.releaseWholeDownload = blocked.future;
+      final target = File(p.join(root.path, 'timed-out-file.mp4'));
+      final mediaId = host.cloud.names.keys.singleWhere(
+        (id) => host.cloud.names[id] == 'Part000.mp4',
+      );
+      try {
+        await expectLater(
+          peer.provider
+              .download(
+                key: remote.key,
+                destinationPath: target.path,
+                cancellation: CancellationToken(),
+                onProgress: (_) {},
+              )
+              .timeout(const Duration(seconds: 3)),
+          throwsA(
+            isA<ProviderFailure>().having(
+              (error) => error.message,
+              'timeout message',
+              contains('download timed out'),
+            ),
+          ),
+        );
+        expect(
+          peer.host.requests.where(
+            (r) =>
+                r['@type'] == 'cancelDownloadFile' && r['file_id'] == mediaId,
+          ),
+          hasLength(1),
+        );
+        expect(await target.exists(), isFalse);
+      } finally {
+        blocked.complete();
+      }
+    },
+  );
+
+  test(
     'a cancelled queued cache reader never cancels another reader native download',
     () async {
       final remote = await upload();
@@ -435,12 +566,11 @@ void main() {
         final mediaId = host.cloud.names.keys.singleWhere(
           (id) => host.cloud.names[id] == 'Part000.mp4',
         );
-        expect(
-          receiverHost.requests.where(
-            (r) => r['@type'] == 'downloadFile' && r['file_id'] == mediaId,
-          ),
-          hasLength(3),
+        final ranges = receiverHost.requests.where(
+          (r) => r['@type'] == 'downloadFile' && r['file_id'] == mediaId,
         );
+        expect(ranges.map((r) => r['offset']), [0, 262144, 524288]);
+        expect(ranges.map((r) => r['limit']), [262144, 262144, 175712]);
         expect(
           receiverHost.requests.where(
             (r) =>

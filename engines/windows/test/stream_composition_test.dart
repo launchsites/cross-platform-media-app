@@ -17,6 +17,7 @@ void main() {
   Future<void>? nativeWrite;
   var nativeBusy = false, nativeAvailable = true, bindingWorks = true;
   var sequence = 0;
+  var firstPolicyReadDenials = 0;
   setUp(() async {
     peer = await ConfigurationPeer.start();
     client = ObsClient(
@@ -27,12 +28,11 @@ void main() {
     await client.connect();
     root = await Directory.systemTemp.createTemp('obs-stream-composition-');
     policy = File('${root.path}/policy.json');
-    manager = ObsOverlayManager(
-      client,
-      nativePolicyFile: policy,
-      readinessTimeout: const Duration(milliseconds: 500),
-    );
+    // A recoverable Windows sharing violation can outlast a short fixture-only
+    // deadline. Exercise the same bounded readiness wait as the engine.
+    manager = ObsOverlayManager(client, nativePolicyFile: policy);
     sequence = 0;
+    firstPolicyReadDenials = 0;
     nativeBusy = false;
     nativeAvailable = true;
     bindingWorks = true;
@@ -43,8 +43,18 @@ void main() {
       nativeBusy = true;
       nativeWrite = () async {
         if (!await policy.exists()) return;
+        final denials = firstPolicyReadDenials;
+        firstPolicyReadDenials = 0;
+        final reader = denials == 0
+            ? policy
+            : _PolicyReader(policy, code: 32, failures: denials);
         final settings =
-            jsonDecode(await _readPolicy(policy, windows: Platform.isWindows))
+            jsonDecode(
+                  await _readPolicy(
+                    reader,
+                    windows: Platform.isWindows || denials > 0,
+                  ),
+                )
                 as Map;
         if (settings['streamViewEnabled'] != true) return;
         final next = File('${policy.path}.stream-view.next');
@@ -117,6 +127,16 @@ void main() {
       final saved = jsonDecode(await policy.readAsString()) as Map;
       expect(saved['streamViewEnabled'], isTrue);
       expect(saved['streamViewGeneration'], matches(RegExp(r'^[a-f0-9]{32}$')));
+    },
+  );
+
+  test(
+    'stream view waits through transient Windows policy read denials',
+    () async {
+      // Seven recoverable errors take at least 700 ms before the first ACK.
+      firstPolicyReadDenials = 7;
+      await manager.prepareIndependentStream();
+      expect(manager.supportsIndependentCleanRecording, isTrue);
     },
   );
 

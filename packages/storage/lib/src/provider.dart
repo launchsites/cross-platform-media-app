@@ -90,6 +90,12 @@ final class CancellationToken {
 
   /// Native providers use this to pace their own asynchronous chunk loop.
   int? get bytesPerSecond => _bytesPerSecond?.call();
+
+  /// A byte hook with no rate supplier may impose its own budget. A supplier
+  /// explicitly returning null means no byte cap for the current attempt.
+  bool get requiresByteCheckpoints =>
+      bytesPerSecond != null ||
+      (_beforeBytes != null && _bytesPerSecond == null);
   void cancel() {
     if (_cancelled) return;
     _cancelled = true;
