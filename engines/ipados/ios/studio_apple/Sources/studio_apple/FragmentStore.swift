@@ -232,25 +232,48 @@ final class FragmentStore: NSObject, AVAssetWriterDelegate {
         var recovered: [URL] = []
         for journal in files where journal.lastPathComponent.hasSuffix(".partial.json") {
             do {
-            let body = try readJournal(journal)
-            guard body["schemaVersion"] as? Int == 1,
-                  let filename = body["file"] as? String,
-                  filename == URL(fileURLWithPath: filename).lastPathComponent,
-                  !filename.contains("/"), !filename.contains("\\"),
-                  let length = body["committedBytes"] as? Int64, length > 0 else { continue }
-            let source = directory.appendingPathComponent(filename)
-            guard FileManager.default.fileExists(atPath: source.path) else { continue }
-            let file = try FileHandle(forUpdating: source)
-            let actual = try file.seekToEnd()
-            guard actual >= UInt64(length) else { try file.close(); continue }
-            try file.truncate(atOffset: UInt64(length))
-            try file.synchronize()
-            try file.close()
-            let output = source.deletingPathExtension()
-            guard !FileManager.default.fileExists(atPath: output.path) else { continue }
-            try FileManager.default.moveItem(at: source, to: output)
-            try FileManager.default.moveItem(at: journal, to: output.appendingPathExtension("json"))
-            recovered.append(output)
+                let body = try readJournal(journal)
+                guard body["schemaVersion"] as? Int == 1,
+                      let filename = body["file"] as? String,
+                      filename == journal.deletingPathExtension().lastPathComponent,
+                      filename.hasSuffix(".fragmented.mp4.partial"),
+                      !filename.contains("\\"),
+                      let length = body["committedBytes"] as? Int64, length > 0 else { continue }
+                let source = directory.appendingPathComponent(filename)
+                let output = source.deletingPathExtension()
+                let closedJournal = output.appendingPathExtension("json")
+                let hasPartial = FileManager.default.fileExists(atPath: source.path)
+                if FileManager.default.fileExists(atPath: output.path) {
+                    // Closing moves the flushed media before its journal. A crash
+                    // between those moves leaves the committed data at output.
+                    // Finish the journal rename only for that exact state and
+                    // never alter or replace an existing closed file.
+                    guard !hasPartial, !FileManager.default.fileExists(atPath: closedJournal.path) else { continue }
+                    let values = try output.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+                    guard values.isRegularFile == true, values.isSymbolicLink != true,
+                          let size = values.fileSize, Int64(size) == length else {
+                        throw CaptureFailure.writer("The closed fragment differs from its recovery journal; original footage was kept")
+                    }
+                    try FileManager.default.moveItem(at: journal, to: closedJournal)
+                    recovered.append(output)
+                    continue
+                }
+                guard hasPartial else { continue }
+                let descriptor = open(source.path, O_RDWR | O_NOFOLLOW | O_NONBLOCK)
+                guard descriptor >= 0 else { throw CaptureFailure.writer("Unable to open the saved fragment safely") }
+                let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+                var info = stat()
+                guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_nlink == 1 else {
+                    throw CaptureFailure.writer("The saved fragment is unsafe to repair; original footage was kept")
+                }
+                let actual = try file.seekToEnd()
+                guard actual >= UInt64(length) else { try file.close(); continue }
+                try file.truncate(atOffset: UInt64(length))
+                try file.synchronize()
+                try file.close()
+                try FileManager.default.moveItem(at: source, to: output)
+                try FileManager.default.moveItem(at: journal, to: closedJournal)
+                recovered.append(output)
             } catch { event?(["type": "segmentNeedsRecovery", "recordingId": directory.lastPathComponent.lowercased(),
                               "path": journal.path, "message": error.localizedDescription, "shareable": false]) }
         }

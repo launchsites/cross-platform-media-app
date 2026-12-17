@@ -85,6 +85,43 @@ void main() {
   );
 
   test(
+    'non-object partial metadata restarts copying from the original',
+    () async {
+      final token = CancellationToken();
+      final originalHash = await sha256File(source);
+      await expectLater(
+        upload(
+          token: token,
+          progress: (value) {
+            if (value.transferredBytes >= 256 * 1024) token.cancel();
+          },
+        ),
+        throwsA(isA<TransferCancellation>()),
+      );
+      final partial = await Directory('${remote.path}/.studio-partials')
+          .list()
+          .where((file) => file.path.endsWith('.partial'))
+          .cast<File>()
+          .single;
+      expect(await partial.length(), greaterThan(0));
+      await File('${partial.path}.json').writeAsString('null', flush: true);
+
+      final progress = <int>[];
+      final result = await upload(
+        progress: (value) => progress.add(value.transferredBytes),
+      );
+      expect(progress.first, 0);
+      expect(result.sha256, originalHash);
+      expect(
+        await sha256File(File('${remote.path}/day/game.mp4')),
+        originalHash,
+      );
+      expect(await sha256File(source), originalHash);
+      expect(await partial.exists(), isFalse);
+    },
+  );
+
+  test(
     'concurrent clients cannot mutate the same publication partial',
     () async {
       final results = await Future.wait(

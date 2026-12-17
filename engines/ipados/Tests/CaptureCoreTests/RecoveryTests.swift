@@ -18,6 +18,42 @@ final class RecoveryTests: XCTestCase {
         XCTAssertEqual(try FragmentStore.recover(directory: directory).count, 0)
     }
 
+    func testInterruptedCloseOnlyMovesMatchingJournalOnce() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let closed = directory.appendingPathComponent("Part001.fragmented.mp4")
+        let partial = closed.appendingPathExtension("partial")
+        let journal = partial.appendingPathExtension("json")
+        let bytes = Data([1, 2, 3])
+        try bytes.write(to: closed)
+        for length in [2, 3] {
+            let data = try JSONSerialization.data(withJSONObject: ["schemaVersion": 1,
+                "file": partial.lastPathComponent, "committedBytes": length])
+            try data.write(to: journal)
+            let recovered = try FragmentStore.recover(directory: directory)
+            XCTAssertEqual(recovered, length == 3 ? [closed] : [])
+            XCTAssertEqual(try Data(contentsOf: closed), bytes)
+            XCTAssertEqual(try Data(contentsOf: length == 3 ? closed.appendingPathExtension("json") : journal), data)
+        }
+        XCTAssertTrue(try FragmentStore.recover(directory: directory).isEmpty)
+    }
+
+    func testLinkedPartialCannotTruncateAnotherRecording() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let target = directory.appendingPathComponent("original.mp4")
+        let bytes = Data([1, 2, 3, 4])
+        try bytes.write(to: target)
+        let source = directory.appendingPathComponent("Part001.fragmented.mp4.partial")
+        try FileManager.default.createSymbolicLink(at: source, withDestinationURL: target)
+        try JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "file": source.lastPathComponent,
+            "committedBytes": 3]).write(to: source.appendingPathExtension("json"))
+        XCTAssertTrue(try FragmentStore.recover(directory: directory).isEmpty)
+        XCTAssertEqual(try Data(contentsOf: target), bytes)
+    }
+
     func testUntrustedJournalCannotEscapeRecordingDirectory() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

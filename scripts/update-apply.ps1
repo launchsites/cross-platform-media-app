@@ -29,6 +29,7 @@ try {
   $destination = Join-Path (Join-Path $root 'versions') $manifest.Version
   if ($AlreadyInstalled) {
     if ($source -ne [IO.Path]::GetFullPath($destination)) { throw 'Installer payload directory mismatch.' }
+    Assert-ReleaseMediaReady $manifest $destination $DataRoot
   } else {
     if (Test-Path -LiteralPath $destination) { throw 'That release directory already exists. It was not replaced.' }
     $stage = Join-Path $root ('.update-' + [Guid]::NewGuid().ToString('N'))
@@ -36,6 +37,7 @@ try {
       New-Item -ItemType Directory -Path $stage | Out-Null
       Copy-Item -Path (Join-Path $source '*') -Destination $stage -Recurse -Force
       $null = Assert-ReleaseTree $stage $ExpectedThumbprint -AllowUnsignedDevelopment:$AllowUnsignedDevelopment
+      Assert-ReleaseMediaReady $manifest $stage $DataRoot
       Assert-DesktopQuiescent
       Move-Item -LiteralPath $stage -Destination $destination
     } finally { if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force } }

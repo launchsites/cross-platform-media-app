@@ -11,11 +11,12 @@ import XCTest
 final class NativePipelineStressTests: XCTestCase {
     func testSustainedProductionFragmentPipeline() async throws {
         let mode = ProcessInfo.processInfo.environment["STUDIO_NATIVE_STRESS"] ?? ""
-        guard ["smoke", "smoke60", "30", "60"].contains(mode) else {
-            throw XCTSkip("Opt-in measured native stress: STUDIO_NATIVE_STRESS=smoke|smoke60|30|60")
+        guard ["smoke", "smoke60", "30", "60", "endurance30"].contains(mode) else {
+            throw XCTSkip("Opt-in measured native stress: STUDIO_NATIVE_STRESS=smoke|smoke60|30|60|endurance30")
         }
         let fps: Int32 = ["60", "smoke60"].contains(mode) ? 60 : 30
-        let seconds = mode.hasPrefix("smoke") ? 30 : 300
+        let seconds = mode == "endurance30" ? 7_200 : (mode.hasPrefix("smoke") ? 30 : 300)
+        let partSeconds = mode == "endurance30" ? 300 : 10
         let bitrate = fps == 60 ? 24_000_000 : 16_000_000
         let manager = FileManager.default
         let support = manager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -78,7 +79,7 @@ final class NativePipelineStressTests: XCTestCase {
         sampler.phase("baseline")
         try await Task.sleep(nanoseconds: 20_000_000_000)
         try require(sampler.healthy, "Actual target-process footprint sampling unavailable")
-        let store = FragmentStore(directory: recording, duration: 10, requiresAudio: true) { events.record($0) }
+        let store = FragmentStore(directory: recording, duration: Double(partSeconds), requiresAudio: true) { events.record($0) }
         let writer = CaptureWriterConfiguration.makeWriter()
         defer { if writer.status == .writing { writer.cancelWriting() } }
         let delegate = StressDelegate(store: store, events: events)
@@ -174,7 +175,7 @@ final class NativePipelineStressTests: XCTestCase {
             try require(sampler.maximumFootprint < 768 * 1_048_576, "Fixture process exceeded768MiB during drain")
             try await Task.sleep(nanoseconds: 100_000_000)
         }
-        try require(events.failure == nil && expectedParts == seconds / 10, events.failure ?? "Wrong logical part count")
+        try require(events.failure == nil && expectedParts == seconds / partSeconds, events.failure ?? "Wrong logical part count")
         sampler.phase("decode-and-hash")
         var decodedFrames = 0
         var visibleAudioSamples = 0
@@ -207,7 +208,7 @@ final class NativePipelineStressTests: XCTestCase {
             "scope": "Simulator XCTest production-linked native synthetic pipeline; no physical iPad, AVCapture, Flutter, TDLib or RTMP performance claim",
             "width": 1920, "height": 1080, "frameRate": fps, "mediaSeconds": seconds,
             "writerMovieTimeScale": writer.movieTimeScale,
-            "preferredFragmentSeconds": CapturePolicy.fragmentSeconds, "logicalPartSeconds": 10,
+            "preferredFragmentSeconds": CapturePolicy.fragmentSeconds, "logicalPartSeconds": partSeconds,
             "targetVideoBitrate": bitrate, "producedVideoFrames": seconds * Int(fps),
             "decodedVideoFrames": decodedFrames, "visibleAudioSamples": visibleAudioSamples,
             "productionWallSeconds": productionWallSeconds, "lateFrames": lateFrames,

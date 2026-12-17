@@ -38,6 +38,9 @@ part 'file_share_recovery.dart';
 
 class WorkspaceController extends ChangeNotifier {
   static bool _timezoneInitialized = false;
+  static const _externalWindowsMediaFolder = String.fromEnvironment(
+    'STUDIO_WINDOWS_EXTERNAL_MEDIA_FOLDER',
+  );
   final String? ffmpegExecutable, ffprobeExecutable;
   final Directory? applicationDirectory;
   final ManagedSandboxPaths Function(Directory)? managedSandboxPathsFactory;
@@ -483,24 +486,21 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   Duration get duration => recorder?.state.duration ?? Duration.zero;
-  String get ffmpegPath =>
-      ffmpegExecutable ??
-      (Platform.isWindows
-          ? p.join(
-              p.dirname(Platform.resolvedExecutable),
-              'tools',
-              'ffmpeg.exe',
-            )
-          : 'ffmpeg');
-  String get ffprobePath =>
-      ffprobeExecutable ??
-      (Platform.isWindows
-          ? p.join(
-              p.dirname(Platform.resolvedExecutable),
-              'tools',
-              'ffprobe.exe',
-            )
-          : 'ffprobe');
+  String get ffmpegPath => ffmpegExecutable ?? _desktopMediaTool('ffmpeg');
+  String get ffprobePath => ffprobeExecutable ?? _desktopMediaTool('ffprobe');
+
+  String _desktopMediaTool(String name) {
+    if (!Platform.isWindows) return name;
+    if (_externalWindowsMediaFolder.isNotEmpty) {
+      return p.join(
+        support.path,
+        'media-tools',
+        _externalWindowsMediaFolder,
+        '$name.exe',
+      );
+    }
+    return p.join(p.dirname(Platform.resolvedExecutable), 'tools', '$name.exe');
+  }
 
   Future<void> initialize() {
     if (_shuttingDown) {
@@ -1714,7 +1714,7 @@ class WorkspaceController extends ChangeNotifier {
           'Waiting for your selected video source. Check its connection and preview before recording.',
         );
       }
-      // Windows final segments require our bundled validator/remuxer before any
+      // Windows final segments require the verified validator/remuxer before any
       // recording is offered. Never record knowing sharing cannot validate it.
       if (Platform.isWindows &&
           (!await File(ffmpegPath).exists() ||

@@ -68,3 +68,4 @@ try {
 } finally { Remove-Item -LiteralPath $root -Recurse -Force }
 & (Join-Path $PSScriptRoot 'test-tdlib-policy.ps1')
 & (Join-Path $PSScriptRoot 'test-engine-policy.ps1')
+& (Join-Path $PSScriptRoot 'test-external-media-policy.ps1')

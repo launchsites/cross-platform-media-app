@@ -33,10 +33,10 @@ void main() {
     accounts.clear();
     await root.delete(recursive: true);
   });
+  const sharedKey = 'shared/🎥 clip.mp4';
   TelegramStorageProvider provider({
     int budget = 16 * 1024 * 1024,
     int version = 2,
-    Duration timeout = const Duration(seconds: 2),
   }) => TelegramStorageProvider(
     id: 'sender',
     account: account,
@@ -44,7 +44,6 @@ void main() {
     workDirectory: Directory(p.join(root.path, 'work')),
     maximumScanBytes: budget,
     newPublicationVersion: version,
-    operationTimeout: timeout,
   );
   Future<Map<String, Object?>> facts({
     bool video = true,
@@ -94,7 +93,7 @@ void main() {
   };
   Future<RemoteFile> upload({
     TelegramStorageProvider? target,
-    String key = 'shared/🎥 clip.mp4',
+    String key = sharedKey,
     bool video = true,
     CancellationToken? token,
     int padding = 0,
@@ -121,6 +120,42 @@ void main() {
 
   List<Map<String, Object?>> sends() =>
       host.requests.where((r) => r['@type'] == 'sendMessage').toList();
+  Future<void> interruptPendingPublication({
+    bool index = false,
+    String key = sharedKey,
+    Map<String, Object?>? metadata,
+  }) async {
+    final cancellation = CancellationToken();
+    host.pauseIndexAcknowledgement = index;
+    host.pauseMediaAcknowledgement = !index;
+    final subscription = host.messages.listen((message) {
+      final state = message['sending_state'];
+      if (message['@type'] != 'message' ||
+          state is! Map ||
+          state['@type'] != 'messageSendingStatePending') {
+        return;
+      }
+      final caption = getCaption(message)['text'] as String;
+      final sentIndex = caption.startsWith('Studio index v2 ');
+      // The synthetic peer emits the pending reply only after saving the
+      // message. Interrupt then, while the final acknowledgement is withheld.
+      if (sentIndex == index) cancellation.cancel();
+    });
+    try {
+      await expectLater(
+        upload(key: key, metadata: metadata, token: cancellation),
+        throwsA(isA<TransferCancellation>()),
+      );
+      final dispatched = index ? 1 : 2;
+      expect(sends(), hasLength(dispatched));
+      expect(host.cloud.messages, hasLength(dispatched));
+    } finally {
+      await subscription.cancel();
+      host.pauseIndexAcknowledgement = false;
+      host.pauseMediaAcknowledgement = false;
+    }
+  }
+
   Future<TelegramStorageProvider> receiver({
     int budget = 16 * 1024 * 1024,
     void Function(TestTdHost)? configure,
@@ -356,23 +391,13 @@ void main() {
       ).delete();
 
       host.beforeRequest = null;
-      host.pauseMediaAcknowledgement = true;
-      await expectLater(
-        upload(
-          target: provider(timeout: const Duration(milliseconds: 350)),
-          key: partKey,
-          metadata: metadata,
-        ),
-        throwsA(isA<ProviderFailure>()),
-      );
-      expect(sends(), hasLength(2));
+      await interruptPendingPublication(key: partKey, metadata: metadata);
       final media = host.cloud.messages.values.last;
       expect(getCaption(media)['text'], 'File details');
       final priorIndex = List<int>.from(
         host.cloud.bytes[getFileId(host.cloud.messages.values.first)]!,
       );
       final previousCaption = jsonEncode(getCaption(media));
-      host.pauseMediaAcknowledgement = false;
       await upload(key: partKey, metadata: metadata);
       expect(sends(), hasLength(2));
       expect(jsonEncode(getCaption(media)), previousCaption);
@@ -386,21 +411,12 @@ void main() {
 
   test('a pending timed caption only reconciles its exact delivery', () async {
     final metadata = await recordingFacts();
-    host.pauseMediaAcknowledgement = true;
-    await expectLater(
-      upload(
-        target: provider(timeout: const Duration(milliseconds: 350)),
-        key: partKey,
-        metadata: metadata,
-      ),
-      throwsA(isA<ProviderFailure>()),
-    );
+    await interruptPendingPublication(key: partKey, metadata: metadata);
     final caption = getCaption(host.cloud.messages.values.last);
     final original = caption['text'] as String;
     final entity = (caption['entities'] as List).single as Map;
     caption['text'] = 'File details';
     entity['length'] = 'File details'.length;
-    host.pauseMediaAcknowledgement = false;
     await expectLater(
       upload(key: partKey, metadata: metadata),
       throwsA(isA<ProviderFailure>()),
@@ -647,16 +663,7 @@ void main() {
     test(
       'lost ${index ? 'index' : 'media'} acknowledgement resumes without a second dispatch',
       () async {
-        host.pauseIndexAcknowledgement = index;
-        host.pauseMediaAcknowledgement = !index;
-        final short = provider(timeout: const Duration(milliseconds: 350));
-        await expectLater(
-          upload(target: short),
-          throwsA(isA<ProviderFailure>()),
-        );
-        expect(sends(), hasLength(index ? 1 : 2));
-        host.pauseIndexAcknowledgement = false;
-        host.pauseMediaAcknowledgement = false;
+        await interruptPendingPublication(index: index);
         await upload();
         expect(sends(), hasLength(2));
         expect(await (await receiver()).list().toList(), hasLength(1));
@@ -695,15 +702,10 @@ void main() {
   test(
     'ambiguous media never reconciles generic File details text with wrong link',
     () async {
-      host.pauseMediaAcknowledgement = true;
-      await expectLater(
-        upload(target: provider(timeout: const Duration(milliseconds: 350))),
-        throwsA(isA<ProviderFailure>()),
-      );
+      await interruptPendingPublication();
       final media = host.cloud.messages.values.last;
       final entity = (getCaption(media)['entities'] as List).single as Map;
       (entity['type'] as Map)['url'] = 'https://t.me/c/100100/999999';
-      host.pauseMediaAcknowledgement = false;
       await expectLater(upload(), throwsA(isA<ProviderFailure>()));
       expect(sends(), hasLength(2));
     },

@@ -43,7 +43,18 @@ function Assert-ReleaseTree([string]$Root,[string]$ExpectedThumbprint,[switch]$A
     if ((Get-Item -LiteralPath $file).Length -ne $entry.Size -or (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $entry.Sha256) { throw 'Release integrity verification failed.' }
     $seen[$entry.Path] = $true
   }
-  foreach ($required in @('studio_app.exe','media_workspace_launcher.exe','flutter_windows.dll','msvcp140.dll','msvcp140_1.dll','msvcp140_2.dll','vcruntime140.dll','vcruntime140_1.dll','tools/ffmpeg.exe','tools/ffprobe.exe','tools/recording_engine_probe.exe','tools/engine-maintenance/bin/engine_maintenance.exe','tools/windows-engine-policy.ps1','tools/windows-segment-watchdog.lua','LICENSE','THIRD_PARTY_NOTICES.md')) {
+  $requiredMedia = @('tools/ffmpeg.exe','tools/ffprobe.exe')
+  if ($manifest.ContainsKey('MediaDelivery')) {
+    if ($manifest.MediaDelivery -cne 'upstream-download-v1') { throw 'Unsupported release media delivery mode.' }
+    foreach ($path in $seen.Keys) {
+      if ($path -match '(?:^|/)(?:(?:ffmpeg|ffprobe|ffplay)\.exe|ffmpeg.*\.(?:zip|7z)|release-manifest\.json)$') {
+        throw 'The upstream-download release cannot include redistributable media inputs.'
+      }
+    }
+    $requiredMedia = @('tools/windows-media-tools.ps1','tools/windows-media-tools.json')
+  }
+  $requiredFiles = @('studio_app.exe','media_workspace_launcher.exe','flutter_windows.dll','msvcp140.dll','msvcp140_1.dll','msvcp140_2.dll','vcruntime140.dll','vcruntime140_1.dll','tools/recording_engine_probe.exe','tools/engine-maintenance/bin/engine_maintenance.exe','tools/windows-engine-policy.ps1','tools/windows-segment-watchdog.lua','LICENSE','THIRD_PARTY_NOTICES.md')
+  foreach ($required in ($requiredFiles + $requiredMedia)) {
     if (!$seen.ContainsKey($required)) { throw "Release lacks a required runtime or notice: $required" }
   }
   $snapshotDirectory = Join-Path $Root 'tools\engine-maintenance\lib'
@@ -56,6 +67,11 @@ function Assert-ReleaseTree([string]$Root,[string]$ExpectedThumbprint,[switch]$A
     }
   }
   return $manifest
+}
+function Assert-ReleaseMediaReady($Manifest,[string]$Payload,[string]$DataRoot) {
+  if (!$Manifest.ContainsKey('MediaDelivery')) { return }
+  $provisioner = Get-ReleaseFile $Payload 'tools/windows-media-tools.ps1'
+  & $provisioner -Action Verify -DataRoot $DataRoot | Out-Null
 }
 function Assert-DesktopQuiescent {
   # Conservative: even an idle personal OBS instance blocks a maintenance action.

@@ -20,6 +20,9 @@
 #ifndef DevelopmentUnsigned
   #define DevelopmentUnsigned ""
 #endif
+#ifndef ExternalMedia
+  #define ExternalMedia ""
+#endif
 
 [Setup]
 SetupIconFile={#InstallerIcon}
@@ -48,11 +51,15 @@ SetupMutex=Local\MediaWorkspaceInstaller
 DisableProgramGroupPage=yes
 
 [Files]
+Source: "maintenance\install-guard.ps1"; Flags: dontcopy noencryption
+Source: "maintenance\update-common.ps1"; Flags: dontcopy noencryption
+#if ExternalMedia == "yes"
+Source: "{#PayloadRoot}\tools\windows-media-tools.ps1"; Flags: dontcopy noencryption
+Source: "{#PayloadRoot}\tools\windows-media-tools.json"; Flags: dontcopy noencryption
+#endif
 Source: "{#PayloadRoot}\*"; DestDir: "{app}\versions\{#ReleaseVersion}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#PayloadRoot}\media_workspace_launcher.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "maintenance\*"; DestDir: "{app}\maintenance"; Flags: ignoreversion
-Source: "maintenance\install-guard.ps1"; Flags: dontcopy
-Source: "maintenance\update-common.ps1"; Flags: dontcopy
 
 [Icons]
 Name: "{group}\{#BrandName}"; Filename: "{app}\media_workspace_launcher.exe"
@@ -73,8 +80,19 @@ begin
   ExtractTemporaryFile('update-common.ps1');
   if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
     '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\install-guard.ps1') + '" -InstallRoot "' + ExpandConstant('{app}') + '"',
-    '', SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then begin
     Result := 'Close the recording application and OBS before installing. Active footage has not been stopped.';
+    exit;
+  end;
+#if ExternalMedia == "yes"
+  ExtractTemporaryFile('windows-media-tools.ps1');
+  ExtractTemporaryFile('windows-media-tools.json');
+  WizardForm.PreparingLabel.Caption := 'Checking media tools. First setup may download about 115 MB from their publisher.';
+  if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\windows-media-tools.ps1') + '" -Action Provision',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
+    Result := 'The verified media tools could not be prepared. Check internet access and available disk space, then retry. No Studio release or recordings were replaced.';
+#endif
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
