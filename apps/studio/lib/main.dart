@@ -16,6 +16,7 @@ import 'package:uuid/uuid.dart';
 import 'playback.dart';
 import 'capture_preview.dart';
 import 'connections_page.dart';
+import 'controller_navigation.dart';
 import 'overlay_page.dart';
 import 'telegram_sponsored.dart';
 import 'transfer_progress.dart';
@@ -216,164 +217,185 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
           !ipad &&
           MediaQuery.sizeOf(context).width >= 850 &&
           MediaQuery.textScalerOf(context).scale(1) <= 1.3;
-      return Scaffold(
-        extendBody: !wide,
-        body: StudioBackdrop(
-          child: Row(
-            children: [
-              if (wide)
-                _DesktopNavigation(
+      return ControllerNavigation(
+        onTab: (delta) {
+          final pages = ipad ? const [0, 1, 3] : const [0, 1, 2, 3];
+          final current = ipad && page == 2 ? 1 : pages.indexOf(page);
+          _navigateTo(pages[(current + delta) % pages.length]);
+        },
+        onBack: () {
+          if (page == 1 && (selected.isNotEmpty || selectedClips.isNotEmpty)) {
+            setState(_clearSelection);
+          } else if (page != 0) {
+            _navigateTo(page == 2 && ipad ? 1 : 0);
+          }
+        },
+        child: Scaffold(
+          extendBody: !wide,
+          body: StudioBackdrop(
+            child: Row(
+              children: [
+                if (wide)
+                  _DesktopNavigation(
+                    labels: labels,
+                    selectedIndex: page,
+                    onSelected: _navigateTo,
+                  ),
+                Expanded(
+                  child: m.loading
+                      ? const Center(child: CircularProgressIndicator())
+                      : Column(
+                          children: [
+                            _header(wide),
+                            if (m.editingProgress case final progress?)
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  24,
+                                  0,
+                                  24,
+                                  12,
+                                ),
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    Flex(
+                                      direction: wide
+                                          ? Axis.horizontal
+                                          : Axis.vertical,
+                                      mainAxisSize: MainAxisSize.min,
+                                      crossAxisAlignment: wide
+                                          ? CrossAxisAlignment.center
+                                          : CrossAxisAlignment.start,
+                                      children: [
+                                        if (wide)
+                                          Expanded(child: Text(progress.status))
+                                        else
+                                          Text(progress.status),
+                                        TextButton(
+                                          onPressed: () => run(m.cancelExport),
+                                          child: const Text('Cancel export'),
+                                        ),
+                                      ],
+                                    ),
+                                    if (progress.fraction
+                                        case final fraction?) ...[
+                                      ExcludeSemantics(
+                                        child: LinearProgressIndicator(
+                                          value: fraction,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 8),
+                                    ],
+                                    Text(
+                                      m.editingCanContinueOffline
+                                          ? 'You can go offline now. Keep Studio open until your editing files are ready.'
+                                          : 'Keep Studio open until your editing files are ready.',
+                                      style: Theme.of(
+                                        context,
+                                      ).textTheme.bodySmall,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            if (m.exportPhase == null &&
+                                m.recoverableEditingRequests.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 24,
+                                ),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text('Editing export paused'),
+                                    ),
+                                    TextButton(
+                                      onPressed:
+                                          m.recording ||
+                                              m.broadcastHealth.active
+                                          ? null
+                                          : () => run(_resumeEditingExport),
+                                      child: const Text('Review'),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            if (m.recoverableSharedVideos.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 24,
+                                ),
+                                child: Row(
+                                  children: [
+                                    const Expanded(
+                                      child: Text('Video sharing paused'),
+                                    ),
+                                    TextButton(
+                                      onPressed:
+                                          m.recording ||
+                                              m.broadcastHealth.active ||
+                                              m.preparingSharedVideo
+                                          ? null
+                                          : () => run(_resumeSharedVideo),
+                                      child: const Text('Finish sharing'),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            if (!ipad || page != 0) ..._workspaceFeedback(),
+                            Expanded(
+                              child: switch (page) {
+                                0 when ipad => _IpadRecordPage(
+                                  model: m,
+                                  showDecemberAccent: _showsDecemberAccents,
+                                  feedback: _workspaceFeedback(embedded: true),
+                                  start: () => run(m.start),
+                                  stop: () => run(m.stop),
+                                  chooseSource: () => run(_chooseSource),
+                                  reconnect: () => run(m.prepareEquipment),
+                                  chooseQuality: () => run(_chooseQuality),
+                                  chooseSharing: () => _navigateTo(3),
+                                  openTransfers: () => _navigateTo(2),
+                                  toggleStreaming: () => run(m.toggleBroadcast),
+                                  setAutoShare: (value) => run(() async {
+                                    final workspace = m.workspace;
+                                    if (workspace != null) {
+                                      await m.saveWorkspace(
+                                        workspace.copyWith(autoShare: value),
+                                      );
+                                    }
+                                  }),
+                                ),
+                                0 => _studio(),
+                                1 => _library(),
+                                2 => _transfers(),
+                                _ => _settings(),
+                              },
+                            ),
+                          ],
+                        ),
+                ),
+              ],
+            ),
+          ),
+          bottomNavigationBar: ipad
+              ? _IpadStudioNavigation(
+                  selectedIndex: switch (page) {
+                    0 => 0,
+                    3 => 2,
+                    _ => 1,
+                  },
+                  onSelected: (index) => _navigateTo([0, 1, 3][index]),
+                )
+              : wide
+              ? null
+              : _DesktopNavigation(
                   labels: labels,
                   selectedIndex: page,
                   onSelected: _navigateTo,
+                  compact: true,
                 ),
-              Expanded(
-                child: m.loading
-                    ? const Center(child: CircularProgressIndicator())
-                    : Column(
-                        children: [
-                          _header(wide),
-                          if (m.editingProgress case final progress?)
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  Flex(
-                                    direction: wide
-                                        ? Axis.horizontal
-                                        : Axis.vertical,
-                                    mainAxisSize: MainAxisSize.min,
-                                    crossAxisAlignment: wide
-                                        ? CrossAxisAlignment.center
-                                        : CrossAxisAlignment.start,
-                                    children: [
-                                      if (wide)
-                                        Expanded(child: Text(progress.status))
-                                      else
-                                        Text(progress.status),
-                                      TextButton(
-                                        onPressed: () => run(m.cancelExport),
-                                        child: const Text('Cancel export'),
-                                      ),
-                                    ],
-                                  ),
-                                  if (progress.fraction
-                                      case final fraction?) ...[
-                                    ExcludeSemantics(
-                                      child: LinearProgressIndicator(
-                                        value: fraction,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 8),
-                                  ],
-                                  Text(
-                                    m.editingCanContinueOffline
-                                        ? 'You can go offline now. Keep Studio open until your editing files are ready.'
-                                        : 'Keep Studio open until your editing files are ready.',
-                                    style: Theme.of(
-                                      context,
-                                    ).textTheme.bodySmall,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          if (m.exportPhase == null &&
-                              m.recoverableEditingRequests.isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 24,
-                              ),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: Text('Editing export paused'),
-                                  ),
-                                  TextButton(
-                                    onPressed:
-                                        m.recording || m.broadcastHealth.active
-                                        ? null
-                                        : () => run(_resumeEditingExport),
-                                    child: const Text('Review'),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          if (m.recoverableSharedVideos.isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 24,
-                              ),
-                              child: Row(
-                                children: [
-                                  const Expanded(
-                                    child: Text('Video sharing paused'),
-                                  ),
-                                  TextButton(
-                                    onPressed:
-                                        m.recording ||
-                                            m.broadcastHealth.active ||
-                                            m.preparingSharedVideo
-                                        ? null
-                                        : () => run(_resumeSharedVideo),
-                                    child: const Text('Finish sharing'),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          if (!ipad || page != 0) ..._workspaceFeedback(),
-                          Expanded(
-                            child: switch (page) {
-                              0 when ipad => _IpadRecordPage(
-                                model: m,
-                                showDecemberAccent: _showsDecemberAccents,
-                                feedback: _workspaceFeedback(embedded: true),
-                                start: () => run(m.start),
-                                stop: () => run(m.stop),
-                                chooseSource: () => run(_chooseSource),
-                                reconnect: () => run(m.prepareEquipment),
-                                chooseQuality: () => run(_chooseQuality),
-                                chooseSharing: () => _navigateTo(3),
-                                openTransfers: () => _navigateTo(2),
-                                toggleStreaming: () => run(m.toggleBroadcast),
-                                setAutoShare: (value) => run(() async {
-                                  final workspace = m.workspace;
-                                  if (workspace != null) {
-                                    await m.saveWorkspace(
-                                      workspace.copyWith(autoShare: value),
-                                    );
-                                  }
-                                }),
-                              ),
-                              0 => _studio(),
-                              1 => _library(),
-                              2 => _transfers(),
-                              _ => _settings(),
-                            },
-                          ),
-                        ],
-                      ),
-              ),
-            ],
-          ),
         ),
-        bottomNavigationBar: ipad
-            ? _IpadStudioNavigation(
-                selectedIndex: switch (page) {
-                  0 => 0,
-                  3 => 2,
-                  _ => 1,
-                },
-                onSelected: (index) => _navigateTo([0, 1, 3][index]),
-              )
-            : wide
-            ? null
-            : _DesktopNavigation(
-                labels: labels,
-                selectedIndex: page,
-                onSelected: _navigateTo,
-                compact: true,
-              ),
       );
     },
   );

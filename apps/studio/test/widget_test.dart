@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:studio_app/editing_progress.dart';
@@ -56,6 +57,12 @@ Future<_ShellTestController> _mountShell(
 }
 
 class _ShellTestController extends WorkspaceController {
+  int streamActions = 0;
+  @override
+  Future<void> toggleBroadcast() async {
+    streamActions++;
+  }
+
   EditingProgress? _progress;
   bool _offline = false;
   bool? _signal;
@@ -121,7 +128,84 @@ Future<void> navigate(WidgetTester tester, String destination) async {
   await tester.pumpAndSettle();
 }
 
+Future<void> _pad(WidgetTester tester, String value) async {
+  const codec = StandardMethodCodec();
+  await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+    'media_workspace/controller',
+    codec.encodeMethodCall(MethodCall('input', value)),
+    null,
+  );
+  await tester.pumpAndSettle();
+}
+
 void main() {
+  testWidgets(
+    'controller reaches the configured stream control without toggling capture',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final model = await _mountShell(tester, platform: TargetPlatform.iOS);
+      model.broadcastDestinationName = 'Offline fixture';
+      model.showCaptureSignal(true);
+      await tester.pumpAndSettle();
+      final live = find.widgetWithText(ListTile, 'Go live');
+      expect(live, findsOneWidget);
+      for (var i = 0; i < 9; i++) {
+        await _pad(tester, 'down');
+        final node = FocusManager.instance.primaryFocus;
+        if (node != null && tester.getRect(live).contains(node.rect.center)) {
+          break;
+        }
+      }
+      expect(model.streamActions, 0);
+      await _pad(tester, 'accept');
+      expect(model.streamActions, 1);
+      expect(model.recording, isFalse);
+    },
+  );
+
+  testWidgets(
+    'controller only activates an explicitly focused control while foregrounded',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final model = await _mountShell(tester, platform: TargetPlatform.iOS);
+      model.showCaptureSignal(true);
+      await tester.pumpAndSettle();
+      await _pad(tester, 'accept');
+      expect(model.recording, isFalse);
+      await _pad(tester, 'down');
+      await _pad(tester, 'accept');
+      expect(model.recording, isTrue);
+      await _pad(tester, 'accept');
+      expect(model.recording, isTrue);
+      await _pad(tester, 'nextTab');
+      expect(find.text('A home for your footage'), findsOneWidget);
+      await _pad(tester, 'previousTab');
+      expect(find.text('Stop recording'), findsOneWidget);
+      await _pad(tester, 'down');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await _pad(tester, 'nextTab');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await _pad(tester, 'accept');
+      expect(find.text('Stop recording'), findsOneWidget);
+      expect(model.recording, isTrue);
+    },
+  );
+
+  testWidgets('controller shoulders and back navigate desktop pages', (
+    tester,
+  ) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await _mountShell(tester);
+    await _pad(tester, 'nextTab');
+    expect(find.text('A home for your footage'), findsOneWidget);
+    await _pad(tester, 'nextTab');
+    expect(find.text('Nothing waiting to share'), findsOneWidget);
+    await _pad(tester, 'back');
+    expect(find.text('Choose what you want to record'), findsOneWidget);
+    await _pad(tester, 'previousTab');
+    expect(find.text('Make it yours'), findsOneWidget);
+  });
+
   test(
     'dark is the default and explicit appearance choices survive launch',
     () {

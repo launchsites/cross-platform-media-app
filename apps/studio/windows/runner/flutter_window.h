@@ -23,11 +23,14 @@ class FlutterWindow : public Win32Window {
                          LPARAM const lparam) noexcept override;
 
  private:
+  class ControllerInput;
+
   // The project to run.
   flutter::DartProject project_;
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
+  std::unique_ptr<ControllerInput> controller_input_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

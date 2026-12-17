@@ -20,6 +20,17 @@ The remaining-recording estimate includes retained originals and prepared media 
 
 On Windows, the ordinary close button checks actual recording/streaming state. **Keep open** returns to the app. **Stop, save and close** finishes active recording and stops streaming before closing; if the engine cannot confirm a safe stop, the app stays open. **Continue in background** explicitly leaves the independent recording engine running: reopen the app to stop it. Automatic sharing pauses while the app is closed, pending jobs stay queued and editing preparation must be started again. An idle close shuts down only the owned idle engine. This protection concerns a normal window close; it cannot prevent a forced operating-system shutdown. The Windows close behavior still requires native-device qualification.
 
+## Using a controller
+
+Connect an extended gamepad to the iPad or an XInput controller to Windows. Open Studio and finish setup using touch or a mouse. A controller paired only to a console cannot send commands over the capture card.
+
+- Use the left and right shoulder buttons to change tabs.
+- Move the left stick or D-pad to highlight a control. Release it before moving again.
+- Press A to activate the highlighted control, including **Go live** after you configure a destination. Use B to dismiss a dialog or go back.
+- After switching apps, move the highlight before pressing A again.
+
+Bring Studio to the front before navigating. Studio ignores controller input while the game has focus. If your game also listens in the background, pause it before navigating. Use touch or a mouse for text entry, system prompts and file pickers.
+
 ## Workspaces and sharing
 
 Create/switch workspaces from Settings and the workspace selector. Set your display name and workspace appearance. The first workspace uses the actual device timezone when available; the timezone picker changes date grouping without breaking recordings across midnight.

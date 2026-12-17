@@ -1,6 +1,7 @@
 import AVFoundation
 import Flutter
 import Foundation
+import GameController
 import Darwin
 import Security
 import UIKit
@@ -8,6 +9,7 @@ import UniformTypeIdentifiers
 
 public final class StudioCapturePlugin: NSObject, FlutterPlugin, FlutterStreamHandler, UIDocumentPickerDelegate {
     private var sink: FlutterEventSink?
+    private var gamepadInput: StudioGamepadInput?
     private lazy var engine = CaptureEngine { [weak self] event in
         DispatchQueue.main.async { self?.sink?(event) }
     }
@@ -33,6 +35,9 @@ public final class StudioCapturePlugin: NSObject, FlutterPlugin, FlutterStreamHa
 
     public static func register(with registrar: FlutterPluginRegistrar) {
         let plugin = StudioCapturePlugin()
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            plugin.gamepadInput = StudioGamepadInput(messenger: registrar.messenger())
+        }
         let methods = FlutterMethodChannel(name: "media_workspace/apple", binaryMessenger: registrar.messenger())
         registrar.addMethodCallDelegate(plugin, channel: methods)
         FlutterEventChannel(name: "media_workspace/apple/events", binaryMessenger: registrar.messenger())
@@ -573,6 +578,124 @@ public final class StudioCapturePlugin: NSObject, FlutterPlugin, FlutterStreamHa
             throw CaptureFailure.unavailable("Your streaming destination needs to be added again.")
         }
         return configuration
+    }
+}
+
+private final class StudioGamepadInput: NSObject {
+    private enum Input: String, CaseIterable {
+        case left, right, up, down, accept, back, nextTab, previousTab
+    }
+
+    // Match the profile, so additional controller models can work without
+    // maintaining a list of vendor-specific product categories.
+    private final class Binding {
+        let gamepad: GCExtendedGamepad
+        var stick: Input?
+        var pressed: Set<Input> = []
+
+        init(_ gamepad: GCExtendedGamepad) {
+            self.gamepad = gamepad
+            // Treat any stick already outside the release zone as held.
+            stick = StudioGamepadInput.direction(gamepad.leftThumbstick, threshold: 0.35)
+            pressed = sample()
+        }
+
+        func sample() -> Set<Input> {
+            let thumbstick = gamepad.leftThumbstick
+            if StudioGamepadInput.direction(thumbstick, threshold: 0.35) == nil {
+                stick = nil
+            } else if stick == nil {
+                stick = StudioGamepadInput.direction(thumbstick, threshold: 0.65)
+            }
+            var current: Set<Input> = []
+            if let stick { current.insert(stick) }
+            if let dpad = StudioGamepadInput.direction(gamepad.dpad, threshold: 0.5) {
+                current.insert(dpad)
+            }
+            if gamepad.buttonA.isPressed { current.insert(.accept) }
+            if gamepad.buttonB.isPressed { current.insert(.back) }
+            if gamepad.leftShoulder.isPressed { current.insert(.previousTab) }
+            if gamepad.rightShoulder.isPressed { current.insert(.nextTab) }
+            return current
+        }
+    }
+
+    private let channel: FlutterMethodChannel
+    private var bindings: [ObjectIdentifier: Binding] = [:]
+
+    private var isForeground: Bool {
+        UIApplication.shared.applicationState == .active &&
+            UIApplication.shared.connectedScenes.contains { $0.activationState == .foregroundActive }
+    }
+
+    init(messenger: FlutterBinaryMessenger) {
+        channel = FlutterMethodChannel(name: "media_workspace/controller", binaryMessenger: messenger)
+        super.init()
+        let center = NotificationCenter.default
+        for name in [UIApplication.didBecomeActiveNotification, UIScene.didActivateNotification] {
+            center.addObserver(self, selector: #selector(activate), name: name, object: nil)
+        }
+        for name in [UIApplication.willResignActiveNotification, UIScene.willDeactivateNotification] {
+            center.addObserver(self, selector: #selector(deactivate), name: name, object: nil)
+        }
+        center.addObserver(self, selector: #selector(connect(_:)), name: .GCControllerDidConnect, object: nil)
+        center.addObserver(self, selector: #selector(disconnect(_:)), name: .GCControllerDidDisconnect, object: nil)
+        activate()
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        deactivate()
+    }
+
+    @objc private func activate() {
+        guard isForeground else { return }
+        GCController.controllers().forEach(attach)
+    }
+
+    @objc private func deactivate() {
+        for binding in bindings.values {
+            binding.gamepad.valueChangedHandler = nil
+        }
+        bindings.removeAll()
+    }
+
+    @objc private func connect(_ notification: Notification) {
+        guard isForeground, let controller = notification.object as? GCController else { return }
+        attach(controller)
+    }
+
+    @objc private func disconnect(_ notification: Notification) {
+        guard let controller = notification.object as? GCController else { return }
+        bindings.removeValue(forKey: ObjectIdentifier(controller))?.gamepad.valueChangedHandler = nil
+    }
+
+    private func attach(_ controller: GCController) {
+        let id = ObjectIdentifier(controller)
+        guard bindings[id] == nil, !controller.isSnapshot,
+              let gamepad = controller.extendedGamepad else { return }
+        let binding = Binding(gamepad)
+        bindings[id] = binding
+        // Main is Game Controller's default callback queue. Keep UIKit focus,
+        // input edges and Flutter delivery serialized on that queue.
+        controller.handlerQueue = .main
+        gamepad.valueChangedHandler = { [weak self, weak binding] _, _ in
+            guard let self, let binding, self.bindings[id] === binding, self.isForeground else { return }
+            let current = binding.sample()
+            let newlyPressed = current.subtracting(binding.pressed)
+            binding.pressed = current
+            for input in Input.allCases where newlyPressed.contains(input) {
+                self.channel.invokeMethod("input", arguments: input.rawValue)
+            }
+        }
+    }
+
+    private static func direction(_ pad: GCControllerDirectionPad, threshold: Float) -> Input? {
+        let x = pad.xAxis.value
+        let y = pad.yAxis.value
+        guard max(abs(x), abs(y)) >= threshold else { return nil }
+        if abs(x) >= abs(y) { return x < 0 ? .left : .right }
+        return y < 0 ? .down : .up
     }
 }
 

@@ -3094,17 +3094,36 @@ class WorkspaceController extends ChangeNotifier {
       p.join(support.path, 'shared-files', w.id, keyHash),
     );
     await directory.create(recursive: true);
-    var target = p.join(directory.path, _sharedFilename(file.key));
-    if (await File(target).exists()) {
-      if (await File(target).length() == file.bytes &&
-          await sha256File(File(target)) == file.sha256) {
-        return target;
+    final name = _sharedFilename(file.key);
+    final canonical = p.join(directory.path, name);
+    if (await _matchesSavedSharedFile(canonical, file)) return canonical;
+
+    // Recovery writes beside a damaged original. Reuse a verified recovery
+    // copy from the durable download history, including while offline.
+    for (final job in jobs.reversed) {
+      final saved = job.remoteFile;
+      if (job.direction != TransferDirection.download ||
+          job.status != TransferStatus.completed ||
+          job.providerId != w.id ||
+          job.remoteKey != file.key ||
+          saved == null ||
+          saved.providerId != w.id ||
+          saved.key != file.key ||
+          saved.bytes != file.bytes ||
+          saved.sha256 != file.sha256 ||
+          !p.equals(p.dirname(p.normalize(job.localPath)), directory.path) ||
+          p.equals(job.localPath, canonical)) {
+        continue;
       }
-      target = p.join(
-        directory.path,
-        'Restored-${const Uuid().v4()}-${_sharedFilename(file.key)}',
-      );
+      if (await _matchesSavedSharedFile(job.localPath, file)) {
+        return job.localPath;
+      }
     }
+
+    final occupied = await FileSystemEntity.type(canonical, followLinks: false);
+    final target = occupied == FileSystemEntityType.notFound
+        ? canonical
+        : p.join(directory.path, 'Restored-${const Uuid().v4()}-$name');
     final existing = jobs
         .where(
           (j) =>
@@ -3125,6 +3144,31 @@ class WorkspaceController extends ChangeNotifier {
     await transfers!.awaitCompleted([job.id]);
     await reconcileDownloads();
     return job.localPath;
+  }
+
+  Future<bool> _matchesSavedSharedFile(String path, RemoteFile expected) async {
+    final file = File(path);
+    try {
+      if (await FileSystemEntity.type(path, followLinks: false) !=
+          FileSystemEntityType.file) {
+        return false;
+      }
+      final before = await file.stat();
+      if (before.type != FileSystemEntityType.file ||
+          before.size != expected.bytes ||
+          await sha256File(file) != expected.sha256) {
+        return false;
+      }
+      final after = await file.stat();
+      return after.type == FileSystemEntityType.file &&
+          after.size == before.size &&
+          after.modified == before.modified &&
+          after.changed == before.changed &&
+          await FileSystemEntity.type(path, followLinks: false) ==
+              FileSystemEntityType.file;
+    } on FileSystemException {
+      return false;
+    }
   }
 
   Future<void> shareFile(String path) => _startFileShare(path);

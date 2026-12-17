@@ -233,6 +233,56 @@ void main() {
   );
 
   test(
+    'damaged shared copy is preserved and its verified replacement is reused after reopening offline',
+    () async {
+      final source = await project();
+      final original = await source.readAsBytes();
+      final damaged = [...original]..[0] ^= 0xff;
+      await sender.model.shareFile(source.path);
+      await sender.finishUploads();
+      await receiver.model.synchronizeLibrary();
+      final remote = receiver.model.sharedFiles.single;
+
+      final canonical = await receiver.model.downloadSharedFile(remote);
+      await File(canonical).writeAsBytes(damaged, flush: true);
+      final restored = await receiver.model.downloadSharedFile(remote);
+      expect(restored, isNot(canonical));
+      expect(await File(restored).readAsBytes(), original);
+      expect(await File(canonical).readAsBytes(), damaged);
+      final firstRestorationJobs = receiver.model.jobs.length;
+
+      expect(await receiver.model.downloadSharedFile(remote), restored);
+      expect(receiver.model.jobs.length, firstRestorationJobs);
+
+      // A completed job alone does not prove its saved bytes are still valid.
+      await File(restored).writeAsBytes(damaged, flush: true);
+      final latest = await receiver.model.downloadSharedFile(remote);
+      expect(latest, isNot(anyOf(canonical, restored)));
+      expect(await File(latest).readAsBytes(), original);
+      final latestJobs = receiver.model.jobs.length;
+
+      final receiverRoot = receiver.root;
+      await receiver.close();
+      await shared.rename(p.join(root.path, 'offline'));
+      receiver = await SharedFilesParticipant.open(
+        receiverRoot,
+        shared,
+        'receiver-workspace',
+        'Player Two',
+      );
+      expect(receiver.model.sharedIndexOffline, isTrue);
+      final cached = receiver.model.sharedFiles.single;
+      expect(await receiver.model.downloadSharedFile(cached), latest);
+      expect(receiver.model.jobs.length, latestJobs);
+      expect(await File(canonical).readAsBytes(), damaged);
+      expect(await File(restored).readAsBytes(), damaged);
+      expect(await File(latest).readAsBytes(), original);
+      expect(await source.readAsBytes(), original);
+      expectNoMediaIngestion();
+    },
+  );
+
+  test(
     'clean shared refresh clears its stale provider notice and preserves unrelated guidance',
     () async {
       await shared.rename(p.join(root.path, 'offline'));
