@@ -11,6 +11,19 @@ function Reject([scriptblock]$Action,[string]$Message) {
 $temporary=Join-Path ([IO.Path]::GetTempPath()) ('obs-ownership-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $temporary | Out-Null
 try {
+  $file = Join-Path $temporary 'fixture.dpapi'
+  $value = [guid]::NewGuid().ToString('N')
+  $encoded = ConvertFrom-SecureString (ConvertTo-SecureString $value -AsPlainText -Force)
+  foreach ($suffix in @("`r`n","`n","")) {
+    [IO.File]::WriteAllText($file, $encoded + $suffix)
+    $secure = Read-ManagedObsCredential $file
+    try {
+      $fixture = [PSCredential]::new('fixture',$secure)
+      Check ($fixture.GetNetworkCredential().Password -ceq $value) 'OBS credential round-trip failed.'
+    } finally { $secure.Dispose() }
+  }
+  [IO.File]::WriteAllText($file, $encoded + "`n00")
+  Reject { Read-ManagedObsCredential $file } 'Multiline OBS credential accepted.'
   $root=Join-Path $temporary 'managed'
   Check ((Assert-ManagedEngineRoot $root -Installing) -eq $root) 'New managed install path rejected.'
   Reject { Assert-ManagedEngineRoot $root } 'Uninstalled root adopted during launch.'
