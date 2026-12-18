@@ -1013,7 +1013,9 @@ class _WorkspaceShellState extends State<WorkspaceShell>
       rate = choice.$2;
     }
     await m.selectSource(source, selectedFormat: format, rate: rate);
-    if (Platform.isWindows && source.kind == SourceKind.captureCard) {
+    if (Platform.isWindows &&
+        !_usesIpadLayout &&
+        source.kind == SourceKind.captureCard) {
       await _chooseAudio('game');
     }
   }

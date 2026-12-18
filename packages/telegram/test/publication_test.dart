@@ -284,6 +284,61 @@ void main() {
   );
 
   const partKey = 'synthetic-recording/Part002.mp4';
+
+  test(
+    'mixed channel ignores chat, unrelated video and corrupt indexes across pages and offline',
+    () async {
+      await upload(key: partKey, metadata: await recordingFacts(video: true));
+      final original = host.cloud.messages.values.last;
+      for (var id = 90000; id < 90105; id++) {
+        host.cloud.messages[id] = {
+          ...original,
+          'id': id,
+          'content': {
+            '@type': 'messageText',
+            'text': {'text': 'hello'},
+          },
+        };
+      }
+      host.cloud.messages[90105] = {
+        ...original,
+        'id': 90105,
+        'content': {
+          ...original['content'] as Map,
+          'caption': {'text': 'holiday clip', 'entities': []},
+        },
+      };
+      final badLink = Map<String, Object?>.from(
+        jsonDecode(jsonEncode(original)) as Map,
+      )..['id'] = 90106;
+      (getCaption(badLink)['entities'].single['type'] as Map)['url'] =
+          'https://t.me/c/%FF/123';
+      host.cloud.messages[90106] = badLink;
+      await upload();
+      final index = host.cloud.messages.values.toList().reversed.elementAt(1);
+      final id = getFileId(index);
+      final raw = utf8.decode(host.cloud.bytes[id]!);
+      for (final broken in [
+        '{',
+        raw.replaceFirst('"metadata":{', '"metadata":{"overflow":1e999,'),
+      ]) {
+        expect(broken, isNot(raw));
+        host.cloud.bytes[id] = utf8.encode(broken);
+        final reader = await receiver();
+        final result = await RemoteRecordingIndex(reader).scan();
+        expect(result.destinationAvailable, isTrue);
+        expect(result.issues, isEmpty);
+        expect(result.sharedFiles, isEmpty);
+        expect(result.recordings.single.id, 'synthetic-recording');
+        final saved = RemoteIndexSnapshot.fromResult(
+          result,
+          providerId: reader.id,
+          observedUtc: DateTime.now().toUtc(),
+        );
+        expect(saved.recordings.single.segments.single.remoteFile.key, partKey);
+      }
+    },
+  );
   // Generated 16x16 solid-colour baseline JPEG, no real recording content.
   const jpeg =
       '/9j/4AAQSkZJRgABAgAAAQABAAD//gAPTGF2YzYzLjEuMTAyAP/bAEMACAQEBAQEBQUFBQUFBgYGBgYGBgYGBgYGBgcHBwgICAcHBwYGBwcICAgICQkJCAgICAkJCgoKDAwLCw4ODhERFP/EAEwAAQEAAAAAAAAAAAAAAAAAAAAGAQEBAAAAAAAAAAAAAAAAAAAFBxABAAAAAAAAAAAAAAAAAAAAABEBAAAAAAAAAAAAAAAAAAAAAP/AABEIABAAEAMBIgACEQADEQD/2gAMAwEAAhEDEQA/AJkAqn7/2Q==';

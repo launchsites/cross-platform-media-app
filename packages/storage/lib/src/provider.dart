@@ -121,6 +121,7 @@ final class ProviderFailure implements Exception {
     this.retryAfter,
     this.networkUnavailable = false,
     this.requiresAuthentication = false,
+    this.invalidListingEntry = false,
   });
   final String message;
   final bool retryable;
@@ -130,6 +131,9 @@ final class ProviderFailure implements Exception {
   /// A user/account event is needed, not a timed network retry. The queue
   /// preserves this wait without consuming its transient-failure attempt budget.
   final bool requiresAuthentication;
+
+  /// A single malformed post, independent of listing completeness or access.
+  final bool invalidListingEntry;
   @override
   String toString() => message;
 }

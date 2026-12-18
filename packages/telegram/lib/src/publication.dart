@@ -148,10 +148,7 @@ bool _isPrivateMessageLink(String link) {
       uri.userInfo.isEmpty &&
       !uri.hasQuery &&
       !uri.hasFragment &&
-      uri.pathSegments.length == 3 &&
-      uri.pathSegments.first == 'c' &&
-      RegExp(r'^[0-9]+$').hasMatch(uri.pathSegments[1]) &&
-      RegExp(r'^[0-9]+$').hasMatch(uri.pathSegments[2]);
+      RegExp(r'^/c/[0-9]+/[0-9]+$').hasMatch(uri.path);
 }
 
 Map<String, Object?> _minimalFile(Map<String, Object?> file) => {

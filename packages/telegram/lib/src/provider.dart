@@ -318,7 +318,11 @@ final class TelegramStorageProvider
           throw const FormatException();
         final envelope = Map<String, Object?>.from(raw);
         final remote = RemoteFile.fromJson(_map(envelope['file']));
-        LocalFolderProvider.validateKey(remote.key);
+        try {
+          LocalFolderProvider.validateKey(remote.key);
+        } on ProviderFailure {
+          throw const FormatException();
+        }
         final token = _token(remote.key, remote.sha256);
         if (remote.metadata.containsKey(telegramVideoPresentationKey) ||
             remote.bytes <= 0 ||
@@ -443,12 +447,14 @@ final class TelegramStorageProvider
         issues.add(
           const ProviderFailure(
             'A Telegram recording index is invalid and was excluded.',
+            invalidListingEntry: true,
           ),
         );
       } on TypeError {
         issues.add(
           const ProviderFailure(
             'A Telegram recording index has invalid field types and was excluded.',
+            invalidListingEntry: true,
           ),
         );
       } on ProviderFailure catch (e) {
@@ -1782,6 +1788,9 @@ void _jsonBounds(Object? value) {
     final current = stack.removeLast();
     if (++count > 50000 || current.depth > 32)
       throw const FormatException('Metadata exceeds supported bounds.');
+    if (current.value case final num number when !number.isFinite) {
+      throw const FormatException('Invalid metadata number.');
+    }
     if (current.value is Map) {
       for (final entry in (current.value as Map).entries) {
         if (entry.key is! String) throw const FormatException();

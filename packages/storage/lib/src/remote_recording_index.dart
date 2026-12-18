@@ -197,6 +197,14 @@ final class RemoteRecordingIndex {
     var truncated = false;
     var destinationAvailable = true;
     final stream = provider.list().handleError((Object error) {
+      // A rejected post is not an interrupted refresh. Keep the valid entries
+      // eligible for offline snapshots without hiding real provider failures.
+      if (error is ProviderFailure &&
+          error.invalidListingEntry &&
+          !error.retryable &&
+          !error.requiresAuthentication &&
+          !error.networkUnavailable)
+        return;
       // A disconnected/denied listing is not an authoritative empty folder.
       // A bounded invalid sidecar may be skipped while other entries remain
       // useful; retryable or unknown listing errors require the prior cache.
