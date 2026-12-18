@@ -15,6 +15,8 @@ import 'package:timezone/timezone.dart' as tz;
 import 'package:uuid/uuid.dart';
 import 'playback.dart';
 import 'gallery_thumbnail.dart';
+import 'gift_sender.dart';
+import 'gift_tag.dart';
 import 'package:studio_telegram/studio_telegram.dart'
     show telegramVideoThumbnail;
 import 'capture_format_choice.dart';
@@ -37,6 +39,7 @@ part 'desktop_shell.dart';
 part 'ipad_studio.dart';
 
 part 'library_gallery.dart';
+part 'gift_settings.dart';
 
 String _frameRate(double value) => (value - value.round()).abs() > .01
     ? value.toStringAsFixed(2)
@@ -137,7 +140,35 @@ class WorkspaceShell extends StatefulWidget {
   State<WorkspaceShell> createState() => _WorkspaceShellState();
 }
 
-class _WorkspaceShellState extends State<WorkspaceShell> {
+class _WorkspaceShellState extends State<WorkspaceShell>
+    with WidgetsBindingObserver {
+  Timer? _wake;
+  DateTime? _wakeAt;
+  String? _offeredGift;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        mounted &&
+        !m.loading &&
+        !m.onboardingRequired) {
+      _schedulePresent();
+    }
+  }
+
+  @override
+  void dispose() {
+    _wake?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
   int page = 0;
   String query = '';
   String? creatorFilter;
@@ -250,6 +281,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
           audioControls: Platform.isWindows ? _audioControls() : null,
         );
       }
+      if (!m.loading) _schedulePresent();
       final ipad = _usesIpadLayout;
       final wide =
           !ipad &&
@@ -1009,7 +1041,9 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
               (r.creatorId ?? r.creatorName) == creatorFilter,
         )
         .toList();
+    // Tagged presents stay in Settings. A Gallery preview would spoil the reveal.
     final sharedDocs = m.sharedFiles
+        .where((f) => GiftTag.tryParse(f.metadata['studioGift']) == null)
         .where(
           (f) =>
               query.isEmpty ||
@@ -1988,6 +2022,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
     key: const ValueKey('workspace-settings'),
     padding: const EdgeInsets.all(24),
     children: [
+      ..._giftControls(),
       Text('Make it yours', style: Theme.of(context).textTheme.headlineSmall),
       const SizedBox(height: 20),
       DropdownButtonFormField<ThemeMode>(

@@ -256,6 +256,33 @@ void main() {
     );
   }
 
+  test(
+    'gift tag survives independent channel indexing without changing the video',
+    () async {
+      final tag = {
+        'schemaVersion': 1,
+        'year': 2030,
+        'salt': 'a' * 32,
+        'recipientHash': 'b' * 64,
+      };
+      final remote = await upload(
+        metadata: {...await facts(), 'studioGift': tag},
+      );
+      final reader = await receiver();
+      final file = (await reader.list().toList()).single;
+      expect(file.metadata['studioGift'], tag);
+      expect(file.metadata, isNot(contains(telegramVideoPresentationKey)));
+      final output = File(p.join(root.path, 'present.mp4'));
+      await reader.download(
+        key: remote.key,
+        destinationPath: output.path,
+        cancellation: CancellationToken(),
+        onProgress: (_) {},
+      );
+      expect(await sha256File(output), await sha256File(source));
+    },
+  );
+
   const partKey = 'synthetic-recording/Part002.mp4';
   // Generated 16x16 solid-colour baseline JPEG, no real recording content.
   const jpeg =

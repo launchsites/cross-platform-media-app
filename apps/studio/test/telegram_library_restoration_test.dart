@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:studio_app/account_connections.dart';
+import 'package:studio_app/gift_tag.dart';
 import 'package:studio_app/application_secrets.dart';
 import 'package:studio_app/workspace_controller.dart';
 import 'package:studio_database/studio_database.dart';
@@ -59,6 +60,7 @@ void main() {
         host.responseOverride = (request) => request['@type'] == 'getMe'
             ? {
                 '@type': 'user',
+                'id': 1234,
                 'first_name': '  Taylor  ',
                 'last_name': 'Private',
               }
@@ -123,6 +125,87 @@ void main() {
           expect(provider.checks, 2);
           expect(model.jobs, isEmpty);
           expect(await sha256File(original), expected.sha256);
+
+          // Check both the targeted and the bystander account. The alias
+          // must not affect eligibility. The native player is replaced here.
+          final video = await File(
+            p.join(root.path, 'greeting.mp4'),
+          ).writeAsString('synthetic payload');
+          final tag = GiftTag.forRecipient(
+            telegramUserId: firstScanPending ? 1234 : 4321,
+            year: 2026,
+          );
+          await local.upload(
+            sourcePath: video.path,
+            key: 'shared-files/greeting/greeting.mp4',
+            cancellation: CancellationToken(),
+            onProgress: (_) {},
+            metadata: {
+              'schemaVersion': 1,
+              'kind': 'sharedFile',
+              'displayName': 'greeting.mp4',
+              'studioGift': tag.toJson(),
+            },
+          );
+          await model.synchronizeLibrary();
+          expect(model.jobs, isEmpty);
+          expect(model.preparedGift, isNull);
+          expect(model.sharedFiles, hasLength(2));
+          if (!firstScanPending) {
+            expect(model.availableGift, isNull);
+          } else {
+            final gift = model.availableGift!;
+            expect(gift.name, 'Taylor');
+            await model.prepareGift(gift);
+            expect(model.preparedGift?.file.sha256, gift.file.sha256);
+            var calls = 0;
+            Future<bool> play(String path, String name) async {
+              expect(name, 'Taylor');
+              expect(await sha256File(File(path)), gift.file.sha256);
+              calls++;
+              return true;
+            }
+
+            final early = DateTime(2026, 12, 25, 5, 59, 59);
+            final day = DateTime(2026, 12, 25, 6);
+            await model.showGift(
+              preview: false,
+              present: play,
+              clock: () => early,
+            );
+            expect(calls, 0);
+            await model.showGift(
+              preview: true,
+              present: play,
+              clock: () => early,
+            );
+            expect(calls, 1);
+            expect(model.giftOpened, isFalse);
+            await model.showGift(
+              preview: false,
+              present: (_, _) async => false,
+              clock: () => day,
+            );
+            expect(model.giftOpened, isFalse);
+            await model.showGift(
+              preview: false,
+              present: play,
+              clock: () => day,
+            );
+            expect(model.giftOpened, isTrue);
+            await model.showGift(
+              preview: false,
+              present: play,
+              clock: () => day,
+            );
+            expect(calls, 2);
+            await model.showGift(
+              preview: true,
+              present: play,
+              clock: () => day,
+            );
+            expect(calls, 3);
+          }
         } finally {
           if (!opening.isCompleted) opening.complete(host);
           if (!provider.release.isCompleted) provider.release.complete();

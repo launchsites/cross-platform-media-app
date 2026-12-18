@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'editing_progress.dart';
 import 'export_sessions.dart';
 import 'gallery_thumbnail_queue.dart';
+import 'gift_tag.dart';
 import 'managed_sandbox_paths.dart';
 import 'account_connections.dart';
 import 'application_secrets.dart';
@@ -36,6 +37,7 @@ part 'overlay_controls.dart';
 part 'editing_requests.dart';
 part 'editing_recovery_app.dart';
 part 'file_share_recovery.dart';
+part 'gift_library.dart';
 
 class WorkspaceController extends ChangeNotifier {
   static bool _timezoneInitialized = false;
@@ -172,6 +174,12 @@ class WorkspaceController extends ChangeNotifier {
   String _overlayAccountSignature = '';
   bool _telegramAccountReady = false;
   int _profileGeneration = 0;
+  ({int id, String name, TelegramAccount account})? _giftProfile;
+  bool _giftWorking = false;
+  void _setGiftWorking(bool value) {
+    _giftWorking = value;
+    if (!_shuttingDown) notifyListeners();
+  }
 
   // Preserve deliberate aliases, including ones chosen before automatic names.
   bool get _usesAutomaticName {
@@ -185,7 +193,6 @@ class WorkspaceController extends ChangeNotifier {
     TelegramAccount account,
     int generation,
   ) async {
-    if (!_usesAutomaticName) return;
     Map<String, Object?> user;
     try {
       user = await account.request(
@@ -201,7 +208,6 @@ class WorkspaceController extends ChangeNotifier {
         generation != _profileGeneration ||
         !identical(connections?.telegram, account) ||
         !account.ready ||
-        !_usesAutomaticName ||
         user['@type'] != 'user') {
       return;
     }
@@ -214,13 +220,19 @@ class WorkspaceController extends ChangeNotifier {
         )
         .trim();
     if (name.isEmpty || name.length > 80) return;
-    _saveCreator(name, automatic: true);
+    final id = user['id'];
+    if (id is int && id > 0) {
+      _giftProfile = (id: id, name: name, account: account);
+      notifyListeners();
+    }
+    if (_usesAutomaticName) _saveCreator(name, automatic: true);
   }
 
   void _notifyOverlays() => notifyListeners();
   void _connectionsChanged() {
     final ready = connections?.telegram?.ready == true;
     if (!_shuttingDown && ready != _telegramAccountReady) {
+      _giftProfile = null;
       final generation = ++_profileGeneration;
       if (ready) {
         _track(_readTelegramName(connections!.telegram!, generation));
@@ -3326,7 +3338,9 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   Future<void> shareFile(String path) => _startFileShare(path);
-  Future<void> _startFileShare(String path, {String? resumeId}) {
+  Future<void> shareGift(String path, GiftTag tag) =>
+      _startFileShare(path, gift: tag);
+  Future<void> _startFileShare(String path, {String? resumeId, GiftTag? gift}) {
     if (_shuttingDown) {
       throw StateError('Open the app again before sharing this file.');
     }
@@ -3334,7 +3348,7 @@ class WorkspaceController extends ChangeNotifier {
       throw StateError('Finish preparing the current shared file first.');
     }
     late final Future<void> work;
-    work = _shareFile(path, resumeId: resumeId).whenComplete(() {
+    work = _shareFile(path, resumeId: resumeId, gift: gift).whenComplete(() {
       _fileShareWork = null;
       _interruptSharedVideoPreparation();
     });
@@ -3342,8 +3356,19 @@ class WorkspaceController extends ChangeNotifier {
     return work;
   }
 
-  Future<void> _shareFile(String path, {String? resumeId}) async {
+  Future<void> _shareFile(
+    String path, {
+    String? resumeId,
+    GiftTag? gift,
+  }) async {
     final w = workspace!;
+    final sender = connections?.telegram;
+    if (gift != null &&
+        (w.storageProviderId != 'telegram' ||
+            sender?.ready != true ||
+            p.extension(path).toLowerCase() != '.mp4')) {
+      throw StateError('Choose an MP4 and connect to your Telegram channel.');
+    }
     if (!sharingConfigured(w)) {
       throw StateError('Choose a workspace folder in Settings first.');
     }
@@ -3374,6 +3399,11 @@ class WorkspaceController extends ChangeNotifier {
     }
     final maximum = _providerFor(w).capabilities.maximumFileBytes;
     if (maximum != null && await File(path).length() > maximum) {
+      if (gift != null) {
+        throw StateError(
+          'Choose a smaller video that fits in one Telegram post.',
+        );
+      }
       if (!{
         '.mp4',
         '.mov',
@@ -3569,6 +3599,14 @@ class WorkspaceController extends ChangeNotifier {
         'The sharing destination changed. Choose the file again.',
       );
     }
+    if (gift != null &&
+        (presentation == null ||
+            !identical(connections?.telegram, sender) ||
+            sender?.ready != true)) {
+      throw StateError(
+        'Wait until recording stops and choose a playable H.264 MP4 with AAC audio.',
+      );
+    }
     transfers!.enqueueUpload(
       providerId: w.id,
       sourcePath: path,
@@ -3579,6 +3617,7 @@ class WorkspaceController extends ChangeNotifier {
         'displayName': displayName,
         'creatorName': creatorName,
         if (identity != null) 'creatorId': identity!.participantId,
+        if (gift != null) 'studioGift': gift.toJson(),
         if (presentation != null)
           telegramVideoPresentationKey: presentation.toJson(),
       },
