@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -120,7 +121,11 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       final database = StudioDatabase.open(':memory:');
       addTearDown(database.close);
+      // The Windows host also builds the recording-folder row in Settings.
+      final root = Directory.systemTemp.createTempSync('studio-setup-');
+      addTearDown(() => root.deleteSync(recursive: true));
       final model = _SetupController()
+        ..support = root
         ..loading = false
         ..database = database
         ..recorder = (RecordingController(UnsupportedRecordingEngine())
