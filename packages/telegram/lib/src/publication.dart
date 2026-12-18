@@ -161,7 +161,8 @@ Map<String, Object?> _minimalFile(Map<String, Object?> file) => {
 };
 
 final class _LinkedMedia {
-  const _LinkedMedia(this.messageId, this.kind, this.file);
+  const _LinkedMedia(this.messageId, this.kind, this.file, this.preview);
+  final Uint8List? preview;
   final int messageId;
   final String kind;
   final Map<String, Object?> file;

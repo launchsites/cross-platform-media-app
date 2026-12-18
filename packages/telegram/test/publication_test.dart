@@ -257,6 +257,85 @@ void main() {
   }
 
   const partKey = 'synthetic-recording/Part002.mp4';
+  // Generated 16x16 solid-colour baseline JPEG, no real recording content.
+  const jpeg =
+      '/9j/4AAQSkZJRgABAgAAAQABAAD//gAPTGF2YzYzLjEuMTAyAP/bAEMACAQEBAQEBQUFBQUFBgYGBgYGBgYGBgYGBgcHBwgICAcHBwYGBwcICAgICQkJCAgICAkJCgoKDAwLCw4ODhERFP/EAEwAAQEAAAAAAAAAAAAAAAAAAAAGAQEBAAAAAAAAAAAAAAAAAAAFBxABAAAAAAAAAAAAAAAAAAAAABEBAAAAAAAAAAAAAAAAAAAAAP/AABEIABAAEAMBIgACEQADEQD/2gAMAwEAAhEDEQA/AJkAqn7/2Q==';
+  const preview = {
+    '@type': 'minithumbnail',
+    'width': 16,
+    'height': 16,
+    'data': jpeg,
+  };
+
+  for (final version in [1, 2]) {
+    for (final video in [false, true]) {
+      test(
+        'v$version video=$video: gallery gets only a transient inline JPEG without fetching the part',
+        () async {
+          await upload(
+            target: provider(version: version),
+            key: partKey,
+            metadata: await recordingFacts(video: video),
+          );
+          final media = host.cloud.messages.values.singleWhere(
+            (m) => (getMedia(m)['file_name'] as String).endsWith('.mp4'),
+          );
+          final mediaId = getFileId(media);
+          getMedia(media)['minithumbnail'] = preview;
+          late TestTdHost peer;
+          final reader = await receiver(configure: (value) => peer = value);
+          final result = await RemoteRecordingIndex(reader).scan();
+          final file = result.recordings.single.segments.single.remoteFile;
+          final thumbnail = telegramVideoThumbnail(file);
+          expect(thumbnail, base64Decode(jpeg));
+          expect(() => thumbnail![0] = 0, throwsUnsupportedError);
+          expect(jsonEncode(file.toJson()), isNot(contains(jpeg)));
+          expect(
+            telegramVideoThumbnail(RemoteFile.fromJson(file.toJson())),
+            isNull,
+          );
+          expect(
+            peer.requests.where(
+              (r) => r['@type'] == 'downloadFile' && r['file_id'] == mediaId,
+            ),
+            isEmpty,
+          );
+          getMedia(media).remove('minithumbnail');
+          expect(
+            telegramVideoThumbnail((await reader.list().toList()).single),
+            isNull,
+          );
+        },
+      );
+    }
+  }
+
+  test(
+    'broken or oversized miniatures leave the recording available without a preview',
+    () async {
+      await upload(key: partKey, metadata: await recordingFacts(video: true));
+      final media = getMedia(host.cloud.messages.values.last);
+      final reader = await receiver();
+      for (final invalid in [
+        {...preview, 'data': '%%%'},
+        {...preview, 'data': 'a' * 9000},
+        {
+          ...preview,
+          'data': base64Encode([0xff, 0xd8, 0xff, 0xd9]),
+        },
+        {...preview, 'width': 17},
+        {...preview, 'height': 99999},
+        {...preview, 'height': '16'},
+        {...preview, 'data': base64Encode(base64Decode(jpeg)..[4] = 255)},
+      ]) {
+        media['minithumbnail'] = invalid;
+        final file = (await reader.list().toList()).single;
+        expect(file.key, partKey);
+        expect(telegramVideoThumbnail(file), isNull);
+      }
+    },
+  );
+
   for (final supported in [true, false]) {
     test(
       'automatic segment uses probed video or original document (supported: $supported)',

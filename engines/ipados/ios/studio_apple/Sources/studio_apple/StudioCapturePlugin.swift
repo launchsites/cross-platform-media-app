@@ -25,6 +25,7 @@ public final class StudioCapturePlugin: NSObject, FlutterPlugin, FlutterStreamHa
     private var recoveryOperationId: String?
     private var recoveryTask: Task<Void, Never>?
     private var validationTasks: [String: Task<Void, Never>] = [:]
+    private var thumbnailInFlight = false
     private var folderPickerResult: FlutterResult?
     private var streamDestinationId: String?
     private let streamAuthorization = NativeOAuthSession()
@@ -343,15 +344,25 @@ public final class StudioCapturePlugin: NSObject, FlutterPlugin, FlutterStreamHa
             guard let path = args["path"] as? String else {
                 result(FlutterError(code: "arguments", message: "Choose a video to preview.", details: nil)); return
             }
+            guard !thumbnailInFlight else {
+                result(nil)
+                return
+            }
+            thumbnailInFlight = true
             Task {
                 do {
                     let metadata = try await NativeThumbnails.generate(path: path,
-                        timeSeconds: (args["timeSeconds"] as? NSNumber)?.doubleValue ?? 0,
-                        maxWidth: args["maxWidth"] as? Int ?? 640)
-                    DispatchQueue.main.async { result(metadata) }
+                        timeSeconds: (args["timeSeconds"] as? NSNumber)?.doubleValue ?? 2,
+                        maxWidth: args["maxWidth"] as? Int ?? 640,
+                        cacheOnly: args["cacheOnly"] as? Bool ?? false)
+                    DispatchQueue.main.async {
+                        self.thumbnailInFlight = false
+                        result(metadata)
+                    }
                 } catch {
                     DispatchQueue.main.async {
-                        result(FlutterError(code: "thumbnail", message: error.localizedDescription, details: nil))
+                        self.thumbnailInFlight = false
+                        result(FlutterError(code: "thumbnail", message: "The video preview is unavailable.", details: nil))
                     }
                 }
             }

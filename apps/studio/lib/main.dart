@@ -14,6 +14,9 @@ import 'package:studio_storage/studio_storage.dart';
 import 'package:timezone/timezone.dart' as tz;
 import 'package:uuid/uuid.dart';
 import 'playback.dart';
+import 'gallery_thumbnail.dart';
+import 'package:studio_telegram/studio_telegram.dart'
+    show telegramVideoThumbnail;
 import 'capture_format_choice.dart';
 import 'capture_preview.dart';
 import 'connections_page.dart';
@@ -1342,7 +1345,13 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
               fileDescription: _bytes(clip.bytes),
               status: 'Shared footage',
               remote: true,
-              thumbnail: m.sharedThumbnail(clip),
+              loadLocalThumbnail: () => m.sharedThumbnail(clip),
+              localThumbnailKey: (
+                clip,
+                m.sharedPreviewRevision(clip),
+                m.recording || m.broadcastHealth.active,
+              ),
+              previewFile: clip,
               selected: selectedClips.containsKey(clip.key),
               onSelected: (value) => setState(() {
                 if (value) {
@@ -1411,7 +1420,17 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
           recording.captureComplete &&
           recording.status == 'completed',
       shared: shared,
-      thumbnail: m.thumbnailFor(recording),
+      previewFile: shared
+          ? _sharedRecording(recording.id)?.segments.firstOrNull?.remoteFile
+          : null,
+      loadLocalThumbnail: () => m.thumbnailFor(recording),
+      localThumbnailKey: (
+        recording.id,
+        segments.firstOrNull?.sha256,
+        segments.length,
+        parts.saved,
+        m.recording || m.broadcastHealth.active,
+      ),
       selected: selected.contains(recording.id),
       onSelected: (value) => _selectGalleryRecording(recording.id, value),
       actionLabel: 'Recording details',
@@ -1423,6 +1442,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
   Widget _remoteRecordingCard(RemoteRecording recording) => _GalleryCard(
     key: ValueKey('library-shared-${recording.id}'),
     title: recording.displayTitle,
+    previewFile: recording.segments.firstOrNull?.remoteFile,
     creatorName: recording.creatorName,
     creatorKey: recording.creatorId ?? recording.creatorName,
     time: _galleryTime(recording.startUtc),

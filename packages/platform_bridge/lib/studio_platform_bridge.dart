@@ -98,13 +98,18 @@ class AppleRecordingEngine
       (throw StateError('The native exporter returned no output.'));
   static Future<void> cancelEditingExport(String operationId) => channel
       .invokeMethod<void>('cancelEditingExport', {'operationId': operationId});
-  static Future<String> thumbnail(String path) async {
+  static Future<String?> thumbnail(
+    String path, {
+    Duration position = const Duration(seconds: 2),
+    bool cacheOnly = false,
+  }) async {
     final result = await channel.invokeMapMethod<String, dynamic>('thumbnail', {
       'path': path,
       'maxWidth': 640,
+      'timeSeconds': position.inMicroseconds / Duration.microsecondsPerSecond,
+      'cacheOnly': cacheOnly,
     });
-    return result?['path'] as String? ??
-        (throw StateError('Thumbnail is unavailable.'));
+    return result?['path'] as String?;
   }
 
   static Future<Map<String, dynamic>> recoverEditingExports(

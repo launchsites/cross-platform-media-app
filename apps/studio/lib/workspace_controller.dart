@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'editing_progress.dart';
 import 'export_sessions.dart';
+import 'gallery_thumbnail_queue.dart';
 import 'managed_sandbox_paths.dart';
 import 'account_connections.dart';
 import 'application_secrets.dart';
@@ -374,6 +375,9 @@ class WorkspaceController extends ChangeNotifier {
   bool _queueRebuilding = false;
   String workspaceSettingKey(String prefix, String id) =>
       '$prefix.${sha256.convert(utf8.encode(id))}';
+  final _previewRevisions = <(String, String), String>{};
+  String? sharedPreviewRevision(RemoteFile file) =>
+      _previewRevisions[(file.providerId, file.key)];
   String importMarker(String id) =>
       'imported.${sha256.convert(utf8.encode(id))}';
   String importErrorMarker(String id) =>
@@ -2939,6 +2943,7 @@ class WorkspaceController extends ChangeNotifier {
             remote.key.startsWith('shared-files/'))) {
       RemoteRecordingIndex.parseSharedFile(remote, providerId: job.providerId);
       database!.writeSetting(importMarker(job.id), true);
+      _previewRevisions[(remote.providerId, remote.key)] = job.id;
       notice = 'Shared file downloaded.';
       return;
     }
@@ -3581,13 +3586,28 @@ class WorkspaceController extends ChangeNotifier {
     notifyListeners();
   }
 
-  final Map<String, Future<String?>> _thumbnails = {};
-  Future<void> _thumbnailWork = Future.value();
-  Future<String?> thumbnailFor(RecordingRecord recording) {
-    if (_shuttingDown) return Future.value(null);
-    final parts = database!.segments(recording.id);
-    if (parts.isEmpty) return Future.value(null);
-    return _thumbnail(recording.id, parts.first.path, parts.first.sha256);
+  final _thumbnailQueue = GalleryThumbnailQueue();
+
+  Future<String?> thumbnailFor(RecordingRecord recording) async {
+    if (_shuttingDown) return null;
+    final parts = database?.segments(recording.id) ?? const <SegmentRecord>[];
+    for (final part in parts) {
+      if (_shuttingDown) return null;
+      if (await FileSystemEntity.type(part.path, followLinks: false) !=
+          FileSystemEntityType.file) {
+        continue;
+      }
+      return _thumbnail(
+        recording.id,
+        part.path,
+        part.sha256,
+        expectedBytes: part.sizeBytes,
+        footageDuration: Duration(
+          microseconds: part.endOffsetUs - part.startOffsetUs,
+        ),
+      );
+    }
+    return null;
   }
 
   Future<String?> sharedThumbnail(RemoteFile file) async {
@@ -3612,43 +3632,86 @@ class WorkspaceController extends ChangeNotifier {
     return _thumbnail('shared:$hash:${file.sha256}', source.path, hash);
   }
 
-  Future<String?> _thumbnail(String key, String source, String digest) {
-    return _thumbnails.putIfAbsent(key, () {
-      final result = Completer<String?>();
-      _thumbnailWork = _thumbnailWork.then((_) async {
-        try {
-          if (recording || broadcastHealth.active) {
-            result.complete(null);
-            _thumbnails.remove(key);
-            return;
-          }
-          if (Platform.isIOS) {
-            result.complete(await AppleRecordingEngine.thumbnail(source));
-            return;
-          }
-          final path = p.join(support.path, 'thumbnails', '$digest.png');
-          if (await File(path).exists()) {
-            result.complete(path);
-            return;
-          }
-          final value =
-              await MediaThumbnailer(
-                MediaToolchain(
-                  ffmpegPath: ffmpegPath,
-                  ffprobePath: ffprobePath,
-                ),
-              ).create(
-                sourcePath: source,
-                destinationPath: path,
-                position: Duration.zero,
-                cancellation: _mediaCancellation,
-              );
-          result.complete(value.path);
-        } catch (_) {
-          result.complete(null);
-        }
-      });
-      return result.future;
+  Future<String?> _thumbnail(
+    String key,
+    String source,
+    String digest, {
+    int? expectedBytes,
+    Duration? footageDuration,
+  }) async {
+    if (_shuttingDown) return null;
+    final file = File(source);
+    final FileStat stat;
+    try {
+      if (await FileSystemEntity.type(source, followLinks: false) !=
+          FileSystemEntityType.file) {
+        return null;
+      }
+      stat = await file.stat();
+    } on FileSystemException {
+      return null;
+    }
+    if (_shuttingDown ||
+        stat.type != FileSystemEntityType.file ||
+        stat.size < 1 ||
+        (expectedBytes != null && stat.size != expectedBytes)) {
+      return null;
+    }
+
+    const preferredTime = Duration(seconds: 2);
+    final time = footageDuration != null && footageDuration <= preferredTime
+        ? Duration.zero
+        : preferredTime;
+    final cacheId = sha256
+        .convert(
+          utf8.encode(
+            jsonEncode([
+              key,
+              digest,
+              source,
+              stat.size,
+              stat.modified.microsecondsSinceEpoch,
+              stat.changed.microsecondsSinceEpoch,
+              time.inMicroseconds,
+            ]),
+          ),
+        )
+        .toString();
+    return _thumbnailQueue.run(cacheId, () async {
+      if (_shuttingDown) return null;
+      final latest = await file.stat();
+      if (latest.type != FileSystemEntityType.file ||
+          latest.size != stat.size ||
+          latest.modified != stat.modified ||
+          latest.changed != stat.changed) {
+        return null;
+      }
+      final capturesActive = recording || broadcastHealth.active;
+      if (Platform.isIOS) {
+        return AppleRecordingEngine.thumbnail(
+          source,
+          position: time,
+          cacheOnly: capturesActive,
+        ).timeout(const Duration(seconds: 12));
+      }
+      final path = p.join(support.path, 'thumbnails-v2', '$cacheId.png');
+      if (await FileSystemEntity.type(path, followLinks: false) ==
+          FileSystemEntityType.file) {
+        return path;
+      }
+      if (_shuttingDown || recording || broadcastHealth.active) return null;
+      return MediaThumbnailer(
+        MediaToolchain(
+          ffmpegPath: ffmpegPath,
+          ffprobePath: ffprobePath,
+          timeout: const Duration(seconds: 5),
+        ),
+      ).createPreview(
+        sourcePath: source,
+        destinationPath: path,
+        position: time,
+        cancellation: _mediaCancellation,
+      );
     });
   }
 
@@ -3773,7 +3836,6 @@ class WorkspaceController extends ChangeNotifier {
         'removed.${sha256.convert(utf8.encode(id))}',
         true,
       );
-      _thumbnails.remove(id);
       notice =
           'Local footage removed. Shared files and recording metadata were kept.';
     } finally {
@@ -4539,7 +4601,7 @@ class WorkspaceController extends ChangeNotifier {
       /* Cancellation retains the original file. */
     }
     await _pendingSegments;
-    await _thumbnailWork;
+    await _thumbnailQueue.close();
     await _overlayFeeds?.close();
     _overlayFeeds = null;
     await broadcast?.dispose();

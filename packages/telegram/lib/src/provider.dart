@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
@@ -13,6 +14,7 @@ import 'download_path.dart';
 import 'video_presentation.dart';
 
 part 'publication.dart';
+part 'thumbnail.dart';
 
 typedef TelegramSegmentProbe =
     Future<TelegramVideoPresentation?> Function(
@@ -203,7 +205,7 @@ final class TelegramStorageProvider
       List<RemoteFile> v2Details,
     })
   >
-  _scan([CancellationToken? cancellation]) async {
+  _scan([CancellationToken? cancellation, _ThumbnailBudget? previews]) async {
     await checkAvailable();
     final files = <String, _Reference>{}, conflicted = <String>{};
     final issues = <ProviderFailure>[];
@@ -216,6 +218,7 @@ final class TelegramStorageProvider
       RemoteFile remote,
       Map<String, Object?> file,
       _MediaAssociation association,
+      Uint8List? preview,
     ) {
       if (conflicted.contains(remote.key)) return;
       final old = files[remote.key];
@@ -245,6 +248,9 @@ final class TelegramStorageProvider
         _minimalFile(file),
         association,
       );
+      if (preview != null && remote.key.toLowerCase().endsWith('.mp4')) {
+        _videoPreviews[files[remote.key]!.remote] = preview;
+      }
     }
 
     await for (final message in _history(cancellation)) {
@@ -260,6 +266,7 @@ final class TelegramStorageProvider
           _number(message['id']),
           _map(message['content'])['@type'] as String,
           _minimalFile(document.file),
+          previews?.read(message),
         );
         final group = linked[linkedCaption];
         if (group == null) {
@@ -431,7 +438,7 @@ final class TelegramStorageProvider
           link: null,
           publicationId: null,
           caption: _caption(actual),
-        ));
+        ), previews?.read(actual));
       } on FormatException {
         issues.add(
           const ProviderFailure(
@@ -486,7 +493,7 @@ final class TelegramStorageProvider
         link: link,
         publicationId: index.publicationId,
         caption: index.mediaCaption,
-      ));
+      ), media.preview);
     }
     return (
       files: files,
@@ -510,7 +517,9 @@ final class TelegramStorageProvider
       onCancel: cancellation.cancel,
       onListen: () async {
         try {
-          final result = await _guard(() => _scan(cancellation));
+          final result = await _guard(
+            () => _scan(cancellation, _ThumbnailBudget()),
+          );
           for (final issue in result.issues) {
             stream.addError(issue);
           }

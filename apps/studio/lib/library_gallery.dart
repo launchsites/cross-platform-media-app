@@ -172,7 +172,9 @@ class _GalleryCard extends StatelessWidget {
     required this.actionIcon,
     required this.onActivate,
     this.duration,
-    this.thumbnail,
+    this.loadLocalThumbnail,
+    this.localThumbnailKey,
+    this.previewFile,
     this.ready = false,
     this.shared = false,
     this.remote = false,
@@ -180,7 +182,9 @@ class _GalleryCard extends StatelessWidget {
 
   final String title, creatorName, creatorKey, time, fileDescription, status;
   final String? duration;
-  final Future<String?>? thumbnail;
+  final Future<String?> Function()? loadLocalThumbnail;
+  final Object? localThumbnailKey;
+  final RemoteFile? previewFile;
   final bool selected, ready, shared, remote;
   final ValueChanged<bool> onSelected;
   final String actionLabel;
@@ -229,21 +233,13 @@ class _GalleryCard extends StatelessWidget {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  FutureBuilder<String?>(
-                    future: thumbnail,
-                    builder: (context, snapshot) {
-                      final path = snapshot.data;
-                      if (path == null) {
-                        return _fallback(scheme, creatorColor);
-                      }
-                      return Image.file(
-                        File(path),
-                        fit: BoxFit.cover,
-                        excludeFromSemantics: true,
-                        errorBuilder: (_, _, _) =>
-                            _fallback(scheme, creatorColor),
-                      );
-                    },
+                  GalleryThumbnail(
+                    key: ValueKey((localThumbnailKey, previewFile)),
+                    load: loadLocalThumbnail,
+                    preview: previewFile == null
+                        ? null
+                        : () => telegramVideoThumbnail(previewFile!),
+                    fallback: _fallback(scheme, creatorColor),
                   ),
                   Semantics(
                     label: ipad ? actionLabel : null,
