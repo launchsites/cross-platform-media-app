@@ -239,6 +239,7 @@ final class RecordingRecord {
     required this.creatorName,
     required this.sourceName,
     required this.startUtc,
+    this.title,
     this.endUtc,
     this.status = 'recording',
     this.width = 1920,
@@ -261,6 +262,12 @@ final class RecordingRecord {
     _identifier(workspaceId, 'workspace identifier');
     _label(creatorName, 'creator');
     _label(sourceName, 'source');
+    if (title != null) {
+      _label(title!, 'recording name');
+      if (title!.codeUnits.any((c) => c < 32 || c == 127)) {
+        throw const FormatException('Invalid recording name.');
+      }
+    }
     _utc(startUtc);
     if (creatorId != null) _uuid(creatorId!);
     if (deviceId != null) _uuid(deviceId!);
@@ -297,7 +304,8 @@ final class RecordingRecord {
       );
   }
   final String id, workspaceId, creatorName, sourceName, status, videoCodec;
-  final String? creatorId, deviceId;
+  final String? creatorId, deviceId, title;
+  String get displayTitle => title ?? sourceName;
   final DateTime startUtc;
   final DateTime? endUtc;
   final int width, height;
@@ -309,6 +317,7 @@ final class RecordingRecord {
   final int? expectedSegmentCount;
   final bool captureComplete;
   Map<String, Object?> get mediaMetadata => {
+    if (title != null) 'title': title,
     'creatorId': creatorId,
     'deviceId': deviceId,
     'videoCodec': videoCodec,
@@ -339,6 +348,7 @@ final class RecordingRecord {
       workspaceId: m['workspaceId'] as String,
       creatorName: m['creatorName'] as String,
       sourceName: m['sourceName'] as String,
+      title: m['title'] as String?,
       startUtc: _metadataTime(m['startUtc']),
       endUtc: m['endUtc'] == null ? null : _metadataTime(m['endUtc']),
       status: m['status'] as String? ?? 'interrupted',
@@ -361,6 +371,7 @@ final class RecordingRecord {
     );
   }
   RecordingRecord copyWith({
+    String? title,
     DateTime? startUtc,
     DateTime? endUtc,
     String? status,
@@ -381,6 +392,7 @@ final class RecordingRecord {
     workspaceId: workspaceId,
     creatorName: creatorName,
     sourceName: sourceName,
+    title: title ?? this.title,
     startUtc: startUtc ?? this.startUtc,
     endUtc: endUtc ?? this.endUtc,
     status: status ?? this.status,
@@ -775,9 +787,35 @@ final class StudioDatabase {
     );
   }
 
-  void beginRecording(RecordingRecord value) {
+  void beginRecording(RecordingRecord value, {DateTime? defaultTitleDate}) {
     if (value.status != 'recording' || value.endUtc != null)
       throw ArgumentError('New recording must be active.');
+    if (defaultTitleDate == null || value.title != null) {
+      _insertActiveRecording(value);
+      return;
+    }
+    const weekdays = [
+      'Monday',
+      'Tuesday',
+      'Wednesday',
+      'Thursday',
+      'Friday',
+      'Saturday',
+      'Sunday',
+    ];
+    final date =
+        '${defaultTitleDate.year}-${defaultTitleDate.month}-${defaultTitleDate.day}';
+    final key =
+        'recordingDay.${sha256.convert(utf8.encode('${value.workspaceId}/$date'))}';
+    _transaction(() {
+      final number = (readSetting(key) as int? ?? 0) + 1;
+      final day = weekdays[defaultTitleDate.weekday - 1];
+      _insertActiveRecording(value.copyWith(title: '$day recording $number'));
+      writeSetting(key, number);
+    });
+  }
+
+  void _insertActiveRecording(RecordingRecord value) {
     _db.execute(
       '''INSERT INTO recordings(id,workspace_id,creator_name,source_name,start_utc,end_utc,status,width,height,fps,media_json)
       VALUES(?,?,?,?,?,?,?,?,?,?,?)''',
@@ -815,6 +853,18 @@ final class StudioDatabase {
     return rows.isEmpty ? null : _recording(rows.first);
   }
 
+  void renameRecording(String id, String name) {
+    _transaction(() {
+      final item = recording(id);
+      if (item == null) throw StateError('Recording not found.');
+      final updated = item.copyWith(title: name.trim());
+      _db.execute('UPDATE recordings SET media_json=? WHERE id=?', [
+        jsonEncode(updated.mediaMetadata),
+        id,
+      ]);
+    });
+  }
+
   List<RecordingRecord> recordings({
     String? workspaceId,
     String? query,
@@ -832,9 +882,9 @@ final class StudioDatabase {
     }
     if (query != null && query.trim().isNotEmpty) {
       clauses.add(
-        "(instr(lower(source_name),lower(?))>0 OR instr(lower(creator_name),lower(?))>0)",
+        "(instr(lower(source_name),lower(?))>0 OR instr(lower(creator_name),lower(?))>0 OR instr(lower(json_extract(media_json,'\$.title')),lower(?))>0)",
       );
-      args.addAll([query, query]);
+      args.addAll([query, query, query]);
     }
     return _db
         .select(
@@ -935,7 +985,10 @@ final class StudioDatabase {
           : previousEnd != null && previousEnd.isAfter(mediaEnd)
           ? previousEnd
           : mediaEnd;
-      if (item.status == 'failed' || item.status == 'interrupted') {
+      // A declared final count may arrive before the middle export.
+      // Don't log a successful recovery while the gap is still open.
+      if ((!item.captureComplete || authoritativeComplete) &&
+          (item.status == 'failed' || item.status == 'interrupted')) {
         final key = _incidentKey(id);
         if (readSetting(key) == null) {
           writeSetting(key, {
@@ -1582,6 +1635,7 @@ final class StudioDatabase {
             'Manifest final count conflicts with existing metadata.',
           );
         final merged = item.copyWith(
+          title: existing.title,
           creatorId: existing.creatorId,
           deviceId: existing.deviceId,
           videoCodec: item.videoCodec == 'unknown'

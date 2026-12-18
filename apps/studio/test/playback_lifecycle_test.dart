@@ -141,13 +141,101 @@ void main() {
       await _settle(tester, () => players.last.disposals == 1);
     },
   );
+
+  testWidgets('the player reports preparation and serializes Play taps', (
+    tester,
+  ) async {
+    final prepared = Completer<String?>();
+    final playAcknowledged = Completer<void>();
+    var preparations = 0;
+    var currentAtPrepare = false;
+    _Player? player;
+    await _mount(
+      tester,
+      [PlaybackPart(first.path, const Duration(hours: 2))],
+      (file) {
+        final pending = _Player(file)..playAcknowledgement = playAcknowledged;
+        player = pending;
+        return pending;
+      },
+      prepare: (isCurrent) {
+        currentAtPrepare = isCurrent();
+        preparations++;
+        return prepared.future;
+      },
+    );
+    expect(find.text('Checking recording parts…'), findsOneWidget);
+    expect(player, isNull);
+    prepared.complete(null);
+    await _settle(
+      tester,
+      () =>
+          _ready(tester) ||
+          find.byTooltip('Try playback again').evaluate().isNotEmpty,
+    );
+    expect(
+      player,
+      isNotNull,
+      reason: 'Preparation must finish and open the saved file.',
+    );
+    expect(_ready(tester), isTrue);
+    final playButton = find.byWidgetPredicate(
+      (widget) => widget is IconButton && widget.tooltip == 'Play',
+    );
+    final play = tester.widget<IconButton>(playButton).onPressed!;
+    play();
+    play();
+    await tester.pump();
+    expect(player!.plays, 1);
+    expect(tester.widget<IconButton>(playButton).onPressed, isNull);
+    playAcknowledged.complete();
+    await _settle(tester, () => find.byTooltip('Pause').evaluate().isNotEmpty);
+    expect(preparations, 1);
+    expect(currentAtPrepare, isTrue);
+  });
+
+  testWidgets('seeking cannot jump over a part removed after opening', (
+    tester,
+  ) async {
+    final third = await File(
+      p.join(root.path, 'third.mp4'),
+    ).writeAsBytes([7, 8]);
+    final players = <_Player>[];
+    await _mount(
+      tester,
+      [
+        for (final file in [first, second, third])
+          PlaybackPart(file.path, const Duration(seconds: 5)),
+      ],
+      (file) {
+        final player = _Player(file, duration: const Duration(seconds: 5));
+        players.add(player);
+        return player;
+      },
+    );
+    await _settle(tester, () => _ready(tester));
+    await second.delete();
+    tester.widget<Slider>(find.byType(Slider)).onChanged!(12000);
+    await _settle(
+      tester,
+      () => find.textContaining('Part 2 is missing.').evaluate().isNotEmpty,
+    );
+    expect(players, hasLength(1));
+    expect(_ready(tester), isFalse);
+    await second.writeAsBytes([4, 5, 6]);
+    await tester.tap(find.byTooltip('Try playback again'));
+    await _settle(tester, () => players.length == 2 && _ready(tester));
+    expect(players.last.dataSource, contains('third.mp4'));
+    expect(players.last.value.position, const Duration(seconds: 2));
+  });
 }
 
 Future<void> _mount(
   WidgetTester tester,
   List<PlaybackPart> parts,
-  VideoPlayerController Function(File) factory,
-) async {
+  VideoPlayerController Function(File) factory, {
+  Future<String?> Function(bool Function())? prepare,
+}) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(390, 844);
   addTearDown(tester.view.resetPhysicalSize);
@@ -162,6 +250,7 @@ Future<void> _mount(
         title: 'Shared gameplay recording',
         parts: parts,
         controllerFactory: factory,
+        prepare: prepare,
       ),
     ),
   );
@@ -187,7 +276,7 @@ final class _Player extends VideoPlayerController {
   _Player(super.file, {this.duration = const Duration(hours: 2)})
     : super.file();
   final Duration duration;
-  Completer<void>? initialization;
+  Completer<void>? initialization, playAcknowledgement;
   bool failInitialize = false, failSeek = false, failPlay = false;
   int initializations = 0, disposals = 0, plays = 0, seeks = 0;
   @override
@@ -212,6 +301,7 @@ final class _Player extends VideoPlayerController {
   @override
   Future<void> play() async {
     plays++;
+    await playAcknowledgement?.future;
     if (failPlay) throw StateError('TEST_ONLY_PRIVATE_DETAIL');
     value = value.copyWith(isPlaying: true);
   }

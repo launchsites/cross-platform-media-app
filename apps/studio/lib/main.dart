@@ -139,6 +139,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
   String query = '';
   String? creatorFilter;
   bool exporting = false;
+  bool _galleryDetailsOpen = false, _galleryPlayerOpen = false;
   final selected = <String>{};
   final selectedClips = <String, RemoteFile>{};
   void _clearSelection() {
@@ -170,6 +171,39 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
         );
       }
     }
+  }
+
+  Future<String?> _chooseRecordingName(RecordingRecord recording) {
+    if (!mounted) return Future.value();
+    var title = recording.displayTitle;
+    return showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Name recording'),
+        content: TextFormField(
+          initialValue: title,
+          maxLength: 512,
+          textInputAction: TextInputAction.done,
+          onChanged: (value) => title = value,
+          onFieldSubmitted: (value) =>
+              Navigator.pop(dialogContext, value.trim()),
+          decoration: const InputDecoration(
+            labelText: 'Recording name',
+            counterText: '',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, title.trim()),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -351,7 +385,11 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                                   showDecemberAccent: _showsDecemberAccents,
                                   feedback: _workspaceFeedback(embedded: true),
                                   start: () => run(m.start),
-                                  stop: () => run(m.stop),
+                                  stop: () => run(
+                                    () => m.stopAndNameRecording(
+                                      _chooseRecordingName,
+                                    ),
+                                  ),
                                   chooseSource: () => run(_chooseSource),
                                   reconnect: () => run(m.prepareEquipment),
                                   chooseQuality: () => run(_chooseQuality),
@@ -672,7 +710,9 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                     onPressed: m.busy
                         ? null
                         : m.recording
-                        ? () => run(m.stop)
+                        ? () => run(
+                            () => m.stopAndNameRecording(_chooseRecordingName),
+                          )
                         : m.canRecord
                         ? () => run(m.start)
                         : null,
@@ -956,9 +996,9 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
         .where(
           (r) =>
               query.isEmpty ||
-              '${r.sourceName} ${r.creatorName}'.toLowerCase().contains(
-                query.toLowerCase(),
-              ),
+              '${r.displayTitle} ${r.sourceName} ${r.creatorName}'
+                  .toLowerCase()
+                  .contains(query.toLowerCase()),
         )
         .where(
           (r) =>
@@ -1005,6 +1045,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
       ...sharedByDay.keys,
       ...clipsByDay.keys,
     }.toList()..sort((a, b) => b.compareTo(a));
+    final empty = dates.isEmpty && sharedDocs.isEmpty;
     return Column(
       children: [
         Padding(
@@ -1057,13 +1098,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                     onPressed: m.indexing
                         ? null
                         : () => run(m.synchronizeLibrary),
-                    icon: m.indexing
-                        ? const SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.refresh_rounded),
+                    icon: const Icon(Icons.refresh_rounded),
                   ),
                   if (!_usesIpadLayout)
                     IconButton(
@@ -1102,6 +1137,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
             padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
             child: Text(m.sharedLibraryStatus),
           ),
+        if (m.indexing && !empty) const _GalleryLoading(refreshing: true),
         if (selected.isNotEmpty || selectedClips.isNotEmpty)
           Padding(
             padding: const EdgeInsets.fromLTRB(24, 4, 24, 8),
@@ -1134,7 +1170,9 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
             ),
           ),
         Expanded(
-          child: dates.isEmpty && sharedDocs.isEmpty
+          child: empty && m.indexing
+              ? _scrollableEmpty(const _GalleryLoading(refreshing: false))
+              : empty
               ? _scrollableEmpty(
                   const EmptyState(
                     icon: Icons.video_library_outlined,
@@ -1344,15 +1382,20 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
       0,
       (sum, segment) => sum + segment.sizeBytes,
     );
-    final missing = segments.any((segment) => !File(segment.path).existsSync());
-    final status = missing
-        ? (m.localCopyRemoved(recording.id)
-              ? 'Not on this device'
-              : 'Local files missing')
-        : recording.status;
+    final parts = _inspectGalleryParts(
+      segments,
+      expectedCount:
+          recording.expectedSegmentCount ??
+          (shared
+              ? _sharedRecording(recording.id)?.expectedSegmentCount
+              : null),
+    );
+    final status = m.localCopyRemoved(recording.id)
+        ? 'Not on this device'
+        : parts.problem ?? recording.status;
     return _GalleryCard(
       key: ValueKey('library-local-${recording.id}'),
-      title: recording.sourceName,
+      title: recording.displayTitle,
       creatorName: recording.creatorName,
       creatorKey: recording.creatorId ?? recording.creatorName,
       time: _galleryTime(recording.startUtc),
@@ -1362,10 +1405,9 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
       fileDescription:
           '${recording.width} × ${recording.height} · ${_frameRate(recording.fps)} FPS'
           '${segments.isEmpty ? '' : ' · ${_bytes(bytes)}'}',
-      status: segments.isEmpty ? 'Finalising or needs recovery' : status,
+      status: status,
       ready:
-          !missing &&
-          segments.isNotEmpty &&
+          parts.problem == null &&
           recording.captureComplete &&
           recording.status == 'completed',
       shared: shared,
@@ -1380,7 +1422,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
 
   Widget _remoteRecordingCard(RemoteRecording recording) => _GalleryCard(
     key: ValueKey('library-shared-${recording.id}'),
-    title: recording.sourceName,
+    title: recording.displayTitle,
     creatorName: recording.creatorName,
     creatorKey: recording.creatorId ?? recording.creatorName,
     time: _galleryTime(recording.startUtc),
@@ -1388,23 +1430,43 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
         ? _duration(recording.duration)
         : null,
     fileDescription: _bytes(recording.sizeBytes),
-    status: recording.isComplete ? 'Shared footage' : 'Sharing incomplete',
+    status: recording.hasGaps
+        ? recording.missingSegmentSequences.isEmpty
+              ? 'Shared footage has a gap'
+              : _missingGalleryParts([
+                  for (final sequence in recording.missingSegmentSequences.take(
+                    3,
+                  ))
+                    sequence + 1,
+                ], count: recording.missingSegmentSequences.length)
+        : recording.isComplete
+        ? 'Shared footage'
+        : 'Sharing incomplete',
     remote: true,
     selected: selected.contains(recording.id),
     onSelected: (value) => _selectGalleryRecording(recording.id, value),
-    actionLabel: 'Download missing footage',
+    actionLabel: recording.hasGaps
+        ? 'Waiting for missing parts'
+        : 'Download missing footage',
     actionIcon: Icons.download_outlined,
-    onActivate: () => run(() => m.downloadRecording(recording)),
+    onActivate: recording.hasGaps
+        ? null
+        : () => run(() => m.downloadRecording(recording)),
   );
 
-  void _details(RecordingRecord r) {
+  RemoteRecording? _sharedRecording(String id) =>
+      m.remoteRecordings.where((recording) => recording.id == id).firstOrNull;
+
+  Future<void> _details(RecordingRecord r) async {
+    if (_galleryDetailsOpen || _galleryPlayerOpen) return;
     final segments = m.database!.segments(r.id);
-    final localAvailable =
-        segments.isNotEmpty && segments.every((s) => File(s.path).existsSync());
-    final shared = m.remoteRecordings
-        .where((s) => s.id == r.id && s.isComplete)
-        .firstOrNull;
-    showModalBottomSheet<void>(
+    final shared = _sharedRecording(r.id);
+    final local = _inspectGalleryParts(
+      segments,
+      expectedCount: r.expectedSegmentCount ?? shared?.expectedSegmentCount,
+    );
+    _galleryDetailsOpen = true;
+    await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
@@ -1417,7 +1479,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  r.sourceName,
+                  r.displayTitle,
                   style: Theme.of(context).textTheme.headlineSmall,
                 ),
                 const SizedBox(height: 8),
@@ -1448,8 +1510,13 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                 ),
                 const SizedBox(height: 16),
                 Text(
-                  '${segments.length} indexed parts · ${localAvailable ? 'saved on this device' : 'not on this device'}',
+                  '${local.saved} of ${local.expected} parts saved on this device',
                 ),
+                if (local.problem case final problem?) Text(problem),
+                if (local.problem == null && !r.captureComplete)
+                  const Text(
+                    'Only the saved portion of this recording is available.',
+                  ),
                 const SizedBox(height: 20),
                 TextFormField(
                   initialValue: (m.timingAdjustmentMilliseconds(r.id) / 1000)
@@ -1472,18 +1539,24 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                   }),
                 ),
                 const SizedBox(height: 20),
-                if (localAvailable)
+                if (local.problem == null)
                   FilledButton.icon(
-                    onPressed: m.recording ? null : () => run(() => _play(r)),
+                    onPressed: m.recording || m.broadcastHealth.active
+                        ? null
+                        : () => run(() => _play(r)),
                     icon: const Icon(Icons.play_arrow),
-                    label: const Text('Play recording'),
+                    label: Text(
+                      r.captureComplete
+                          ? 'Play recording'
+                          : 'Play saved footage',
+                    ),
                   ),
-                if (!localAvailable && shared != null)
+                if (local.problem != null && shared?.isComplete == true)
                   FilledButton.icon(
                     icon: const Icon(Icons.download),
                     label: const Text('Download footage'),
                     onPressed: () => run(() async {
-                      await m.downloadRecording(shared);
+                      await m.downloadRecording(shared!);
                       if (c.mounted) Navigator.pop(c);
                       if (mounted) {
                         ScaffoldMessenger.of(context).showSnackBar(
@@ -1551,44 +1624,51 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
           ),
         ),
       ),
-    );
+    ).whenComplete(() => _galleryDetailsOpen = false);
   }
 
   Future<void> _play(RecordingRecord recording) async {
+    if (_galleryPlayerOpen) return;
     if (m.recording || m.broadcastHealth.active) {
       throw StateError(
         'Finish recording and streaming before playing saved footage.',
       );
     }
-    final segments = m.database!.segments(recording.id);
-    if (segments.isEmpty) throw StateError('This recording is still saving.');
-    for (final segment in segments) {
-      if (!await File(segment.path).exists() ||
-          await sha256File(File(segment.path)) != segment.sha256) {
-        throw StateError(
-          'Some footage is missing. Download it again from the library.',
-        );
-      }
-      if (Platform.isIOS) await AppleRecordingEngine.validateFile(segment.path);
+    final current = m.database!.recording(recording.id);
+    if (current == null) {
+      throw StateError('This recording is no longer in the Gallery.');
     }
-    if (!mounted) return;
-    await Navigator.push(
-      context,
-      MaterialPageRoute<void>(
-        builder: (_) => PlaybackPage(
-          title: recording.sourceName,
-          parts: [
-            for (final segment in segments)
-              PlaybackPart(
-                segment.path,
-                Duration(
-                  microseconds: segment.endOffsetUs - segment.startOffsetUs,
-                ),
-              ),
-          ],
-        ),
-      ),
+    final segments = m.database!.segments(current.id);
+    final local = _inspectGalleryParts(
+      segments,
+      expectedCount:
+          current.expectedSegmentCount ??
+          _sharedRecording(current.id)?.expectedSegmentCount,
     );
+    if (local.problem case final problem?) throw StateError(problem);
+    _galleryPlayerOpen = true;
+    try {
+      await Navigator.push<void>(
+        context,
+        MaterialPageRoute<void>(
+          builder: (_) => PlaybackPage(
+            title: current.displayTitle,
+            prepare: (isCurrent) => _verifyGalleryPlayback(segments, isCurrent),
+            parts: [
+              for (final segment in segments)
+                PlaybackPart(
+                  segment.path,
+                  Duration(
+                    microseconds: segment.endOffsetUs - segment.startOffsetUs,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      );
+    } finally {
+      _galleryPlayerOpen = false;
+    }
   }
 
   Future<void> _exportSelection() async {

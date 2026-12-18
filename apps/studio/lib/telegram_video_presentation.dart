@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:studio_media/studio_media.dart';
 import 'package:studio_platform_bridge/studio_platform_bridge.dart';
+import 'package:studio_storage/studio_storage.dart';
 import 'package:studio_telegram/studio_telegram.dart';
 import 'package:uuid/uuid.dart';
 
@@ -33,6 +34,37 @@ final class TelegramVideoInspector {
   Future<TelegramVideoPresentation?> inspect(
     String path, {
     MediaCancellation? cancellation,
+  }) => _inspect(path, cancellation: cancellation);
+
+  /// Called on demand by the upload queue, independently of capture state.
+  /// The provider has already hashed the closed segment and matched its row.
+  Future<TelegramVideoPresentation?> inspectSegment(
+    String path,
+    String verifiedSha256,
+    CancellationToken transfer,
+  ) async {
+    transfer.throwIfCancelled();
+    final cancellation = MediaCancellation();
+    unawaited(transfer.whenCancelled.then((_) => cancellation.cancel()));
+    try {
+      return await _inspect(
+        path,
+        cancellation: cancellation,
+        segmentDigest: verifiedSha256,
+      );
+    } on MediaCancelled {
+      transfer.throwIfCancelled();
+      return null;
+    } on PlatformException {
+      // Optional native preview support can be unavailable during capture.
+      return null;
+    }
+  }
+
+  Future<TelegramVideoPresentation?> _inspect(
+    String path, {
+    MediaCancellation? cancellation,
+    String? segmentDigest,
   }) async {
     cancellation?.throwIfCancelled();
     final file = File(path);
@@ -49,13 +81,17 @@ final class TelegramVideoInspector {
             null) {
       return null;
     }
-    final digest = await _digest(file, cancellation);
+    final digest = segmentDigest ?? await _digest(file, cancellation);
+    // OBS records a mix plus isolated AAC tracks. Keep the entire recording.
+    // Imported shares retain the existing single-track policy.
+    final maximumAudioTracks = segmentDigest == null ? 1 : 8;
     try {
-      if (await const Mp4ContainerProbe().inspect(
-            file,
-            cancellation: cancellation,
-          ) ==
-          null) {
+      if (segmentDigest == null &&
+          await const Mp4ContainerProbe().inspect(
+                file,
+                cancellation: cancellation,
+              ) ==
+              null) {
         return null;
       }
       late final int width, height;
@@ -71,7 +107,7 @@ final class TelegramVideoInspector {
               info['identityVideoGeometry'] != true ||
               audioCount is! int ||
               audioCount < 0 ||
-              audioCount > 1 ||
+              audioCount > maximumAudioTracks ||
               (audioCount > 0 && info['audioCodec'] != 'aac') ||
               info['width'] is! int ||
               info['height'] is! int ||
@@ -92,7 +128,7 @@ final class TelegramVideoInspector {
           ).inspect(path, fullDecode: false, cancellation: cancellation);
           if (info.video.length != 1 ||
               info.video.single.codec != 'h264' ||
-              info.audio.length > 1 ||
+              info.audio.length > maximumAudioTracks ||
               info.audio.any((s) => s.codec != 'aac')) {
             return null;
           }

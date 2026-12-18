@@ -37,6 +37,7 @@ void main() {
   TelegramStorageProvider provider({
     int budget = 16 * 1024 * 1024,
     int version = 2,
+    TelegramSegmentProbe? probe,
   }) => TelegramStorageProvider(
     id: 'sender',
     account: account,
@@ -44,6 +45,7 @@ void main() {
     workDirectory: Directory(p.join(root.path, 'work')),
     maximumScanBytes: budget,
     newPublicationVersion: version,
+    segmentProbe: probe,
   );
   Future<Map<String, Object?>> facts({
     bool video = true,
@@ -255,6 +257,77 @@ void main() {
   }
 
   const partKey = 'synthetic-recording/Part002.mp4';
+  for (final supported in [true, false]) {
+    test(
+      'automatic segment uses probed video or original document (supported: $supported)',
+      () async {
+        final metadata = await recordingFacts();
+        var probes = 0;
+        final sender = provider(
+          probe: (path, digest, cancellation) async {
+            probes++;
+            expect(path, source.path);
+            expect(digest, await sha256File(source));
+            if (!supported) return null;
+            return TelegramVideoPresentation(
+              sourceBytes: await source.length(),
+              sourceSha256: digest,
+              width: 320,
+              height: 240,
+              durationSeconds: 3,
+            );
+          },
+        );
+        await upload(target: sender, key: partKey, metadata: metadata);
+        await upload(target: sender, key: partKey, metadata: metadata);
+        expect(probes, 1);
+        expect(sends(), hasLength(2));
+        final input = sends().last['input_message_content'] as Map;
+        expect(
+          input['@type'],
+          supported ? 'inputMessageVideo' : 'inputMessageDocument',
+        );
+        if (supported) {
+          expect(input['video'], containsPair('width', 320));
+          expect(input['video'], containsPair('height', 240));
+          expect(input['video'], containsPair('duration', 3));
+        }
+        final reader = await receiver();
+        final listed = (await reader.list().toList()).single;
+        expect(listed.key, partKey);
+        expect(listed.metadata, metadata);
+        final output = File(p.join(root.path, 'part.mp4'));
+        await reader.download(
+          key: partKey,
+          destinationPath: output.path,
+          cancellation: CancellationToken(),
+          onProgress: (_) {},
+        );
+        expect(await output.readAsBytes(), await source.readAsBytes());
+      },
+    );
+  }
+
+  test(
+    'mismatched automatic video probe cannot publish even an index',
+    () async {
+      final sender = provider(
+        probe: (path, digest, cancellation) async => TelegramVideoPresentation(
+          sourceBytes: await source.length(),
+          sourceSha256: '0' * 64,
+          width: 64,
+          height: 48,
+          durationSeconds: 1,
+        ),
+      );
+      await expectLater(
+        upload(target: sender, key: partKey, metadata: await recordingFacts()),
+        throwsA(isA<ProviderFailure>()),
+      );
+      expect(sends(), isEmpty);
+    },
+  );
+
   for (final video in [false, true]) {
     test(
       'new recording ${video ? 'video' : 'document'} links the exact Unicode creator and part time',

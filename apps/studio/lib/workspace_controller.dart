@@ -826,7 +826,20 @@ class WorkspaceController extends ChangeNotifier {
       if (chatId == null || connections == null) {
         throw UnsupportedError('Reconnect this workspace’s Telegram account.');
       }
-      return connections!.telegramProvider(value.id, chatId);
+      return connections!.telegramProvider(
+        value.id,
+        chatId,
+        segmentProbe: (path, digest, cancellation) {
+          final tools = MediaToolchain(
+            ffmpegPath: ffmpegPath,
+            ffprobePath: ffprobePath,
+          );
+          final inspector =
+              telegramVideoInspectorFactory?.call(tools) ??
+              TelegramVideoInspector(tools: tools);
+          return inspector.inspectSegment(path, digest, cancellation);
+        },
+      );
     }
     if (value.storageProviderId == 'nativeFolder') {
       if (!Platform.isIOS) {
@@ -1787,6 +1800,9 @@ class WorkspaceController extends ChangeNotifier {
           'Media tools are missing. Complete the Windows installation before recording.',
         );
       }
+      final startUtc = DateTime.now().toUtc();
+      final location =
+          tz.timeZoneDatabase.locations[workspace!.timeZone] ?? tz.UTC;
       database!.beginRecording(
         RecordingRecord(
           id: id,
@@ -1795,11 +1811,12 @@ class WorkspaceController extends ChangeNotifier {
           creatorId: identity?.participantId,
           deviceId: identity?.deviceId,
           sourceName: source.name,
-          startUtc: DateTime.now().toUtc(),
+          startUtc: startUtc,
           width: format?.width ?? 1920,
           height: format?.height ?? 1080,
           fps: fps ?? 60,
         ),
+        defaultTitleDate: tz.TZDateTime.from(startUtc, location),
       );
       database!.writeSetting('sharing.$id', {
         'autoShare': workspace!.autoShare,
@@ -1843,13 +1860,13 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> stop() async {
     if (busy) return;
+    final id = activeRecordingId;
     busy = true;
     notifyListeners();
     try {
       await recorder!.stop();
       // Native finalisation may complete after Stop returns; segment events keep
       // their recording association until a later start. No success claim yet.
-      final id = activeRecordingId;
       if (id != null) {
         final current = database!.recording(id);
         if (current != null &&
@@ -1876,6 +1893,33 @@ class WorkspaceController extends ChangeNotifier {
     } finally {
       busy = false;
       notifyListeners();
+    }
+  }
+
+  final Set<String> _recordingsAwaitingTitle = {};
+  Future<void> stopAndNameRecording(
+    Future<String?> Function(RecordingRecord) chooseTitle,
+  ) async {
+    if (busy) return;
+    final id = activeRecordingId;
+    if (id != null && !_recordingsAwaitingTitle.add(id)) return;
+    try {
+      await stop();
+      if (id == null || phase != CapturePhase.ready || _shuttingDown) return;
+      final recording = database!.recording(id);
+      if (recording == null) return;
+      final title = (await chooseTitle(recording))?.trim();
+      if (!_shuttingDown &&
+          title != null &&
+          title.isNotEmpty &&
+          title != recording.displayTitle) {
+        database!.renameRecording(recording.id, title);
+        notifyListeners();
+      }
+    } finally {
+      if (id != null && _recordingsAwaitingTitle.remove(id) && !_shuttingDown) {
+        await _queueFinalManifests();
+      }
     }
   }
 
@@ -2461,7 +2505,10 @@ class WorkspaceController extends ChangeNotifier {
   Future<void> _queueFinalManifests() async {
     if (_queueRebuilding || _shuttingDown) return;
     for (final record in database!.recordings()) {
-      if (localCopyRemoved(record.id) ||
+      // Ready parts can share while naming is open. The final manifest gets
+      // the chosen name once, without replacing an existing upload.
+      if (_recordingsAwaitingTitle.contains(record.id) ||
+          localCopyRemoved(record.id) ||
           database!.readSetting(
                 'captureIncident.${sha256.convert(utf8.encode(record.id))}',
               ) !=
@@ -2904,8 +2951,13 @@ class WorkspaceController extends ChangeNotifier {
     final rawRecord = Map<String, Object?>.from(
       remote.metadata['recording'] as Map,
     );
+    final indexed = remoteRecordings
+        .where((r) => r.id == parsed.id && r.isComplete)
+        .firstOrNull;
     final record = RecordingRecord.fromJson({
       ...rawRecord,
+      if (workspace?.id == job.providerId && indexed?.title != null)
+        'title': indexed!.title,
       'workspaceId': w.id,
       'status': 'recording',
       'endUtc': null,
@@ -2964,9 +3016,6 @@ class WorkspaceController extends ChangeNotifier {
         ),
       );
     }
-    final indexed = remoteRecordings
-        .where((r) => r.id == record.id && r.isComplete)
-        .firstOrNull;
     if (indexed != null) {
       database!.markCaptureComplete(
         record.id,

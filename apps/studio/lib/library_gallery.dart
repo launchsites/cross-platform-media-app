@@ -1,5 +1,117 @@
 part of 'main.dart';
 
+({int saved, int expected, String? problem}) _inspectGalleryParts(
+  List<SegmentRecord> parts, {
+  required int? expectedCount,
+}) {
+  final examples = <int>[];
+  var missing = 0, saved = 0, next = 0, endOffsetUs = 0;
+  int? discontinuity;
+  void noteMissing(int first, int last) {
+    if (last < first) return;
+    missing += last - first + 1;
+    for (var part = first; examples.length < 3 && part <= last; part++) {
+      examples.add(part);
+    }
+  }
+
+  for (final part in parts) {
+    noteMissing(next + 1, part.sequence);
+    next = part.sequence + 1;
+    // Use the same timestamp precision as recordingMediaComplete.
+    if ((part.startOffsetUs - endOffsetUs).abs() > 2000) {
+      discontinuity ??= next;
+    }
+    endOffsetUs = part.endOffsetUs;
+    if (FileSystemEntity.typeSync(part.path, followLinks: false) ==
+        FileSystemEntityType.file) {
+      saved++;
+    } else {
+      noteMissing(next, next);
+    }
+  }
+  final expected = math.max(next, expectedCount ?? 0);
+  noteMissing(next + 1, expected);
+  final problem = missing > 0
+      ? _missingGalleryParts(examples, count: missing)
+      : discontinuity != null
+      ? 'Recording timestamps are discontinuous before part $discontinuity.'
+      : parts.isEmpty
+      ? 'No playable parts are saved on this device.'
+      : null;
+  return (saved: saved, expected: expected, problem: problem);
+}
+
+String _missingGalleryParts(List<int> parts, {required int count}) {
+  if (count == 1) return 'Part ${parts.single} is missing.';
+  if (count == 2) return 'Parts ${parts.join(' and ')} are missing.';
+  if (count == 3) {
+    return 'Parts ${parts.take(2).join(', ')} and ${parts.last} are missing.';
+  }
+  return '$count parts are missing, including ${parts.join(', ')}.';
+}
+
+Future<String?> _verifyGalleryPlayback(
+  List<SegmentRecord> segments,
+  bool Function() isCurrent,
+) async {
+  for (final segment in segments) {
+    if (!isCurrent()) return null;
+    final part = segment.sequence + 1;
+    final file = File(segment.path);
+    try {
+      if (await FileSystemEntity.type(file.path, followLinks: false) !=
+          FileSystemEntityType.file) {
+        return 'Part $part is missing. Return to Gallery to check for a shared copy.';
+      }
+      if (await file.length() != segment.sizeBytes ||
+          await sha256File(file) != segment.sha256) {
+        return 'Part $part failed its integrity check. Return to Gallery to check for a shared copy.';
+      }
+      if (isCurrent() && Platform.isIOS) {
+        await AppleRecordingEngine.validateFile(file.path);
+      }
+    } catch (_) {
+      return 'Part $part could not be checked for playback. Your saved footage has been kept.';
+    }
+  }
+  return null;
+}
+
+class _GalleryLoading extends StatelessWidget {
+  const _GalleryLoading({required this.refreshing});
+  final bool refreshing;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    liveRegion: true,
+    child: Center(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 12,
+          runSpacing: 8,
+          children: [
+            const ExcludeSemantics(
+              child: SizedBox.square(
+                dimension: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            ),
+            Text(
+              refreshing
+                  ? 'Refreshing shared recordings…'
+                  : 'Loading shared recordings…',
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
 /// Keeps whole cards in reach at large text sizes and only builds visible rows.
 class _GalleryGrid extends StatelessWidget {
   const _GalleryGrid({required this.itemCount, required this.itemBuilder});
@@ -73,7 +185,7 @@ class _GalleryCard extends StatelessWidget {
   final ValueChanged<bool> onSelected;
   final String actionLabel;
   final IconData actionIcon;
-  final VoidCallback onActivate;
+  final VoidCallback? onActivate;
 
   static const _creatorColors = [
     Color(0xff7962aa),

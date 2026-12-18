@@ -9,12 +9,20 @@ import 'package:studio_storage/studio_storage.dart';
 
 import 'account.dart';
 import 'cache_path.dart';
+import 'download_path.dart';
 import 'video_presentation.dart';
 
 part 'publication.dart';
 
+typedef TelegramSegmentProbe =
+    Future<TelegramVideoPresentation?> Function(
+      String path,
+      String verifiedSha256,
+      CancellationToken cancellation,
+    );
+
 /// Ordinary personal-account documents in one explicitly selected private
-/// channel. Original bytes are never silently transcoded. New explicit shares
+/// channel. Original bytes are never silently transcoded. New shares and recording segments
 /// with locally probed, hash-bound video facts may use video presentation.
 /// Companion JSON documents are readable metadata, never proprietary chunks.
 final class TelegramStorageProvider
@@ -24,6 +32,7 @@ final class TelegramStorageProvider
     required this.account,
     required this.chatId,
     required this.workDirectory,
+    this.segmentProbe,
     this.maximumHistoryMessages = 20000,
     this.operationTimeout = const Duration(hours: 12),
     this.maximumScanBytes = 16 * 1024 * 1024,
@@ -51,6 +60,7 @@ final class TelegramStorageProvider
   /// Distributor rollout choice; an existing durable plan/journal always wins.
   final int newPublicationVersion;
   final Directory workDirectory;
+  final TelegramSegmentProbe? segmentProbe;
   final Duration operationTimeout;
   static const maximumFileBytes = 1800000000;
   @override
@@ -675,6 +685,25 @@ final class TelegramStorageProvider
             'An incomplete publication already exists on another device. Finish it there; no duplicate was sent.',
             retryable: true,
           );
+        // Probe only a new, hash-bound recording on the transfer worker.
+        // A durable plan always owns the media type, even after an upgrade.
+        final probe = segmentProbe;
+        if (plan == null &&
+            video == null &&
+            probe != null &&
+            segmentBound &&
+            metadata['recording'] is Map &&
+            key.toLowerCase().endsWith('.mp4')) {
+          cancellation.throwIfCancelled();
+          video = await probe(sourcePath, digest, cancellation);
+          cancellation.throwIfCancelled();
+          if (video != null &&
+              (video.sourceBytes != bytes || video.sourceSha256 != digest)) {
+            throw const ProviderFailure(
+              'The recording changed during the video check. Original files were kept.',
+            );
+          }
+        }
         final publication =
             plan ??
             await _newPublication(key, bytes, digest, publicMetadata, video);
@@ -1570,18 +1599,10 @@ final class TelegramStorageProvider
       throw const ProviderFailure(
         'This recording was removed or is no longer accessible in Telegram.',
       );
-    final target = File(destinationPath);
-    if (!p.isAbsolute(destinationPath))
-      throw const ProviderFailure('Choose a local download destination.');
-    var ancestor = target.path;
-    while (p.dirname(ancestor) != ancestor) {
-      if (FileSystemEntity.typeSync(ancestor, followLinks: false) ==
-          FileSystemEntityType.link)
-        throw const ProviderFailure(
-          'The download destination must not contain symbolic links.',
-        );
-      ancestor = p.dirname(ancestor);
-    }
+    final target = await checkedTelegramDownloadTarget(
+      destinationPath,
+      isIOS: Platform.isIOS,
+    );
     await target.parent.create(recursive: true);
     final canonicalParent = await target.parent.resolveSymbolicLinks();
     final ownership = p.join(canonicalParent, p.basename(target.path));

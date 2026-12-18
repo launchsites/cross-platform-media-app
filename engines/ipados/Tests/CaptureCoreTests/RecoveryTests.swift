@@ -3,6 +3,14 @@ import XCTest
 @testable import CaptureCore
 
 final class RecoveryTests: XCTestCase {
+    func testPassthroughRoundingAtFiveMinuteJoin() {
+        let expected = 600.0333333333333 - 300.0316666666667
+        XCTAssertFalse(FragmentStore.coversAudio(start: 0, end: 300, expected: expected, finalPart: false))
+        XCTAssertTrue(FragmentStore.coversAudio(start: 0, end: 300, expected: expected, finalPart: false, exported: true))
+        XCTAssertFalse(FragmentStore.coversAudio(start: 0, end: 299.999, expected: expected, finalPart: false, exported: true))
+        XCTAssertFalse(FragmentStore.coversAudio(start: 0.001, end: expected, expected: expected, finalPart: false, exported: true))
+    }
+
     func testUSBStopTailDoesNotRelaxInternalJoinsOrMissingAudio() {
         // 1080p30 UGREEN sample on iPad A16 as reported by AVFoundation.
         let duration = 83.145

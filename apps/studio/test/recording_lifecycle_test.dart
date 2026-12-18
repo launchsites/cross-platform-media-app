@@ -187,6 +187,44 @@ void main() {
   );
 
   test(
+    'stop publishes the chosen title without replacing the ready part',
+    () async {
+      await model.start();
+      final id = model.activeRecordingId!;
+      final defaultTitle = model.database!.recording(id)!.displayTitle;
+      expect(defaultTitle, endsWith(' recording 1'));
+      await publishCurrentPart();
+      final part = model.database!.segments(id).single;
+      await model.stopAndNameRecording((recording) async {
+        expect(recording.id, id);
+        expect(recording.displayTitle, defaultTitle);
+        expect(model.jobs.any((job) => job.id == 'manifest-$id'), isFalse);
+        return '  Final round  ';
+      });
+      expect(model.database!.recordings(query: 'final round').single.id, id);
+      await waitForManifest(id);
+      final remote = (await RemoteRecordingIndex(
+        LocalFolderProvider(id: 'another-participant', root: shared),
+      ).scan()).recordings.single;
+      expect(remote.displayTitle, 'Final round');
+      expect(remote.segments.single.sha256, part.sha256);
+    },
+  );
+
+  test('cancelling the post-stop title keeps the saved default', () async {
+    await model.start();
+    final id = model.activeRecordingId!;
+    final defaultTitle = model.database!.recording(id)!.displayTitle;
+    await publishCurrentPart();
+    await model.stopAndNameRecording((recording) async {
+      expect(recording.displayTitle, defaultTitle);
+      return null;
+    });
+    expect(model.database!.recording(id)!.displayTitle, defaultTitle);
+    await waitForManifest(id);
+  });
+
+  test(
     'stale capture-start event cannot retimestamp a newer active recording',
     () async {
       await model.start();

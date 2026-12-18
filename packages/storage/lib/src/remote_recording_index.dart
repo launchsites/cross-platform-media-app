@@ -30,6 +30,7 @@ final class RemoteRecording {
     required this.fps,
     required this.segments,
     required this.hasGaps,
+    this.title,
     this.creatorId,
     this.deviceId,
     this.captureComplete = false,
@@ -39,7 +40,8 @@ final class RemoteRecording {
     this.missingSegmentSequences = const [],
   });
   final String id, creatorName, sourceName;
-  final String? creatorId, deviceId;
+  final String? creatorId, deviceId, title;
+  String get displayTitle => title ?? sourceName;
   final bool captureComplete, isComplete;
   final int? expectedSegmentCount, finalEndOffsetUs;
   final List<int> missingSegmentSequences;
@@ -108,6 +110,7 @@ final class RemoteRecordingIndex {
       id: entry.id,
       creatorName: entry.creatorName,
       sourceName: entry.sourceName,
+      title: entry.title,
       creatorId: entry.creatorId,
       deviceId: entry.deviceId,
       startUtc: entry.startUtc,
@@ -394,6 +397,7 @@ final class RemoteRecordingIndex {
           id: id,
           creatorName: manifest?.creatorName ?? entry!.creatorName,
           sourceName: manifest?.sourceName ?? entry!.sourceName,
+          title: manifest?.title ?? entry?.title,
           creatorId: manifest?.creatorId ?? entry?.creatorId,
           deviceId: manifest?.deviceId ?? entry?.deviceId,
           startUtc: start,
@@ -446,11 +450,12 @@ final class _Entry {
     required this.height,
     required this.fps,
     required this.segment,
+    this.title,
     this.creatorId,
     this.deviceId,
   });
   final String id, creatorName, sourceName;
-  final String? creatorId, deviceId;
+  final String? creatorId, deviceId, title;
   final DateTime startUtc;
   final DateTime? endUtc;
   final int width, height;
@@ -524,6 +529,7 @@ final class _Entry {
       deviceId: deviceId,
       creatorName: _label(recording['creatorName']),
       sourceName: _label(recording['sourceName']),
+      title: recording['title'] == null ? null : _label(recording['title']),
       startUtc: started,
       endUtc: ended,
       width: width,

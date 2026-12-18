@@ -152,6 +152,19 @@ void main() {
         if (entry.key == 'anamorphic.mp4') {
           expect(actual.video.single.raw['sample_aspect_ratio'], '2:1');
         }
+        final segment = await inspector.inspectSegment(
+          file.path,
+          actual.sha256,
+          CancellationToken(),
+        );
+        if (entry.key == 'two-audio.mp4') {
+          expect(segment!.sourceSha256, actual.sha256);
+          expect(segment.width, 64);
+          expect(segment.height, 48);
+          expect(segment.durationSeconds, 1);
+        } else {
+          expect(segment, isNull, reason: entry.key);
+        }
         expect(await inspector.inspect(file.path), isNull, reason: entry.key);
       }
       final corrupt = await File(

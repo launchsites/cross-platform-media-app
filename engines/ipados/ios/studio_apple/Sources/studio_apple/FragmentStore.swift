@@ -209,9 +209,13 @@ final class FragmentStore: NSObject, AVAssetWriterDelegate {
 
     // A USB audio callback and AAC encoder may stop just before the last video
     // frame. Allow up to 100 ms only at stop. Never relax joins or start times.
-    static func coversAudio(start: Double, end: Double, expected: Double, finalPart: Bool) -> Bool {
+    static func coversAudio(start: Double, end: Double, expected: Double, finalPart: Bool,
+                            exported: Bool = false) -> Bool {
         let precision = 2.0 / 48_000
-        let allowance = finalPart ? min(0.100, expected * 0.1) : precision
+        // AVAssetExportPresetPassthrough can round an AAC edit down by one
+        // 600 Hz movie tick. Allow that only on a validated source's export.
+        let rounding = exported ? 1.0 / 600 + precision : precision
+        let allowance = finalPart ? min(0.100, expected * 0.1) : rounding
         return start.isFinite && end.isFinite && expected.isFinite && expected > 0 &&
             start <= precision && end > start && end >= expected - allowance
     }
@@ -455,7 +459,7 @@ private actor SegmentFinalizer {
                 let range = try await track.load(.timeRange)
                 guard range.start.seconds.isFinite, range.duration.seconds.isFinite,
                       FragmentStore.coversAudio(start: range.start.seconds, end: range.end.seconds,
-                          expected: expected, finalPart: job.finalPart) else {
+                          expected: expected, finalPart: job.finalPart, exported: true) else {
                     throw CaptureFailure.writer("The completed MP4 has an incomplete audio timeline; original footage was kept")
                 }
             }
