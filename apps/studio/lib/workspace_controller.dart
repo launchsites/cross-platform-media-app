@@ -189,6 +189,25 @@ class WorkspaceController extends ChangeNotifier {
             (database?.readSetting('creatorName') ?? 'Player') == 'Player');
   }
 
+  int? _lookingUpGeneration;
+  void _ensureTelegramProfile() {
+    final account = connections?.telegram;
+    final generation = _profileGeneration;
+    if (_shuttingDown ||
+        account == null ||
+        !account.ready ||
+        identical(_giftProfile?.account, account) ||
+        _lookingUpGeneration == generation) {
+      return;
+    }
+    _lookingUpGeneration = generation;
+    _track(
+      _readTelegramName(account, generation).whenComplete(() {
+        if (_lookingUpGeneration == generation) _lookingUpGeneration = null;
+      }),
+    );
+  }
+
   Future<void> _readTelegramName(
     TelegramAccount account,
     int generation,
@@ -212,20 +231,20 @@ class WorkspaceController extends ChangeNotifier {
       return;
     }
     final first = user['first_name'];
-    if (first is! String) return;
-    final name = first
+    final name = (first is String ? first : '')
         .replaceAll(
           RegExp(r'[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]'),
           ' ',
         )
         .trim();
-    if (name.isEmpty || name.length > 80) return;
+    final usableName = name.isNotEmpty && name.length <= 80;
     final id = user['id'];
-    if (id is int && id > 0) {
-      _giftProfile = (id: id, name: name, account: account);
+    if (id is int && GiftTag.validRecipient(id)) {
+      // Native playback has a generic greeting for an empty name.
+      _giftProfile = (id: id, name: usableName ? name : '', account: account);
       notifyListeners();
     }
-    if (_usesAutomaticName) _saveCreator(name, automatic: true);
+    if (usableName && _usesAutomaticName) _saveCreator(name, automatic: true);
   }
 
   void _notifyOverlays() => notifyListeners();
@@ -233,9 +252,9 @@ class WorkspaceController extends ChangeNotifier {
     final ready = connections?.telegram?.ready == true;
     if (!_shuttingDown && ready != _telegramAccountReady) {
       _giftProfile = null;
-      final generation = ++_profileGeneration;
+      ++_profileGeneration;
       if (ready) {
-        _track(_readTelegramName(connections!.telegram!, generation));
+        _ensureTelegramProfile();
       } else if (database?.readSetting('creatorNameSource') == 'telegram') {
         _saveCreator('Player', automatic: true);
       }
@@ -1442,6 +1461,7 @@ class WorkspaceController extends ChangeNotifier {
     // native presence request can wait for the network or fail.
     transfers?.setForeground(foreground && _runtimeReady);
     if (foreground) {
+      _ensureTelegramProfile();
       _track(connections?.validateSessions() ?? Future<void>.value());
     }
     final work = <Future<void>>[];
@@ -1533,12 +1553,16 @@ class WorkspaceController extends ChangeNotifier {
             .firstOrNull;
         final rate = database!.readSetting('fps') as num?;
         // Never select a different camera/source/format as an implicit fallback.
-        final rememberedAudio = database!.readSetting('audioInputId');
-        final availableAudio = await audioInputs();
-        final selectedAudio = availableAudio
-            .where((input) => input.id == rememberedAudio)
-            .firstOrNull;
-        if (selectedAudio != null) await selectAudioInput(selectedAudio);
+        // Windows restores its own per-slot selections below. Replaying an
+        // older route here would replace the current mic and undo its mute.
+        if (recorder!.engine is! WindowsRecordingEngine) {
+          final rememberedAudio = database!.readSetting('audioInputId');
+          final availableAudio = await audioInputs();
+          final selectedAudio = availableAudio
+              .where((input) => input.id == rememberedAudio)
+              .firstOrNull;
+          if (selectedAudio != null) await selectAudioInput(selectedAudio);
+        }
         if (match.formats.isEmpty ||
             (f != null &&
                 rate != null &&
@@ -1584,8 +1608,16 @@ class WorkspaceController extends ChangeNotifier {
                 'Your selected audio source is unavailable. Choose a replacement.';
             continue;
           }
-          await chooseAudio(slot, match);
-          if (saved['enabled'] == false) await enableAudio(slot, false);
+          if (saved['enabled'] == false && slot != 'game') {
+            // Never persist an intermediate enabled state or briefly unmute
+            // a private input while reconnecting.
+            await engine.restoreMutedAudio(match['id'] as String);
+            audioNames[slot] = match['name'] as String;
+            audioEnabled[slot] = false;
+          } else {
+            await chooseAudio(slot, match);
+            if (saved['enabled'] == false) await enableAudio(slot, false);
+          }
         }
         final processing = database!.readSetting('audioProcessing');
         if (processing is Map) {
@@ -1714,6 +1746,7 @@ class WorkspaceController extends ChangeNotifier {
     }
     if (engine is WindowsRecordingEngine) {
       await chooseAudio('microphone', {'id': input.id, 'name': input.name});
+      return;
     } else {
       await (engine as AudioInputEngine).selectAudioInput(input);
       audioNames['game'] = input.name;
@@ -2605,6 +2638,7 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   Future<void> synchronizeLibrary() async {
+    _ensureTelegramProfile();
     final selected = workspace;
     if (selected == null || !sharingConfigured(selected)) {
       remoteRecordings = [];

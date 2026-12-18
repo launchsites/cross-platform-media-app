@@ -207,6 +207,37 @@ final class NativeEditingExporter {
         return result
     }
 
+    // Only copy finished gameplay movies named by the export itself. Never
+    // include temporary renders, audio stems or unrelated files in Photos.
+    func photoVideos(in path: String) throws -> [URL] {
+        let folder = try SandboxMediaValidator.safeItemURL(path: path, allowedRoots: [rootDirectory])
+        let manager = FileManager.default
+        let sessions = try manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.range(of: "^Session(0[1-9]|[1-9][0-9])$", options: .regularExpression) != nil }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        var videos: [URL] = []
+        for session in sessions.isEmpty ? [folder] : sessions {
+            let manifest = try SandboxMediaValidator.safeURL(
+                path: session.appendingPathComponent("Recording Manifest.json").path, allowedRoots: [folder])
+            guard let bytes = try manifest.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                  bytes <= 16 * 1024 * 1024,
+                  let data = try JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as? [String: Any],
+                  data["engine"] as? String == "avfoundation", data["schemaVersion"] as? Int == 1,
+                  let rows = data["recordings"] as? [[String: Any]], (1...32).contains(rows.count) else {
+                throw EditingFailure.invalid("Prepare the videos again before saving to Photos.")
+            }
+            for (index, row) in rows.enumerated() {
+                guard let name = row["videoFile"] as? String, !name.contains("/"),
+                      name.hasPrefix(String(format: "%02d ", index + 1)), name.hasSuffix(" Gameplay.mp4") else {
+                    throw EditingFailure.invalid("This editing folder has changed.")
+                }
+                videos.append(try SandboxMediaValidator.safeURL(
+                    path: session.appendingPathComponent(name).path, allowedRoots: [folder]))
+            }
+        }
+        return videos
+    }
+
     private func prepareRecording(_ recording: PreparedRecording, ordinal: Int, origin: Date,
         stage: URL, operationId: String, control: ExportControl) async throws -> [String: Any] {
         let manager = FileManager.default

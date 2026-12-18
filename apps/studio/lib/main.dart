@@ -154,6 +154,9 @@ class _WorkspaceShellState extends State<WorkspaceShell>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Allow another offer after an interrupted launch, never in a rebuild loop.
+    // Completed presents remain suppressed by the durable watched flag.
+    if (state == AppLifecycleState.paused) _offeredGift = null;
     if (state == AppLifecycleState.resumed &&
         mounted &&
         !m.loading &&
@@ -1632,7 +1635,7 @@ class _WorkspaceShellState extends State<WorkspaceShell>
                       final folder = await m.prepareSelectionForEditing({
                         r.id,
                       }, '');
-                      await m.shareSavedPart(folder);
+                      await _offerEditingFiles(folder);
                     }),
                     icon: const Icon(Icons.ios_share),
                     label: const Text('Share recording for editing'),
@@ -1727,6 +1730,72 @@ class _WorkspaceShellState extends State<WorkspaceShell>
     }
   }
 
+  Future<void> _offerEditingFiles(String folder) async {
+    if (!mounted) return;
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (dialog) => SimpleDialog(
+        title: const Text('Ready to edit'),
+        children: [
+          const Padding(
+            padding: EdgeInsets.fromLTRB(24, 8, 24, 12),
+            child: Text(
+              'In CapCut, put videos from the same session on separate layers. Start them together and check the timing. Black at the start means someone joined later.',
+            ),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(dialog, 'photos'),
+            child: const ListTile(
+              leading: Icon(Icons.photo_library_outlined),
+              title: Text('Save videos to Photos'),
+              subtitle: Text('One video per recording, ready for CapCut.'),
+            ),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(dialog, 'folder'),
+            child: const ListTile(
+              leading: Icon(Icons.ios_share),
+              title: Text('Share editing folder'),
+              subtitle: Text('Includes separate audio tracks when available.'),
+            ),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(dialog),
+            child: const Text('Done'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || choice == null) return;
+    if (choice == 'folder') return m.shareSavedPart(folder);
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.showSnackBar(const SnackBar(content: Text('Saving to Photos…')));
+    final int count;
+    try {
+      count = await AppleRecordingEngine.saveEditingVideos(folder);
+    } on PlatformException catch (error) {
+      if (mounted) {
+        messenger.clearSnackBars();
+        messenger.showSnackBar(
+          SnackBar(content: Text(error.message ?? 'Couldn’t save to Photos.')),
+        );
+      }
+      return;
+    }
+    if (mounted) {
+      messenger.clearSnackBars();
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            count == 1
+                ? 'Video saved to Photos.'
+                : '$count videos saved to Photos.',
+          ),
+        ),
+      );
+    }
+  }
+
   Future<void> _exportSelection() async {
     final recordingIds = {...selected};
     final clips = selectedClips.values.toList();
@@ -1779,7 +1848,10 @@ class _WorkspaceShellState extends State<WorkspaceShell>
         recordingIds,
         destination,
       );
-      if (Platform.isIOS) await m.shareSavedPart(folder);
+      if (Platform.isIOS) {
+        await _offerEditingFiles(folder);
+        return;
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Editing files saved to $folder')),
@@ -1852,7 +1924,7 @@ class _WorkspaceShellState extends State<WorkspaceShell>
     );
     if (id == null) return;
     final output = await m.resumeEditingRequest(id);
-    if (Platform.isIOS) await m.shareSavedPart(output);
+    if (Platform.isIOS) return _offerEditingFiles(output);
     if (mounted) {
       ScaffoldMessenger.of(
         context,

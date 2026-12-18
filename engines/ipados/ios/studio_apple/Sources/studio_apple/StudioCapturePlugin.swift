@@ -2,6 +2,7 @@ import AVFoundation
 import Flutter
 import Foundation
 import GameController
+import Photos
 import Darwin
 import Security
 import UIKit
@@ -435,6 +436,26 @@ public final class StudioCapturePlugin: NSObject, FlutterPlugin, FlutterStreamHa
                     try SecureStore.write(key: key, value: value); result(nil)
                 } else { try SecureStore.delete(key: key); result(nil) }
             } catch { result(FlutterError(code: "secureStorage", message: "The credential could not be accessed.", details: nil)) }
+        case "saveEditingVideos":
+            guard let path = args["path"] as? String else {
+                result(FlutterError(code: "photos", message: "Choose an editing export.", details: nil)); return
+            }
+            Task { @MainActor in
+                do {
+                    let files = try self.editingExporter.photoVideos(in: path)
+                    guard await PHPhotoLibrary.requestAuthorization(for: .addOnly) == .authorized else {
+                        result(FlutterError(code: "photos", message: "Allow Studio to add videos in Settings → Privacy & Security → Photos. Your files are still in Studio.", details: nil)); return
+                    }
+                    try await PHPhotoLibrary.shared().performChanges {
+                        for file in files {
+                            PHAssetCreationRequest.forAsset().addResource(with: .video, fileURL: file, options: nil)
+                        }
+                    }
+                    result(files.count)
+                } catch {
+                    result(FlutterError(code: "photos", message: "Couldn’t save to Photos. Check free space. Your editing folder is still in Studio.", details: nil))
+                }
+            }
         case "shareFile":
             guard let path = args["path"] as? String,
                   let presenter = Self.presenter() else {

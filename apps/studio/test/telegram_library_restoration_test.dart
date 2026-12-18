@@ -16,9 +16,15 @@ import '../../../packages/telegram/test/support.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  for (final firstScanPending in [false, true]) {
+  for (final (firstScanPending, retryProfile) in [
+    (false, false),
+    (true, false),
+    (true, true),
+  ]) {
     test(
-      'Telegram ready refreshes the selected library when the initial unavailable scan is ${firstScanPending ? 'pending' : 'complete'}',
+      retryProfile
+          ? 'missing Telegram profile retries on foreground and a nameless recipient gets a generic greeting'
+          : 'Telegram ready refreshes the selected library when the initial unavailable scan is ${firstScanPending ? 'pending' : 'complete'}',
       () async {
         final root = await Directory.systemTemp.createTemp(
           'studio-ready-index-',
@@ -57,13 +63,16 @@ void main() {
         final host = TestTdHost(
           Directory(p.join(support.path, 'td-test-session')),
         )..state = 'authorizationStateReady';
+        var offline = retryProfile;
         host.responseOverride = (request) => request['@type'] == 'getMe'
-            ? {
-                '@type': 'user',
-                'id': 1234,
-                'first_name': '  Taylor  ',
-                'last_name': 'Private',
-              }
+            ? offline
+                  ? {'@type': 'error', 'code': 500, 'message': 'TEST_FAILURE'}
+                  : {
+                      '@type': 'user',
+                      'id': 1234,
+                      'first_name': retryProfile ? '   ' : '  Taylor  ',
+                      'last_name': 'Private',
+                    }
             : null;
         final model = WorkspaceController(
           applicationDirectory: support,
@@ -154,13 +163,21 @@ void main() {
           if (!firstScanPending) {
             expect(model.availableGift, isNull);
           } else {
+            if (retryProfile) {
+              expect(model.availableGift, isNull);
+              await model.setForeground(false);
+              offline = false;
+              await model.setForeground(true);
+              await _until(() => model.availableGift != null);
+              expect(model.creatorName, 'My alias');
+            }
             final gift = model.availableGift!;
-            expect(gift.name, 'Taylor');
+            expect(gift.name, retryProfile ? '' : 'Taylor');
             await model.prepareGift(gift);
             expect(model.preparedGift?.file.sha256, gift.file.sha256);
             var calls = 0;
             Future<bool> play(String path, String name) async {
-              expect(name, 'Taylor');
+              expect(name, retryProfile ? '' : 'Taylor');
               expect(await sha256File(File(path)), gift.file.sha256);
               calls++;
               return true;

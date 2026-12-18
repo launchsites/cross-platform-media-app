@@ -150,6 +150,10 @@ class AppleRecordingEngine
   static Future<void> deleteLocalRecording(String recordingId) => channel
       .invokeMethod<void>('deleteLocalRecording', {'recordingId': recordingId});
 
+  static Future<int> saveEditingVideos(String path) async =>
+      await channel.invokeMethod<int>('saveEditingVideos', {'path': path}) ??
+      (throw StateError('Photos did not confirm the save.'));
+
   static Future<void> shareSavedFile(String path) =>
       channel.invokeMethod<void>('shareFile', {'path': path});
 
@@ -762,6 +766,12 @@ class WindowsRecordingEngine
       _audioChoices[choice.id] = choice;
     }
     return choices.map((c) => c.toJson()).toList();
+  }
+
+  Future<void> restoreMutedAudio(String id) async {
+    final choice = _audioChoices[id];
+    if (choice == null) throw StateError('This audio source is unavailable.');
+    await _mixer!.select(choice, muted: true);
   }
 
   Future<void> chooseAudio(String id) async {

@@ -219,6 +219,26 @@ void main() {
     },
   );
 
+  test('reconnecting a muted mic never asks OBS to unmute it', () async {
+    final mixer = ObsAudioMixer(client, onError: (error) => fail('$error'));
+    addTearDown(mixer.dispose);
+    const slot = ObsAudioSlot.microphone;
+    await mixer.select((await mixer.choices(slot)).single, muted: true);
+    expect(
+      peer.calls
+          .where(
+            (c) =>
+                c['type'] == 'SetInputMute' &&
+                c['data']['inputName'] == ObsAudioMixer.sourceName(slot),
+          )
+          .map((c) => c['data']['inputMuted']),
+      [true],
+    );
+    expect(peer.profileParameters['RecTracks'], '1');
+    await mixer.enabled(slot, true);
+    expect(peer.profileParameters['RecTracks'], '5');
+  });
+
   test(
     'disabled microphones leave no isolated track when the next recording starts',
     () async {

@@ -456,7 +456,7 @@ class ObsAudioMixer {
     return true;
   }
 
-  Future<void> select(ObsAudioChoice choice) async {
+  Future<void> select(ObsAudioChoice choice, {bool muted = false}) async {
     await client.connect();
     final state = await client.refreshState();
     if (state.recording || state.streaming)
@@ -509,7 +509,7 @@ class ObsAudioMixer {
     });
     await client.request('SetInputMute', {
       'inputName': sourceName(choice.slot),
-      'inputMuted': false,
+      'inputMuted': muted,
     });
     await client.request('SetSceneItemEnabled', {
       'sceneName': ObsSourceManager.sceneName,
@@ -518,7 +518,11 @@ class ObsAudioMixer {
     });
     _selected[choice.slot] = choice;
     _missing.remove(choice.slot);
-    _disabled.remove(choice.slot);
+    if (muted) {
+      _disabled.add(choice.slot);
+    } else {
+      _disabled.remove(choice.slot);
+    }
     await syncTrackMask();
     await applyProcessing(processing);
     _listenMeters();

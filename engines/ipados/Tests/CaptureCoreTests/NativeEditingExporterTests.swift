@@ -71,9 +71,52 @@ final class NativeEditingExporterTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: original), originalBytes)
         let manifest = try XCTUnwrap(result["manifest"] as? [String: Any])
         let recordings = try XCTUnwrap(manifest["recordings"] as? [[String: Any]])
+        let movies = try exporter.photoVideos(in: destination)
+        XCTAssertEqual(movies.map { $0.lastPathComponent }, recordings.compactMap { $0["videoFile"] as? String })
+        XCTAssertEqual(movies.count, 2)
+        XCTAssertThrowsError(try exporter.photoVideos(in: directory.path))
+        try manager.removeItem(at: movies[0])
+        try manager.createSymbolicLink(at: movies[0], withDestinationURL: original)
+        XCTAssertThrowsError(try exporter.photoVideos(in: destination))
         let segments = try XCTUnwrap(recordings.first?["segments"] as? [[String: Any]])
         let digest = SHA256.hash(data: originalBytes).map { String(format: "%02x", $0) }.joined()
         XCTAssertEqual(segments.first?["sha256"] as? String, digest)
+    }
+
+    func testTwoPlayersStartTogetherWithRealBlackLeadIn() async throws {
+        let manager = FileManager.default
+        let support = try XCTUnwrap(manager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first)
+        let directory = support.appendingPathComponent("EditingTests-" + UUID().uuidString, isDirectory: true)
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: directory) }
+        let original = try await fixture(in: directory)
+        let exporter = NativeEditingExporter(rootDirectory: directory.appendingPathComponent("Exports"), event: { _ in })
+        let recordings: [[String: Any]] = ["00.000Z", "00.500Z"].enumerated().map { ordinal, time in
+            ["id": UUID().uuidString, "creatorDisplayName": "Player \(ordinal)",
+             "startUtc": "2026-01-01T00:00:" + time,
+             "segments": [["sequence": 0, "path": original.path, "closed": true]]]
+        }
+        let result = try await exporter.prepare(arguments: ["operationId": UUID().uuidString,
+            "exportId": UUID().uuidString, "recordings": recordings])
+        let files = try exporter.photoVideos(in: XCTUnwrap(result["directory"] as? String))
+        XCTAssertEqual(files.count, 2)
+        let movie = AVURLAsset(url: files[1])
+        let duration = try await movie.load(.duration)
+        XCTAssertEqual(duration.seconds, 1.5, accuracy: 0.04)
+        let generator = AVAssetImageGenerator(asset: movie)
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        func level(_ frame: Int64) async throws -> UInt8 {
+            let image = try await generator.image(at: CMTime(value: frame, timescale: 30)).image
+            let context = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+                bytesPerRow: 1, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return try XCTUnwrap(context.data).load(as: UInt8.self)
+        }
+        let before = try await level(12)
+        let after = try await level(36)
+        XCTAssertLessThan(before, 12)
+        XCTAssertGreaterThan(after, 60)
     }
 
     func testUnboundedPictureTransformIsRejectedBeforeRendering() async throws {

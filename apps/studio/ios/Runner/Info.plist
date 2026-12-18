@@ -79,6 +79,8 @@
 	<string>Choose your capture card or a test camera to preview and record video.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Connect to streaming destinations or time servers you choose on your local network.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Save the videos you choose to Photos so you can edit them in other apps.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Capture audio from your selected recording input, including compatible HDMI capture cards.</string>
 	<key>UIFileSharingEnabled</key>
