@@ -40,6 +40,33 @@ void main() {
   }
 
   test(
+    'late OBS connection restores sources once without starting capture',
+    () async {
+      final engine = PreviewStateEngine()..failConnect = true;
+      model = WorkspaceController(
+        applicationDirectory: root,
+        recordingEngineFactory: (_) => engine,
+        ffmpegExecutable: 'ffmpeg',
+        ffprobeExecutable: 'ffprobe',
+      );
+      await model!.initialize();
+      await model!.reconnect();
+      expect(model!.phase, CapturePhase.disconnected);
+      final attempts = engine.connectAttempts;
+      engine.failConnect = false;
+      engine.emit(const EngineEvent('Connected', {}));
+      engine.emit(const EngineEvent('Connected', {}));
+      await Future<void>.delayed(Duration.zero);
+      expect(model!.phase, CapturePhase.ready);
+      expect(model!.sources, contains(PreviewStateEngine.first));
+      engine.emit(const EngineEvent('Connected', {}));
+      await Future<void>.delayed(Duration.zero);
+      expect(engine.connectAttempts, attempts + 1);
+      expect(engine.startRequests, isEmpty);
+    },
+  );
+
+  test(
     'native typed preview bytes retain their backing buffer without a per-frame copy',
     () async {
       final engine = await open();
@@ -184,6 +211,8 @@ class PreviewStateEngine implements RecordingEngine {
   final _events = StreamController<EngineEvent>.broadcast(sync: true);
   final startRequests = <String>[];
   Completer<void>? selectionGate;
+  bool failConnect = false;
+  int connectAttempts = 0;
   bool connected = false,
       actualRecording = false,
       loseStartAcknowledgement = false;
@@ -194,6 +223,8 @@ class PreviewStateEngine implements RecordingEngine {
   bool get supportsStreaming => false;
   @override
   Future<void> connect() async {
+    connectAttempts++;
+    if (failConnect) throw TimeoutException("OBS is starting");
     connected = true;
   }
 

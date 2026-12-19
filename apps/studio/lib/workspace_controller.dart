@@ -2016,6 +2016,15 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> _onEngineEvent(EngineEvent event) async {
     final data = event.data;
+    // A cold OBS start can outlast the first connection attempt. Its socket
+    // retries independently, before source and audio managers exist.
+    if (event.type == 'Connected' &&
+        phase == CapturePhase.disconnected &&
+        _reconnectWork == null &&
+        !_shuttingDown) {
+      await reconnect();
+      return;
+    }
     if (event.type == 'engineConnectionLost') {
       recorder!.source = null;
       format = null;

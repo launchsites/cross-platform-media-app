@@ -1,6 +1,6 @@
 name: studio_app
 description: Local-first recording and collaborative media workspace.
-version: 0.3.1+6
+version: 0.3.1+7
 publish_to: none
 resolution: workspace
 environment:
