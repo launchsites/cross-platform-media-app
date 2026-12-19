@@ -45,7 +45,7 @@ Future<void> main(List<String> arguments) async {
     await client.connect();
     if (!await managed.closeIfIdle(client)) {
       stderr.writeln(
-        'Recording or streaming is active. Finish it in the application before maintenance.',
+        'OBS did not close. Check for a recording, stream or open dialog in OBS, then try again.',
       );
       exitCode = 2;
     }

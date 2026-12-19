@@ -213,6 +213,8 @@ void main() {
   test('graceful engine refusal retains UI and pending work', () async {
     final f = _Fixture()..idleEngineCanClose = false;
     expect(await f.coordinator.requestClose(), DesktopCloseOutcome.keptOpen);
+    expect(f.errors.single, contains('open dialog in OBS'));
+    expect(f.errors.single, isNot(contains('is active')));
     expect(f.log, isNot(contains('shutdown')));
     expect(f.window.destroyed, isFalse);
   });

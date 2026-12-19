@@ -173,5 +173,5 @@ function Close-OwnedIdleEngine([string]$InstallRoot) {
   if (!$process.WaitForExit(30000)) { $process.Dispose(); throw 'Engine maintenance did not finish. No recording was stopped.' }
   $result = $process.ExitCode
   $process.Dispose()
-  if ($result -ne 0) { throw 'Finish recording or streaming before updating. The engine was not forcibly stopped.' }
+  if ($result -ne 0) { throw 'OBS did not close. Check for a recording, stream or open dialog in OBS, then try again.' }
 }

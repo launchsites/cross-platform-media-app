@@ -1438,7 +1438,7 @@ class WorkspaceController extends ChangeNotifier {
       broadcast = null;
       if (!await engine.closeIfIdle()) {
         throw StateError(
-          'The recording engine is still busy. Its active operations were preserved.',
+          'OBS did not close. Check for a recording, stream or open dialog in OBS, then try again.',
         );
       }
       await _engineEvents?.cancel();
