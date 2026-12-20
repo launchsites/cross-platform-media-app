@@ -19,6 +19,29 @@ void main() {
     ..._box('mdat', [1]),
   ];
   test(
+    'streaming requires a single nonempty moov before data and no fragments',
+    () async {
+      final header = _box('ftyp', [...'isom'.codeUnits, 0, 0, 0, 0]);
+      final movie = _box('moov', _box('mvhd', [1]));
+      final data = _box('mdat', [1]);
+      Future<bool?> streamable(List<int> boxes) async {
+        final file = await File(
+          '${root.path}/layout.mp4',
+        ).writeAsBytes([...header, ...boxes]);
+        return (await const Mp4ContainerProbe().layout(file))?.fastStart;
+      }
+
+      expect(await streamable([...movie, ...data]), isTrue);
+      expect(await streamable([...data, ...movie]), isFalse);
+      expect(await streamable([...movie, ...movie, ...data]), isFalse);
+      expect(
+        await streamable([...movie, ..._box('moof', []), ...data]),
+        isFalse,
+      );
+      expect(await streamable([...movie, ...data, 1]), isNull);
+    },
+  );
+  test(
     'actual supported MP4 brand is independent of extension and QuickTime tags',
     () async {
       expect(await inspect(valid('isom')), 'isom');

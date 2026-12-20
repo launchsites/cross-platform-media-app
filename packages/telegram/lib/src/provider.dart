@@ -991,6 +991,10 @@ final class TelegramStorageProvider
     final acknowledgements = <int, Map<String, Object?>>{};
     final failures = <int, TelegramException>{};
     final generationToken = 'media-workspace-v1:$conversion:$sourceDigest';
+    // A completed generated file lets TDLib persist server-confirmed parts.
+    // For uncapped attempts, finish local preparation before releasing bytes
+    // to TDLib. Capped attempts still expose only their paced local prefix.
+    final pacedGeneration = cancellation.requiresByteCheckpoints;
     final generators = <Future<void>>[];
     final activeGenerations = <Object?>{};
     final stoppedGenerations = <Object?>{};
@@ -1011,13 +1015,16 @@ final class TelegramStorageProvider
             await cancellation.checkpoint(bytes: chunk.length);
             await handle.writeFrom(chunk);
             done += chunk.length;
-            await handle.flush();
-            await account.request('setFileGenerationProgress', {
-              'generation_id': update['generation_id'],
-              'expected_size': bytes,
-              'local_prefix_size': done,
-            });
+            if (pacedGeneration) {
+              await handle.flush();
+              await account.request('setFileGenerationProgress', {
+                'generation_id': update['generation_id'],
+                'expected_size': bytes,
+                'local_prefix_size': done,
+              });
+            }
           }
+          if (!pacedGeneration) await handle.flush();
         } finally {
           await handle.close();
         }
@@ -1185,7 +1192,7 @@ final class TelegramStorageProvider
                       'duration': video.durationSeconds,
                       'width': video.width,
                       'height': video.height,
-                      'supports_streaming': false,
+                      'supports_streaming': video.supportsStreaming,
                     },
                     'caption': {
                       '@type': 'formattedText',

@@ -73,12 +73,12 @@ final class TelegramVideoInspector {
       return null;
     }
     final before = await file.stat();
-    if (before.size <= 0 ||
-        await const Mp4ContainerProbe().inspect(
-              file,
-              cancellation: cancellation,
-            ) ==
-            null) {
+    if (before.size <= 0) return null;
+    final layout = await const Mp4ContainerProbe().layout(
+      file,
+      cancellation: cancellation,
+    );
+    if (layout == null) {
       return null;
     }
     final digest = segmentDigest ?? await _digest(file, cancellation);
@@ -87,11 +87,11 @@ final class TelegramVideoInspector {
     final maximumAudioTracks = segmentDigest == null ? 1 : 8;
     try {
       if (segmentDigest == null &&
-          await const Mp4ContainerProbe().inspect(
+          await const Mp4ContainerProbe().layout(
                 file,
                 cancellation: cancellation,
-              ) ==
-              null) {
+              ) !=
+              layout) {
         return null;
       }
       late final int width, height;
@@ -177,6 +177,7 @@ final class TelegramVideoInspector {
         width: width,
         height: height,
         durationSeconds: seconds.ceil(),
+        supportsStreaming: layout.fastStart,
       );
     } finally {
       // Once probing has begun, unsupported-media/timeout fallback must not

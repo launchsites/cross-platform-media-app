@@ -65,6 +65,35 @@ void main() {
   );
 
   test(
+    'fast-start proof survives metadata serialization for imports and recordings',
+    () async {
+      final file = File(p.join(root.path, 'fast.mp4'));
+      await _ffmpeg([
+        '-i',
+        original.path,
+        '-c',
+        'copy',
+        '-movflags',
+        '+faststart',
+        file.path,
+      ]);
+      final inspector = TelegramVideoInspector(tools: const MediaToolchain());
+      for (final proof in [
+        await inspector.inspect(file.path),
+        await inspector.inspectSegment(
+          file.path,
+          await sha256File(file),
+          CancellationToken(),
+        ),
+      ]) {
+        expect(
+          TelegramVideoPresentation.fromJson(proof!.toJson()).supportsStreaming,
+          isTrue,
+        );
+      }
+    },
+  );
+  test(
     'real unsupported containers, codecs, tracks and geometry remain documents',
     () async {
       final inspector = TelegramVideoInspector(tools: const MediaToolchain());

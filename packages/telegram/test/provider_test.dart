@@ -785,18 +785,26 @@ void main() {
     'generation byte pacing cancels before publication and leaves original intact',
     () async {
       var fed = 0;
-      late CancellationToken cancellation;
-      cancellation = CancellationToken(
+      final cancellation = CancellationToken(
         beforeBytes: (bytes) async {
           fed += bytes;
-          if (fed >= 65536) cancellation.cancel();
         },
         bytesPerSecond: () => 64000,
       );
+      host.beforeRequest = (request) {
+        if (request['@type'] == 'setFileGenerationProgress') {
+          cancellation.cancel();
+        }
+      };
       final hash = await sha256File(source);
       await expectLater(
         upload(cancellation: cancellation),
         throwsA(isA<TransferCancellation>()),
+      );
+      expect(fed, greaterThan(0));
+      expect(
+        host.requests.any((r) => r['@type'] == 'setFileGenerationProgress'),
+        isTrue,
       );
       expect(host.requests.any((r) => r['@type'] == 'sendMessage'), isFalse);
       expect(

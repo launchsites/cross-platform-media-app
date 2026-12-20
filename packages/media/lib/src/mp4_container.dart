@@ -27,14 +27,21 @@ final class Mp4ContainerProbe {
     'MSNV',
   };
 
-  Future<String?> inspect(File file, {MediaCancellation? cancellation}) async {
+  Future<String?> inspect(File file, {MediaCancellation? cancellation}) async =>
+      (await layout(file, cancellation: cancellation))?.brand;
+
+  /// Container proof alone does not establish codec or playback support.
+  Future<({String brand, bool fastStart})?> layout(
+    File file, {
+    MediaCancellation? cancellation,
+  }) async {
     cancellation?.throwIfCancelled();
     final handle = await file.open();
     try {
       final length = await handle.length();
       if (length < 32) return null;
       var offset = 0, boxes = 0;
-      var movie = false, media = false;
+      var movie = false, media = false, fastStart = true;
       String? brand;
       while (offset < length) {
         cancellation?.throwIfCancelled();
@@ -66,7 +73,11 @@ final class Mp4ContainerProbe {
         } else if (type == 'ftyp') {
           return null;
         }
+        if (type == 'moof' || type == 'mfra' || type == 'sidx')
+          fastStart = false;
+        if (type == 'mdat' && !movie) fastStart = false;
         if (type == 'moov') {
+          if (movie || size == headerBytes) fastStart = false;
           movie = true;
           // An optional preview need not accept arbitrary presentation edits.
           // Bound movie metadata and reject even a possible clean-aperture box:
@@ -92,7 +103,8 @@ final class Mp4ContainerProbe {
         if (type == 'mdat' && size > headerBytes) media = true;
         offset += size;
       }
-      return offset == length && movie && media ? brand : null;
+      if (offset != length || !movie || !media || brand == null) return null;
+      return (brand: brand, fastStart: fastStart);
     } finally {
       await handle.close();
     }

@@ -72,6 +72,40 @@ final class TestTdHost implements TdJsonTransport {
     });
   }
 
+  /// Model TDLib reopening a persisted full local file and confirmed parts.
+  /// The reopened peer can assign a different session-local file ID.
+  int restoreCompletedGeneration(TestTdHost previous, String conversion) {
+    if (!identical(cloud, previous.cloud) ||
+        !p.equals(directory.absolute.path, previous.directory.absolute.path)) {
+      throw StateError('Use the same synthetic TDLib profile.');
+    }
+    final oldId = previous.generatedConversions[conversion]!;
+    final oldFile = previous.files[oldId]!;
+    final path = previous.generationPaths[oldId]!;
+    if (!previous.completedGeneration.contains(oldId) ||
+        !File(path).existsSync()) {
+      throw StateError('The fixture must have finished local generation.');
+    }
+    final id = cloud.nextFileId++;
+    generatedConversions[conversion] = id;
+    generationPaths[id] = path;
+    generationNames[id] = previous.generationNames[oldId]!;
+    generationTypes[id] = previous.generationTypes[oldId]!;
+    completedGeneration.add(id);
+    cloud.bytes[id] = cloud.bytes[oldId]!;
+    cloud.names[id] = cloud.names[oldId]!;
+    files[id] = _file(
+      id,
+      cloud.bytes[id]!.length,
+      path: path,
+      complete: true,
+      uploadActive: true,
+      uploaded: (oldFile['remote'] as Map)['uploaded_size'] as int,
+    );
+    reuseGeneratedFiles = true;
+    return id;
+  }
+
   @override
   void send(Map<String, Object?> request) {
     requests.add(

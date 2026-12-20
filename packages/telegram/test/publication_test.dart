@@ -15,12 +15,14 @@ void main() {
   late Directory root;
   late TestTdHost host;
   late TelegramAccount account;
+  late TestSecrets secrets;
   late File source;
   final accounts = <TelegramAccount>[];
   setUp(() async {
     root = await Directory.systemTemp.createTemp('studio-publication-v2-');
     host = TestTdHost(Directory(p.join(root.path, 'sender')));
-    account = await openTestAccount(host, TestSecrets());
+    secrets = TestSecrets();
+    account = await openTestAccount(host, secrets);
     accounts.add(account);
     source = await File(
       p.join(root.path, 'synthetic.mp4'),
@@ -98,13 +100,14 @@ void main() {
     String key = sharedKey,
     bool video = true,
     CancellationToken? token,
+    ProgressCallback? progress,
     int padding = 0,
     Map<String, Object?>? metadata,
   }) async => (target ?? provider()).upload(
     sourcePath: source.path,
     key: key,
     cancellation: token ?? CancellationToken(),
-    onProgress: (_) {},
+    onProgress: progress ?? (_) {},
     metadata: metadata ?? await facts(video: video, padding: padding),
   );
   Map getCaption(Map message) => (message['content'] as Map)['caption'] as Map;
@@ -122,6 +125,83 @@ void main() {
 
   List<Map<String, Object?>> sends() =>
       host.requests.where((r) => r['@type'] == 'sendMessage').toList();
+
+  test(
+    'uncapped media prepares in full and can reuse native-confirmed bytes after reopening',
+    () async {
+      final cancellation = CancellationToken();
+      final digest = await sha256File(source);
+      var acknowledged = 0;
+      host.beforeRequest = (request) {
+        if (request['@type'] == 'preliminaryUploadFile') {
+          final generated = request['file'] as Map;
+          host.withholdUploadPayload =
+              p.basename(generated['original_path'] as String) !=
+              'StudioDetails.json';
+        }
+      };
+      await expectLater(
+        upload(
+          token: cancellation,
+          progress: (value) {
+            if (value.transferredBytes > 0 &&
+                value.transferredBytes < value.totalBytes) {
+              acknowledged = value.transferredBytes;
+              cancellation.cancel();
+            }
+          },
+        ),
+        throwsA(isA<TransferCancellation>()),
+      );
+      expect(acknowledged, greaterThan(0));
+      expect(sends(), hasLength(1));
+      expect(host.cloud.messages, hasLength(1));
+      expect(
+        host.requests.where((r) => r['@type'] == 'setFileGenerationProgress'),
+        isEmpty,
+      );
+      final lastPreliminary = host.requests.lastWhere(
+        (r) => r['@type'] == 'preliminaryUploadFile',
+      );
+      final conversion =
+          (lastPreliminary['file'] as Map)['conversion'] as String;
+      final oldHost = host;
+      final oldId = oldHost.generatedConversions[conversion]!;
+      expect(oldHost.completedGeneration, contains(oldId));
+      expect(await sha256File(File(oldHost.generationPaths[oldId]!)), digest);
+      await account.close();
+      accounts.remove(account);
+      host = TestTdHost(oldHost.directory, cloud: oldHost.cloud);
+      final resumedId = host.restoreCompletedGeneration(oldHost, conversion);
+      expect(resumedId, isNot(oldId));
+      account = await openTestAccount(host, secrets);
+      accounts.add(account);
+
+      final observed = <int>[];
+      final remote = await upload(
+        progress: (value) {
+          observed.add(value.transferredBytes);
+          if (value.transferredBytes != acknowledged) return;
+          final file = host.files[resumedId]!;
+          file['remote'] = {
+            ...(file['remote'] as Map),
+            'uploaded_size': value.totalBytes,
+          };
+          host.update({'@type': 'updateFile', 'file': file});
+        },
+      );
+      expect(observed.first, acknowledged);
+      expect(remote.sha256, digest);
+      expect(host.cloud.messages, hasLength(2));
+      expect(getFileId(host.cloud.messages.values.last), resumedId);
+      expect(sends(), hasLength(1));
+      expect(
+        host.requests.where((r) => r['@type'] == 'finishFileGeneration'),
+        isEmpty,
+      );
+      expect(await sha256File(source), digest);
+    },
+  );
   Future<void> interruptPendingPublication({
     bool index = false,
     String key = sharedKey,
