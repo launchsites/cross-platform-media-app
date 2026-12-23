@@ -66,6 +66,25 @@ void main() {
     ).writeAsBytes(bytes.buffer.asUint8List());
   }
 
+  for (final suffix in ['aZ0B9x', '4313213b', 'ABCDEF09']) {
+    test('voice lookup recognizes folder suffix $suffix', () async {
+      final file = await write('one', [1, 2]);
+      final renamed = await file.parent.rename(
+        p.join(folder.path, 'Game-one-$suffix'),
+      );
+      final found = await localVoiceForSharing(records.first, documents: docs);
+      expect(found.path, p.join(renamed.path, 'Voices.wav'));
+      await renamed.rename(p.join(folder.path, 'Game-one-$suffix-extra'));
+      expect(
+        await momentVoices(
+          [Span(start, start + 1000000)],
+          records,
+          documents: docs,
+        ),
+        isEmpty,
+      );
+    });
+  }
   test(
     'missing audio, partial files and unrelated sessions are ignored',
     () async {

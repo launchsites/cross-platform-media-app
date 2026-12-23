@@ -132,7 +132,11 @@ Future<Directory?> _voiceRoot(Directory? documents) async {
   return root;
 }
 
-final _game = RegExp(r'^Game-([a-zA-Z0-9_-]{1,128})-([a-zA-Z0-9]{6})$');
+// Directory.createTemp uses six alphanumerics on Apple and eight hex
+// digits on Windows. Keep the suffix separate from hyphenated recording IDs.
+final _game = RegExp(
+  r'^Game-([a-zA-Z0-9_-]{1,128})-(?:[a-zA-Z0-9]{6}|[0-9a-fA-F]{8})$',
+);
 
 Future<File> localVoiceForSharing(
   RecordingRecord record, {
