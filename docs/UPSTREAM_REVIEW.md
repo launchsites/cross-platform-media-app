@@ -271,3 +271,5 @@ The Windows sender uses the [v2 protocol](https://github.com/localsend/protocol/
 The pinned [Windows Directory.createTemp implementation](https://github.com/dart-lang/sdk/blob/fa8c1270c374c1346931583a17c3b7f278d3822d/runtime/bin/directory_win.cc) formats its random uint32 with unpadded hexadecimal and falls back to a UUID. Recovery tests cover each possible hexadecimal width and the fallback.
 
 The clean Windows install job uses [actions/download-artifact v7.0.0](https://github.com/actions/download-artifact/tree/37930b1c2abaa49bbe596cd826c3c89aef350131) pinned to its reviewed commit. It consumes the unsigned, unconfigured setup from the same workflow run on a fresh runner.
+
+Setup diagnostics use the [Inno Setup ExecAndLogOutput signature](https://jrsoftware.org/ishelp/topic_isxfunc_execandlogoutput.htm) with a synchronous wait for media provisioning and package activation. The clean-runner job uses only unconfigured packages.

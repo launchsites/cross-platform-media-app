@@ -88,9 +88,9 @@ begin
   ExtractTemporaryFile('windows-media-tools.ps1');
   ExtractTemporaryFile('windows-media-tools.json');
   WizardForm.PreparingLabel.Caption := 'Checking media tools. First setup may download about 115 MB from their publisher.';
-  if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+  if not ExecAndLogOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
     '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\windows-media-tools.ps1') + '" -Action Provision',
-    '', SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode, nil) or (ResultCode <> 0) then
     Result := 'The verified media tools could not be prepared. Check internet access and available disk space, then retry. No Studio release or recordings were replaced.';
 #endif
 end;
@@ -104,8 +104,8 @@ begin
       '" -InstallRoot "' + ExpandConstant('{app}') + '"';
     if '{#SigningThumbprint}' <> '' then Args := Args + ' -ExpectedThumbprint {#SigningThumbprint}';
     if '{#DevelopmentUnsigned}' = 'yes' then Args := Args + ' -AllowUnsignedDevelopment';
-    if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Args,
-       '', SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
+    if not ExecAndLogOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Args,
+       '', SW_HIDE, ewWaitUntilTerminated, ResultCode, nil) or (ResultCode <> 0) then
       RaiseException('The new release could not be activated. Previous release and user data were preserved.');
   end;
 end;

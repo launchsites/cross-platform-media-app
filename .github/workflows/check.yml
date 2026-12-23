@@ -242,11 +242,15 @@ jobs:
       - name: Exercise the installer download in Windows PowerShell 5.1
         shell: powershell
         run: |
-          $data = Join-Path $env:RUNNER_TEMP 'fresh-media'
-          $script = './scripts/windows-media-tools.ps1'
-          $first = & $script -Action Provision -DataRoot $data
-          $second = & $script -Action Provision -DataRoot $data
-          $checked = & $script -Action Verify -DataRoot $data
+          $stage = Join-Path $env:TEMP 'Studio Setup'
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          Copy-Item scripts/windows-media-tools.* $stage
+          $script = Join-Path $stage 'windows-media-tools.ps1'
+          Set-Location $env:SystemRoot
+          $first = & powershell.exe -NoProfile -NonInteractive -File $script -Action Provision
+          if ($LASTEXITCODE -ne 0) { throw 'First install failed.' }
+          $second = & $script -Action Provision
+          $checked = & $script -Action Verify
           if (!$checked -or $first -ne $checked -or $second -ne $checked) { throw 'Media setup is not repeatable.' }
 
   windows-clean-install:
@@ -278,7 +282,7 @@ jobs:
           $log = Join-Path $env:RUNNER_TEMP 'install.log'
           $setup = Start-Process $exe.FullName -ArgumentList "$flags /LOG=`"$log`"" -Wait -PassThru
           if ($setup.ExitCode -ne 0) {
-            Get-Content $log -Tail 30
+            Get-Content $log -Tail 55
             throw "Setup exited with $($setup.ExitCode)."
           }
           if ((Get-Content -Raw (Join-Path $root 'current.version')).Trim() -ne $version) { throw 'Wrong release activated.' }
