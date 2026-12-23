@@ -44,9 +44,16 @@ function Receive-MediaArchive([string]$Target) {
   Add-Type -AssemblyName System.Net.Http
   $handler = [Net.Http.HttpClientHandler]::new()
   $handler.AllowAutoRedirect = $false
+  # Setup runs Windows PowerShell 5.1. Older .NET defaults can exclude
+  # TLS 1.2 even on a modern OS. Restore the caller's choice on exit.
   $client = [Net.Http.HttpClient]::new($handler)
+  $client.DefaultRequestHeaders.UserAgent.ParseAdd('Studio-Setup/1.0')
   $deadline = [Threading.CancellationTokenSource]::new([TimeSpan]::FromMinutes(5))
   try {
+    if ($PSVersionTable.PSEdition -eq 'Desktop') {
+      $previousProtocol = [Net.ServicePointManager]::SecurityProtocol
+      [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    }
     $response = $client.GetAsync($pin.url, [Net.Http.HttpCompletionOption]::ResponseHeadersRead, $deadline.Token).GetAwaiter().GetResult()
     if ([int]$response.StatusCode -eq 302) {
       $redirect = $response.Headers.Location
@@ -76,7 +83,13 @@ function Receive-MediaArchive([string]$Target) {
         } finally { $outputStream.Dispose() }
       } finally { $inputStream.Dispose() }
     } finally { $response.Dispose() }
-  } finally { $deadline.Dispose(); $client.Dispose() }
+  } finally {
+    $deadline.Dispose()
+    $client.Dispose()
+    if ($PSVersionTable.PSEdition -eq 'Desktop') {
+      [Net.ServicePointManager]::SecurityProtocol = $previousProtocol
+    }
+  }
 }
 
 if ($Action -eq 'Qualify') {

@@ -232,6 +232,23 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  windows-media-provision:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Exercise the installer download in Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $data = Join-Path $env:RUNNER_TEMP 'fresh-media'
+          $script = './scripts/windows-media-tools.ps1'
+          $first = & $script -Action Provision -DataRoot $data
+          $second = & $script -Action Provision -DataRoot $data
+          $checked = & $script -Action Verify -DataRoot $data
+          if (!$checked -or $first -ne $checked -or $second -ne $checked) { throw 'Media setup is not repeatable.' }
+
   windows-clean-install:
     needs: windows-installer-rehearsal
     runs-on: windows-2025
