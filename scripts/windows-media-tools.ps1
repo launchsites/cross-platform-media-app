@@ -9,6 +9,12 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+# A launcher may inherit PowerShell 7's module search path. Load the matching
+# Windows PowerShell hash and manifest commands from this host's own directory.
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+  Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1') -ErrorAction Stop
+}
+
 $pin = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'windows-media-tools.json') | ConvertFrom-Json
 
 function Assert-MediaPath([string]$Path) {
@@ -44,16 +50,9 @@ function Receive-MediaArchive([string]$Target) {
   Add-Type -AssemblyName System.Net.Http
   $handler = [Net.Http.HttpClientHandler]::new()
   $handler.AllowAutoRedirect = $false
-  # Setup runs Windows PowerShell 5.1. Older .NET defaults can exclude
-  # TLS 1.2 even on a modern OS. Restore the caller's choice on exit.
   $client = [Net.Http.HttpClient]::new($handler)
-  $client.DefaultRequestHeaders.UserAgent.ParseAdd('Studio-Setup/1.0')
   $deadline = [Threading.CancellationTokenSource]::new([TimeSpan]::FromMinutes(5))
   try {
-    if ($PSVersionTable.PSEdition -eq 'Desktop') {
-      $previousProtocol = [Net.ServicePointManager]::SecurityProtocol
-      [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    }
     $response = $client.GetAsync($pin.url, [Net.Http.HttpCompletionOption]::ResponseHeadersRead, $deadline.Token).GetAwaiter().GetResult()
     if ([int]$response.StatusCode -eq 302) {
       $redirect = $response.Headers.Location
@@ -83,13 +82,7 @@ function Receive-MediaArchive([string]$Target) {
         } finally { $outputStream.Dispose() }
       } finally { $inputStream.Dispose() }
     } finally { $response.Dispose() }
-  } finally {
-    $deadline.Dispose()
-    $client.Dispose()
-    if ($PSVersionTable.PSEdition -eq 'Desktop') {
-      [Net.ServicePointManager]::SecurityProtocol = $previousProtocol
-    }
-  }
+  } finally { $deadline.Dispose(); $client.Dispose() }
 }
 
 if ($Action -eq 'Qualify') {

@@ -247,7 +247,12 @@ jobs:
           Copy-Item scripts/windows-media-tools.* $stage
           $script = Join-Path $stage 'windows-media-tools.ps1'
           Set-Location $env:SystemRoot
-          $first = & powershell.exe -NoProfile -NonInteractive -File $script -Action Provision
+          $modules = $env:PSModulePath
+          try {
+            # Model a parent process that did not inherit the Windows module path.
+            $env:PSModulePath = $stage
+            $first = & powershell.exe -NoProfile -NonInteractive -File $script -Action Provision
+          } finally { $env:PSModulePath = $modules }
           if ($LASTEXITCODE -ne 0) { throw 'First install failed.' }
           $second = & $script -Action Provision
           $checked = & $script -Action Verify

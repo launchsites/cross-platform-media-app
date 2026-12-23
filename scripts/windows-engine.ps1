@@ -8,6 +8,13 @@ param(
   [ValidateRange(1024,65535)][int]$Port = 4457
 )
 $ErrorActionPreference = 'Stop'
+# A launcher may inherit PowerShell 7's module search path. Load the matching
+# Windows PowerShell hash and manifest commands from this host's own directory.
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+  Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1') -ErrorAction Stop
+  Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1') -ErrorAction Stop
+}
+
 $ProgressPreference = 'SilentlyContinue'
 . (Join-Path $PSScriptRoot 'windows-engine-policy.ps1')
 $version = '33.0.3'

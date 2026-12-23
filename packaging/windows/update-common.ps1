@@ -1,6 +1,13 @@
 # Shared installer/update policy. Does not launch or stop the media engine.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+# A launcher may inherit PowerShell 7's module search path. Load the matching
+# Windows PowerShell hash and manifest commands from this host's own directory.
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+  Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1') -ErrorAction Stop
+  Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1') -ErrorAction Stop
+}
+
 function Assert-ReleaseVersion([string]$Version) {
   if ($Version -notmatch '^\d{1,4}\.\d{1,4}\.\d{1,4}(?:\.\d{1,4})?$') { throw 'Use a numeric three/four-component release version.' }
 }
