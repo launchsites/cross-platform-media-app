@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:studio_app/nearby_send.dart';
+import 'package:studio_app/local_transfer.dart';
 
 void main() {
   late Directory root;
@@ -72,6 +73,11 @@ void main() {
       await session('B', '01 A Gameplay.mp4');
       await save('B/01 A Gameplay.mp4');
       expect(await NearbySend.exportFiles(root.path), isEmpty);
+      final direct = await SendBatch.open(root.path);
+      expect(direct.items.map((f) => f.name), [
+        'Session 1 - 01 A Gameplay.mp4',
+        'Session 2 - 01 A Gameplay.mp4',
+      ]);
     },
   );
   test(

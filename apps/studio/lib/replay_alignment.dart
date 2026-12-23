@@ -6,8 +6,11 @@ import 'dart:typed_data';
 import 'package:studio_database/studio_database.dart';
 import 'package:studio_media/studio_media.dart';
 import 'package:studio_platform_bridge/studio_platform_bridge.dart';
+import 'package:studio_storage/studio_storage.dart';
 
 import 'replay_fingerprint.dart';
+import 'replay_phase.dart';
+import 'replay_reference.dart';
 import 'stream_import_service.dart';
 
 const _second = Duration.microsecondsPerSecond;
@@ -26,6 +29,9 @@ Future<DateTime> alignReplay(
   List<SegmentRecord> Function(String) segments,
   MediaToolchain tools, {
   void Function(bool matched)? onMatch,
+  String? workspaceId,
+  List<TransferJob> replayJobs = const [],
+  Directory? support,
 }) async {
   int? correction;
   if (!_aligning &&
@@ -33,7 +39,17 @@ Future<DateTime> alignReplay(
       item.durationSeconds <= 86400) {
     _aligning = true;
     try {
-      final result = await _match(item, recordings, segments, tools);
+      final elapsed = Stopwatch()..start();
+      final result = await _match(
+        item,
+        recordings,
+        segments,
+        tools,
+        elapsed,
+        workspaceId,
+        replayJobs,
+        support,
+      );
       if (result != null && result.abs() <= _window) correction = result;
     } on Exception {
       // Matching is optional. A decoder failure must never block import.
@@ -55,13 +71,19 @@ Future<int?> _match(
   List<RecordingRecord> recordings,
   List<SegmentRecord> Function(String) segments,
   MediaToolchain tools,
+  Stopwatch elapsed,
+  String? workspaceId,
+  List<TransferJob> replayJobs,
+  Directory? support,
 ) async {
   final origin = item.recordedUtc.microsecondsSinceEpoch;
   final durationUs = item.durationSeconds * _second;
   final lower = origin - _window;
   final upper = origin + durationUs + _window;
   final available = <_Window>[];
+  if (!await _localFile(item.path)) return null;
   for (final recording in recordings) {
+    if (workspaceId != null && recording.workspaceId != workspaceId) continue;
     final start = recording.startUtc.microsecondsSinceEpoch;
     if (start >= upper ||
         (recording.endUtc?.microsecondsSinceEpoch ?? upper) <= lower) {
@@ -82,6 +104,47 @@ Future<int?> _match(
       }
     }
   }
+  final local = await _compare(item, tools, available, elapsed);
+  if (local != null || workspaceId == null || support == null) return local;
+  for (final group in replayReferences(
+    item,
+    workspaceId,
+    replayJobs,
+    support,
+  )) {
+    if (elapsed.elapsed.inSeconds >= 30) break;
+    final references = <String, ReplayReference>{};
+    final candidates = <_Window>[];
+    for (final part in group) {
+      if (references.containsKey(part.path)) continue;
+      references[part.path] = part;
+      final from = math.max(lower, part.startUs);
+      final last = math.min(upper, part.endUs);
+      for (var t = from; t + _window <= last; t += _window) {
+        candidates.add((path: part.path, sourceUs: part.startUs, startUs: t));
+      }
+    }
+    final correction = await _compare(
+      item,
+      tools,
+      candidates,
+      elapsed,
+      references: references,
+    );
+    if (correction != null) return correction;
+  }
+  return null;
+}
+
+Future<int?> _compare(
+  StreamImport item,
+  MediaToolchain tools,
+  List<_Window> available,
+  Stopwatch elapsed, {
+  Map<String, ReplayReference>? references,
+}) async {
+  final origin = item.recordedUtc.microsecondsSinceEpoch;
+  final durationUs = item.durationSeconds * _second;
   available.sort((a, b) => a.startUs.compareTo(b.startUs));
   final windows = <_Window>[];
   for (final w in available) {
@@ -89,7 +152,7 @@ Future<int?> _match(
       windows.add(w);
     }
   }
-  if (windows.length < 2 || !await _localFile(item.path)) return null;
+  if (windows.length < 2) return null;
   final count = math.min(8, windows.length);
   final decoder = MediaToolchain(
     ffmpegPath: tools.ffmpegPath,
@@ -101,12 +164,27 @@ Future<int?> _match(
       ? null
       : await Directory.systemTemp.createTemp('replay-');
   try {
-    var index = ReplayFingerprint();
-    final elapsed = Stopwatch()..start();
+    var index = _ReplayEvidence();
+    final verified = <String, bool>{};
     final cache = <int, _Pcm?>{};
     for (var i = 0; i < count; i++) {
       if (elapsed.elapsed.inSeconds >= 30) break;
-      final w = windows[(i * (windows.length - 1) / (count - 1)).round()];
+      var w = windows[(i * (windows.length - 1) / (count - 1)).round()];
+      if (references != null) {
+        // A restored download or the original upload may be the only
+        // remaining good copy of a particular part.
+        for (final part in references.values) {
+          if (part.startUs != w.sourceUs || part.endUs < w.startUs + _window) {
+            continue;
+          }
+          verified[part.path] ??= await part.available();
+          if (verified[part.path]!) {
+            w = (path: part.path, sourceUs: w.sourceUs, startUs: w.startUs);
+            break;
+          }
+        }
+        if (verified[w.path] != true) continue;
+      }
       final ref = await _decode(
         decoder,
         scratch,
@@ -156,18 +234,32 @@ Future<bool> _localFile(String path) async =>
 
 // Separate functions prevent the isolate closure from capturing the database,
 // platform channel, temp directory or other decoded windows.
-Future<ReplayFingerprint> _accumulate(
-  ReplayFingerprint index,
+class _ReplayEvidence {
+  final fingerprint = ReplayFingerprint();
+  final phase = ReplayPhase();
+  int? correctionUs() {
+    final wide = fingerprint.correctionUs();
+    final near = phase.correctionUs();
+    if (wide != null && near != null && (wide - near).abs() > 170000) {
+      return null;
+    }
+    return wide ?? near;
+  }
+}
+
+Future<_ReplayEvidence> _accumulate(
+  _ReplayEvidence index,
   _Pcm ref,
   List<_Pcm> candidates,
 ) => Isolate.run(() {
   for (final c in candidates) {
-    index.add(ref.samples, ref.startUs, c.samples, c.startUs);
+    index.fingerprint.add(ref.samples, ref.startUs, c.samples, c.startUs);
+    index.phase.add(ref.samples, ref.startUs, c.samples, c.startUs);
   }
   return index;
 });
 
-Future<int?> _correction(ReplayFingerprint index) =>
+Future<int?> _correction(_ReplayEvidence index) =>
     Isolate.run(index.correctionUs);
 
 Future<_Pcm?> _decode(
@@ -199,8 +291,8 @@ Future<_Pcm?> _decode(
       'error',
       '-y',
       ...safeMediaInputOptions,
-      '-ss',
-      (offsetUs / _second).toStringAsFixed(6),
+      // Seeking to zero can discard the AAC priming edit and skew overlap votes.
+      if (offsetUs > 0) ...['-ss', (offsetUs / _second).toStringAsFixed(6)],
       '-i',
       File(path).absolute.path,
       '-t',

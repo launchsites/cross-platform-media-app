@@ -57,11 +57,10 @@ extension SharedMoments on WorkspaceController {
     final end = start + duration.inMicroseconds;
     if (end <= start) throw StateError('Wait for the first second of video.');
     final key = _marksKey;
-    final count = _ownMarks.length;
-    await addMoment(Span(math.max(start, end - length.inMicroseconds), end));
-    final rows = _ownMarks;
-    if (rows.length <= count) return null;
-    final id = rows.last.id;
+    final id = _saveMoment(
+      Span(math.max(start, end - length.inMicroseconds), end),
+    );
+    if (id == null) return null;
     return () {
       if (_shuttingDown ||
           workspace == null ||
@@ -98,6 +97,12 @@ extension SharedMoments on WorkspaceController {
     String title = '',
     bool share = false,
   }) async {
+    _saveMoment(range, title: title);
+    if (share) await publishMoments(explicit: true);
+  }
+
+  // Bind Undo to this tap before another tap can append a different mark.
+  String? _saveMoment(Span range, {String title = ''}) {
     final mark = HighlightMark(
       range.start,
       range.end,
@@ -105,10 +110,12 @@ extension SharedMoments on WorkspaceController {
       title: title.trim(),
     );
     final rows = _ownMarks;
-    if (!rows.any((r) => r.id == mark.id)) rows.add(mark);
+    final id = mark.id;
+    if (rows.any((r) => r.id == id)) return null;
+    rows.add(mark);
     database!.writeSetting(_marksKey, rows.map((m) => m.data).toList());
     _updateMoments();
-    if (share) await publishMoments(explicit: true);
+    return id;
   }
 
   Map<String, Object> _batch(Iterable<HighlightMark> items) => {
@@ -120,9 +127,13 @@ extension SharedMoments on WorkspaceController {
       return {};
     }
     final start = record.startUtc.microsecondsSinceEpoch;
-    final marks = _ownMarks.reversed
+    final own = _ownMarks;
+    if (own.isEmpty) return {};
+    final withheld = _withheldMarks;
+    final marks = own.reversed
         .where(
           (m) =>
+              !withheld.contains(m.id) &&
               m.end > start &&
               m.start <
                   (record.endUtc ?? DateTime.now()).microsecondsSinceEpoch,
@@ -131,6 +142,24 @@ extension SharedMoments on WorkspaceController {
     return marks.isEmpty ? {} : {'studioClips': _batch(marks)};
   }
 
+  Iterable<TransferJob> get _clipUploads => jobs.where(
+    (job) =>
+        job.direction == TransferDirection.upload &&
+        job.providerId == workspace!.id &&
+        job.id.startsWith('highlights-${workspace!.id}-') &&
+        job.remoteKey.endsWith('/Highlights.json'),
+  );
+
+  // A cancelled batch must not reappear in a later video's backup metadata.
+  Set<String> get _withheldMarks => {
+    for (final j in _clipUploads)
+      if (j.status == TransferStatus.cancelled ||
+          j.status == TransferStatus.paused)
+        for (final m in readMarks(j.metadata['studioClips'])) m.id,
+  };
+
+  static final _publishing = Expando<Completer<void>>();
+
   Future<void> publishMoments({bool explicit = false}) async {
     final w = workspace;
     if (w == null ||
@@ -138,52 +167,136 @@ extension SharedMoments on WorkspaceController {
         transfers == null ||
         !sharingConfigured(w) ||
         (!explicit && (!w.autoShare || recording))) {
+      if (explicit) {
+        throw StateError('Connect your gallery before sharing clips.');
+      }
       return;
     }
     final key = _marksKey;
+    bool current() =>
+        !_shuttingDown &&
+        workspace?.id == w.id &&
+        _marksKey == key &&
+        (explicit || workspace!.autoShare);
+    // An editor can extend a clip while the previous batch is being flushed.
+    // Serialize snapshots instead of dropping the second share request.
+    while (_publishing[this] != null) {
+      await _publishing[this]!.future;
+      if (!current()) return;
+    }
     final marks = _ownMarks;
-    if (marks.isEmpty || !_publishingMarks.add(key)) return;
+    if (marks.isEmpty) return;
+    final cursor = database!.readSetting('sent.$key');
+    if (!explicit && cursor == marks.length) return;
+    final gate = _publishing[this] = Completer<void>();
+    _publishingMarks.add(key);
     try {
-      final sent = database!.readSetting('sent.$key');
-      final cursor = sent is int && sent <= marks.length && sent >= 0
-          ? sent
-          : 0;
-      for (var i = cursor; i < marks.length; i += 48) {
-        final end = math.min(marks.length, i + 48);
-        final batch = _batch(marks.sublist(math.max(0, i - 8), end));
+      // A cursor means queued, never delivered. On explicit retry, compare
+      // each mark against durable jobs, including batches from older versions.
+      final covered = <String>{};
+      final withheld = <String>{};
+      final failed = <TransferJob>[];
+      for (final job in _clipUploads) {
+        final ids = readMarks(job.metadata['studioClips']).map((m) => m.id);
+        if (job.status == TransferStatus.cancelled ||
+            job.status == TransferStatus.paused) {
+          withheld.addAll(ids);
+        }
+        if (explicit && job.status == TransferStatus.cancelled) continue;
+        if (explicit && job.status == TransferStatus.failed) {
+          failed.add(job);
+          continue;
+        }
+        covered.addAll(ids);
+      }
+
+      final ownIds = marks.map((m) => m.id).toSet();
+      for (final job in failed) {
+        final rows = readMarks(job.metadata['studioClips']);
+        if (rows.isEmpty ||
+            rows.any((m) => !ownIds.contains(m.id)) ||
+            rows.every((m) => covered.contains(m.id))) {
+          continue;
+        }
+        final bytes = utf8.encode(jsonEncode(_batch(rows)));
+        final digest = sha256.convert(bytes).toString();
+        if (job.remoteKey != 'shared-files/$digest/Highlights.json' ||
+            job.localPath != _clipPath(digest)) {
+          continue;
+        }
+        await _writeClips(digest, bytes);
+        if (!current()) return;
+        final status = transferDatabase!.get(job.id)?.status;
+        if (status == TransferStatus.failed) transfers!.resume(job.id);
+        if (status != TransferStatus.cancelled && status != null) {
+          covered.addAll(rows.map((m) => m.id));
+        }
+      }
+      final pending = marks.where((m) => !covered.contains(m.id)).toList();
+      final backup = marks
+          .where((m) => covered.contains(m.id) && !withheld.contains(m.id))
+          .toList()
+          .reversed
+          .take(8)
+          .toList()
+          .reversed
+          .toList();
+      for (var i = 0; i < pending.length; i += 48) {
+        final end = math.min(pending.length, i + 48);
+        final batch = _batch([
+          if (i == 0) ...backup,
+          ...pending.sublist(math.max(0, i - 8), end),
+        ]);
         final bytes = utf8.encode(jsonEncode(batch));
         final digest = sha256.convert(bytes).toString();
-        final id = 'highlights-${w.id}-$digest';
-        if (transferDatabase!.get(id) == null) {
-          final dir = Directory(p.join(support.path, 'clip-index', digest));
-          await dir.create(recursive: true);
-          final file = File(p.join(dir.path, 'Highlights.json'));
-          await file.writeAsBytes(bytes, flush: true);
-          if (workspace?.id != w.id ||
-              _marksKey != key ||
-              _shuttingDown ||
-              (!explicit && !workspace!.autoShare)) {
-            return;
-          }
-          transfers!.enqueueUpload(
-            id: id,
-            providerId: w.id,
-            sourcePath: file.path,
-            remoteKey: 'shared-files/$digest/Highlights.json',
-            metadata: {
-              'schemaVersion': 1,
-              'kind': 'sharedFile',
-              'displayName': 'Highlights.json',
-              'creatorName': creatorName,
-              'studioClips': batch,
-            },
-          );
-        }
-        database!.writeSetting('sent.$key', end);
+        final base = 'highlights-${w.id}-$digest';
+        await _writeClips(digest, bytes);
+        if (!current()) return;
+        transfers!.enqueueUpload(
+          id: transferDatabase!.get(base) == null
+              ? base
+              : '$base-${newTransferId()}',
+          providerId: w.id,
+          sourcePath: _clipPath(digest),
+          remoteKey: 'shared-files/$digest/Highlights.json',
+          metadata: {
+            'schemaVersion': 1,
+            'kind': 'sharedFile',
+            'displayName': 'Highlights.json',
+            'creatorName': creatorName,
+            'studioClips': batch,
+          },
+        );
       }
+      database!.writeSetting('sent.$key', marks.length);
     } finally {
       _publishingMarks.remove(key);
+      _publishing[this] = null;
+      gate.complete();
     }
+  }
+
+  String _clipPath(String digest) => p.join(
+    support.path,
+    'shared-files',
+    // iPad restores managed paths only under a UUID and content digest.
+    const Uuid().v5('6ba7b810-9dad-11d1-80b4-00c04fd430c8', _marksKey),
+    digest,
+    'Highlights.json',
+  );
+
+  Future<void> _writeClips(String digest, List<int> bytes) async {
+    final file = File(_clipPath(digest));
+    await file.parent.create(recursive: true);
+    if (!p.isWithin(
+          await support.resolveSymbolicLinks(),
+          await file.parent.resolveSymbolicLinks(),
+        ) ||
+        await FileSystemEntity.type(file.path, followLinks: false) ==
+            FileSystemEntityType.link) {
+      throw StateError('Could not safely save the clip list.');
+    }
+    await file.writeAsBytes(bytes, flush: true);
   }
 }
 
@@ -246,6 +359,9 @@ extension MomentEditing on WorkspaceController {
           database!.segments,
           MediaToolchain(ffmpegPath: ffmpegPath, ffprobePath: ffprobePath),
           onMatch: (value) => matched = value,
+          workspaceId: w.id,
+          replayJobs: jobs,
+          support: support,
         );
       } finally {
         busy = false;

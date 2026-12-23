@@ -142,6 +142,19 @@ extension _MomentsUI on _WorkspaceShellState {
           showSelectedIcon: false,
           onSelectionChanged: (s) => _clipState(() => _showMoments = s.single),
         ),
+        if (Platform.isWindows)
+          IconButton(
+            tooltip: 'Send a saved export or retry',
+            icon: const Icon(Icons.send_to_mobile),
+            onPressed: m.recording || m.busy || exporting
+                ? null
+                : () => run(() async {
+                    final path = await getDirectoryPath(
+                      confirmButtonText: 'Choose a Studio export',
+                    );
+                    if (path != null && mounted) await _sendExport(path);
+                  }),
+          ),
         if (!_showMoments)
           TextButton.icon(
             icon: const Icon(Icons.add_link),
@@ -262,10 +275,17 @@ extension _MomentsUI on _WorkspaceShellState {
               children: [
                 for (final day in days.entries) ...[
                   ListTile(
-                    title: Text(
-                      day.key,
-                      style: Theme.of(context).textTheme.titleLarge,
-                    ),
+                    title: Text(switch (DateTime.tryParse(day.key)) {
+                      final date? =>
+                        MediaQuery.sizeOf(context).width < 560
+                            ? MaterialLocalizations.of(
+                                context,
+                              ).formatShortDate(date)
+                            : MaterialLocalizations.of(
+                                context,
+                              ).formatFullDate(date),
+                      null => day.key,
+                    }, style: Theme.of(context).textTheme.titleLarge),
                     trailing: TextButton(
                       onPressed: () => _clipState(() {
                         final ids = day.value.map((c) => c.id).toSet();
@@ -496,39 +516,51 @@ extension _MomentsUI on _WorkspaceShellState {
 
   Future<void> _desktopHandoff(String folder) async {
     if (!mounted) return;
-    await showDialog<void>(
+    final action = await showDialog<String>(
       context: context,
-      builder: (ctx) => SimpleDialog(
-        title: const Text('Ready to edit'),
-        children: [
-          Padding(
-            padding: const EdgeInsets.all(20),
-            child: SelectableText(folder),
-          ),
-          SimpleDialogOption(
-            onPressed: () {
-              Navigator.pop(ctx);
-              run(() async {
-                await launchUrl(Uri.directory(folder));
-              });
-            },
-            child: const Text('Open folder'),
-          ),
-          if (Platform.isWindows)
-            SimpleDialogOption(
-              onPressed: () {
-                Navigator.pop(ctx);
-                run(() => _nearby(folder));
-              },
-              child: const Text('Send to iPad with LocalSend'),
-            ),
-          SimpleDialogOption(
+      builder: (ctx) => AlertDialog(
+        title: const Text('Your videos are ready'),
+        content: Text(
+          Platform.isWindows
+              ? 'Want to send these files to another device over Wi-Fi? They’ll stay on this PC too.'
+              : 'Your editing files are ready.',
+        ),
+        actions: [
+          TextButton(
             onPressed: () => Navigator.pop(ctx),
             child: const Text('Done'),
           ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'folder'),
+            child: const Text('Open folder'),
+          ),
+          if (Platform.isWindows)
+            FilledButton.icon(
+              onPressed: () => Navigator.pop(ctx, 'send'),
+              icon: const Icon(Icons.send_to_mobile),
+              label: const Text('Send to another device'),
+            ),
         ],
       ),
     );
+    if (!mounted) return;
+    if (action == 'folder') await launchUrl(Uri.directory(folder));
+    if (action == 'send') await _sendExport(folder);
+  }
+
+  Future<void> _sendExport(String folder) async {
+    final db = m.database;
+    if (db == null) return;
+    final external = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _TransferDialog(
+        folder: folder,
+        read: db.readSetting,
+        write: db.writeSetting,
+      ),
+    );
+    if (external == true && mounted) await _nearby(folder);
   }
 
   Future<void> _nearby(String folder) async {

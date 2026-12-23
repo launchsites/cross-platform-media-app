@@ -6,11 +6,13 @@ While recording, tap the star and choose how far back to save. Undo removes your
 
 Choose a clip to add minutes before or after it. Save the extra footage alone or prepare the longer clip. Refresh before exporting to include any new viewpoints. Previously exported files stay as they were.
 
-Use Import stream for a replay you own. Paste a finished Twitch or YouTube replay link and enter the player’s name. Check the suggested local start time. If the platform supplies only a publication time, this can be later than the broadcast. You can correct it before importing. Choose a saved MP4 if the site requires sign-in or cannot supply a supported format. Check the timing against shared sounds. Studio searches up to one minute either side of the suggested start using recordings already on this device. Gallery shows Audio synced when the sounds agree. With Estimated time, clip exports include up to 15 extra seconds at both ends on all tracks. The original highlight stays unchanged.
+Use Import stream for a replay you own. Paste a finished Twitch or YouTube replay link and enter the player’s name. Check the suggested local start time. If the platform supplies only a publication time, this can be later than the broadcast. You can correct it before importing. Choose a saved MP4 if the site requires sign-in or cannot supply a supported format. Check the timing against shared sounds. Studio searches up to one minute either side of the suggested start using recordings and earlier imports already on this device. Gallery shows Audio synced when the sounds agree. With Estimated time, clip exports include up to 15 extra seconds at both ends on all tracks. The original highlight stays unchanged.
 
 Prepare for CapCut creates matching timelines. Put the videos at the same starting point in your editor. A black section means that player had no footage there. An available Voices.m4a goes on a separate audio track once. Use Share Discord voices only when everyone agrees to share the audio with the entire destination. The voice mix requires a separate action for each recording.
 
-On Windows, choose Send to iPad with LocalSend after export. Open LocalSend on both devices on the same network, select the iPad and accept there.
+After exporting on Windows, choose Send to another device. Connect both devices to the same Wi-Fi. Open LocalSend on the iPad and allow local network access. Select the iPad in Studio, check the files and accept on the iPad. If the iPad is missing, reopen LocalSend while Studio is looking for it.
+
+Studio remembers completed files for that device. If a transfer stops, retry the missing files. An interrupted file may start again. If Studio lost the final confirmation, check the iPad before resending that file.
 
 Under Settings → Storage, select an age or size target for downloads. On Windows, Download recent recordings queues the newest whole recordings that fit. Run it again for newer recordings. Automatic cleanup requires a fresh, complete Telegram scan. Originals and pending uploads can take storage over your target. Clearing downloads leaves originals, exports and Telegram’s internal cache alone.
 

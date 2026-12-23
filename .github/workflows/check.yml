@@ -153,7 +153,7 @@ jobs:
         working-directory: apps/studio
         shell: pwsh
         run: |
-          flutter test --no-pub test/widget_test.dart test/apple_bridge_test.dart test/workspace_destination_test.dart
+          flutter test --no-pub test/widget_test.dart test/apple_bridge_test.dart test/workspace_destination_test.dart test/local_transfer_test.dart test/nearby_send_test.dart test/replay_phase_test.dart test/replay_fingerprint_test.dart test/moments_sync_test.dart
           if ($LASTEXITCODE -ne 0) { throw 'Native smoke tests failed.' }
       - name: Compile Windows application source
         id: windows_build
@@ -188,7 +188,7 @@ jobs:
 
   windows-installer-rehearsal:
     # This deliberately has no Telegram registration, signing key or account data.
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/qa/'))
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/qa/') || github.ref == 'refs/heads/feature/studio-sessions'))
     runs-on: windows-2022
     timeout-minutes: 60
     steps:

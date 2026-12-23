@@ -110,7 +110,10 @@ final class NearbySend {
 
   /// Never pass a folder to LocalSend. That would also select manifests,
   /// unrelated media and files subsequently copied into the directory.
-  static Future<List<String>> exportFiles(String folder) async {
+  static Future<List<String>> exportFiles(
+    String folder, {
+    bool distinguishSessions = false,
+  }) async {
     if (!p.isAbsolute(folder) || p.dirname(folder) == folder) return const [];
     try {
       if (!await _regular(folder, FileSystemEntityType.directory)) {
@@ -123,7 +126,9 @@ final class NearbySend {
         final file = _child(parent, name);
         if (!file.toLowerCase().endsWith(suffix) ||
             paths.length >= 1000 ||
-            !names.add(p.basename(file).toLowerCase()) ||
+            !names.add(
+              (distinguishSessions ? file : p.basename(file)).toLowerCase(),
+            ) ||
             !await _regular(file, FileSystemEntityType.file) ||
             !p.equals(await File(file).resolveSymbolicLinks(), file) ||
             await File(file).length() == 0) {

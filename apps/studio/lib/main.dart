@@ -20,6 +20,8 @@ import 'gift_sender.dart';
 import 'gift_tag.dart';
 import 'moments.dart';
 import 'nearby_send.dart';
+import 'local_transfer.dart';
+import 'local_identity.dart';
 import 'stream_import.dart';
 import 'storage_policy.dart';
 import 'package:studio_telegram/studio_telegram.dart'
@@ -47,6 +49,7 @@ part 'ipad_studio.dart';
 part 'library_gallery.dart';
 part 'gift_settings.dart';
 part 'moments_ui.dart';
+part 'local_transfer_dialog.dart';
 part 'storage_settings.dart';
 
 String _frameRate(double value) => (value - value.round()).abs() > .01
