@@ -4,6 +4,7 @@ library;
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'src/manifest_read.dart';
 import 'package:studio_core/studio_core.dart';
 export 'package:studio_core/studio_core.dart'
     show
@@ -1679,6 +1680,11 @@ final class StudioDatabase {
     return item.id;
   }
 
+  /// Read only a regular, size-limited recording manifest, including one
+  /// just published by the recording engine.
+  static Future<List<int>> readManifestBytes(String path) =>
+      readManifestFile(File(path), windows: Platform.isWindows);
+
   /// Scans app-owned folders without following links. One malformed, corrupt, or
   /// missing manifest cannot prevent recovery of unrelated completed footage.
   Future<ManifestRecoveryReport> recoverManifests(
@@ -1717,10 +1723,8 @@ final class StudioDatabase {
               p.extension(entity.path).toLowerCase() != '.json')
             continue;
           try {
-            final file = File(entity.path);
-            if (await file.length() > 2097152)
-              throw const FormatException('Recording manifest is too large.');
-            final value = metadataObject(jsonDecode(await file.readAsString()));
+            final bytes = await readManifestBytes(entity.path);
+            final value = metadataObject(jsonDecode(utf8.decode(bytes)));
             results.add(
               await importManifest(
                 value,

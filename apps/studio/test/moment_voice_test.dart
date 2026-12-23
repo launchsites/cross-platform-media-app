@@ -66,7 +66,19 @@ void main() {
     ).writeAsBytes(bytes.buffer.asUint8List());
   }
 
-  for (final suffix in ['aZ0B9x', '4313213b', 'ABCDEF09']) {
+  for (final suffix in [
+    'aZ0B9x',
+    '0',
+    '1f',
+    'a42',
+    '1234',
+    '123ab',
+    '123abc',
+    'a7b3f27',
+    '4313213b',
+    'ABCDEF09',
+    '12345678-abcd-0123-4567-123456789abc',
+  ]) {
     test('voice lookup recognizes folder suffix $suffix', () async {
       final file = await write('one', [1, 2]);
       final renamed = await file.parent.rename(

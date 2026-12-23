@@ -64,7 +64,10 @@ void main() {
     await root.delete(recursive: true);
   });
 
-  Future<String> capture({bool share = true}) async {
+  Future<String> capture({
+    bool share = true,
+    Future<void> Function(Directory)? beforeClosed,
+  }) async {
     final support = Directory(p.join(root.path, 'app'));
     model = WorkspaceController(
       applicationDirectory: support,
@@ -93,6 +96,7 @@ void main() {
     final originals = await Directory(
       p.join(model!.recordingRoot.path, 'obs'),
     ).create(recursive: true);
+    await beforeClosed?.call(Directory(p.join(model!.recordingRoot.path, id)));
     for (var sequence = 0; sequence < 2; sequence++) {
       final raw = await rawFixture.copy(
         p.join(originals.path, '$id-$sequence.mkv'),
@@ -144,6 +148,103 @@ void main() {
     }
     return id;
   }
+
+  test(
+    'OBS redelivery repairs unindexed MP4s and preserves prior files before sharing',
+    () async {
+      final previous = <String>[];
+      late final File oldStage;
+      final id = await capture(
+        beforeClosed: (folder) async {
+          await folder.create(recursive: true);
+          oldStage = await File(
+            p.join(folder.path, 'part-0000.mp4.preparing.mp4'),
+          ).writeAsString('leave alone');
+          final truncated = await File(
+            p.join(folder.path, 'part-0000.mp4'),
+          ).writeAsString('incomplete');
+          final unrelated = File(p.join(folder.path, 'part-0001.mp4'));
+          final generated = await Process.run(fixtureMediaTool('ffmpeg'), [
+            '-v',
+            'error',
+            '-nostdin',
+            '-n',
+            '-i',
+            rawFixture.path,
+            '-an',
+            '-c:v',
+            'copy',
+            unrelated.path,
+          ]);
+          expect(generated.exitCode, 0, reason: generated.stderr.toString());
+          previous.addAll([
+            await sha256File(truncated),
+            await sha256File(unrelated),
+          ]);
+        },
+      );
+      final parts = model!.database!.segments(id);
+      expect(await oldStage.readAsString(), 'leave alone');
+      expect(parts[0].sha256, parts[1].sha256);
+      for (final (i, part) in parts.indexed) {
+        expect(part.sha256, isNot(previous[i]));
+        final prior = File(part.path).parent
+            .listSync()
+            .whereType<File>()
+            .singleWhere((f) => f.path.startsWith('${part.path}.unverified-'));
+        expect(await sha256File(prior), previous[i]);
+        final job = model!.jobs.singleWhere((j) => j.id == part.id);
+        expect(job.remoteFile!.sha256, part.sha256);
+      }
+    },
+  );
+
+  test(
+    'OBS redelivery restores a damaged indexed part only from its exact original',
+    () async {
+      final id = await capture(share: false);
+      final first = model!.database!.segments(id).first;
+      final ready = File(first.path);
+      await ready.writeAsString('broken copy');
+      void retry() => engine.emit(
+        EngineEvent('closedFile', {
+          'recordingId': id,
+          'path': engine.rawFiles.first.path,
+          'sequence': 0,
+        }),
+      );
+      retry();
+      await waitUntil(() => !model!.preparingMedia, model!);
+      expect(model!.error, isNull);
+      expect(await sha256File(ready), first.sha256);
+      retry();
+      await waitUntil(() => !model!.preparingMedia, model!);
+      expect(model!.error, isNull);
+      expect(model!.database!.segments(id), hasLength(2));
+      expect(
+        ready.parent.listSync().where(
+          (f) => f.path.startsWith('${first.path}.unverified-'),
+        ),
+        hasLength(1),
+      );
+      expect(model!.jobs, isEmpty);
+      // A damaged source must not displace an existing copy or leave a
+      // half-written candidate behind.
+      await ready.writeAsString('keep this copy');
+      await engine.rawFiles.first.writeAsString('bad source');
+      retry();
+      await waitUntil(() => !model!.preparingMedia, model!);
+      expect(model!.error, isNotNull);
+      expect(await ready.readAsString(), 'keep this copy');
+      expect(model!.database!.segments(id).first.sha256, first.sha256);
+      expect(
+        ready.parent.listSync().where(
+          (f) => p.basename(f.path).startsWith('.obs-'),
+        ),
+        isEmpty,
+      );
+    },
+  );
 
   Future<Map<String, String>> remoteBytes() async {
     final output = <String, String>{};

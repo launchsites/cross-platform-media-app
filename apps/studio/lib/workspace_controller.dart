@@ -2394,7 +2394,8 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> _prepareObsSegment(String id, Map<String, dynamic> data) async {
     final source = File(data['path'] as String);
-    if (!await source.exists()) {
+    if (await FileSystemEntity.type(source.path, followLinks: false) !=
+        FileSystemEntityType.file) {
       throw StateError('A recording segment could not be found.');
     }
     final sequence = data['sequence'] as int;
@@ -2414,94 +2415,162 @@ class WorkspaceController extends ChangeNotifier {
       directory.path,
       'part-${sequence.toString().padLeft(4, '0')}.mp4',
     );
-    final partial = '$ready.preparing.mp4';
+    final previous = database!.segments(id);
+    final existing = previous
+        .where((item) => item.sequence == sequence)
+        .firstOrNull;
+    if (existing != null && !p.equals(existing.path, ready)) {
+      throw StateError(
+        'The saved part belongs to another location. Both files were kept.',
+      );
+    }
+    // Only a committed segment hash can identify a prior remux. A crash can
+    // leave an unindexed, partial or unrelated MP4 at the expected filename.
+    final target = File(ready);
+    final type = await FileSystemEntity.type(ready, followLinks: false);
+    if (type != FileSystemEntityType.notFound &&
+        type != FileSystemEntityType.file) {
+      throw StateError(
+        'The recording destination is not an ordinary file. The original is safe.',
+      );
+    }
+    final cachedHash = type == FileSystemEntityType.file
+        ? await sha256File(target)
+        : null;
+    final originalsKey = 'originals.${sha256.convert(utf8.encode(id))}';
+    final originals = (database!.readSetting(originalsKey) as List? ?? const [])
+        .map((v) => Map<String, Object?>.from(v as Map))
+        .toList();
+    final original = originals
+        .where((v) => v['path'] == source.absolute.path)
+        .firstOrNull;
+    final remux =
+        existing == null || original == null || cachedHash != existing.sha256;
+    final sourceBefore = await source.stat();
     final tools = MediaToolchain(
       ffmpegPath: ffmpegPath,
       ffprobePath: ffprobePath,
     );
     _mediaCancellation.throwIfCancelled();
-    if (!await File(ready).exists()) {
-      if (await File(partial).exists()) await File(partial).delete();
-      await tools.run(ffmpegPath, [
-        '-v',
-        'error',
-        '-nostdin',
-        '-n',
-        '-protocol_whitelist',
-        'file,pipe',
-        '-f',
-        'matroska',
-        '-i',
-        source.path,
-        '-map',
-        '0',
-        '-c',
-        'copy',
-        '-movflags',
-        '+faststart',
-        partial,
-      ], cancellation: _mediaCancellation);
-      await File(partial).rename(ready);
-    }
-    final media = await MediaProbe(
-      tools,
-    ).inspect(ready, fullDecode: true, cancellation: _mediaCancellation);
-    if (!media.containerName.split(',').contains('mov')) {
-      throw StateError(
-        'The recording could not be prepared as MP4. The original is safe.',
+    // Keep the stage on the same volume as its destination. Never reuse or
+    // delete an old preparation file left by another attempt.
+    final stage = remux ? await directory.createTemp('.obs-') : null;
+    final staged = stage == null ? null : File(p.join(stage.path, 'part.mp4'));
+    try {
+      if (staged != null) {
+        await tools.run(ffmpegPath, [
+          '-v',
+          'error',
+          '-nostdin',
+          '-n',
+          '-protocol_whitelist',
+          'file,pipe',
+          '-f',
+          'matroska',
+          '-i',
+          source.path,
+          '-map',
+          '0',
+          '-c',
+          'copy',
+          '-movflags',
+          '+faststart',
+          staged.path,
+        ], cancellation: _mediaCancellation);
+      }
+      final media = await MediaProbe(tools).inspect(
+        staged?.path ?? ready,
+        fullDecode: true,
+        cancellation: _mediaCancellation,
       );
-    }
-    if (media.video.single.codec != 'h264' ||
-        media.audio.any((stream) => stream.codec != 'aac')) {
-      throw StateError(
-        'The recording engine used an unsupported format. Your original footage is safe. Stop recording and prepare your equipment again.',
-      );
-    }
-    final streams = [for (final stream in media.streams) stream.raw];
-    final seconds = media.videoDuration == null
-        ? null
-        : media.videoDuration!.inMicroseconds / 1000000;
-    if (seconds == null || seconds <= 0) {
-      throw StateError(
-        'The recording video timestamps are unavailable. The original has been kept.',
-      );
-    }
-    _storeMediaFacts(id, streams);
-    final originalsKey = 'originals.${sha256.convert(utf8.encode(id))}';
-    final originals = (database!.readSetting(originalsKey) as List? ?? const [])
-        .map((v) => Map<String, Object?>.from(v as Map))
-        .toList();
-    if (!originals.any((v) => v['path'] == source.absolute.path)) {
-      final before = await source.stat();
+      if (!media.containerName.split(',').contains('mov')) {
+        throw StateError(
+          'The recording could not be prepared as MP4. The original is safe.',
+        );
+      }
+      if (media.video.single.codec != 'h264' ||
+          media.audio.any((stream) => stream.codec != 'aac')) {
+        throw StateError(
+          'The recording engine used an unsupported format. Your original footage is safe. Stop recording and prepare your equipment again.',
+        );
+      }
+      final streams = [for (final stream in media.streams) stream.raw];
+      final seconds = media.videoDuration == null
+          ? null
+          : media.videoDuration!.inMicroseconds / 1000000;
+      if (seconds == null || seconds <= 0) {
+        throw StateError(
+          'The recording video timestamps are unavailable. The original has been kept.',
+        );
+      }
       final hash = await sha256File(source);
       final after = await source.stat();
-      if (before.size != after.size || before.modified != after.modified) {
+      if (sourceBefore.size != after.size ||
+          sourceBefore.modified != after.modified ||
+          (original != null && original['sha256'] != hash)) {
         throw StateError(
           'A closed original changed unexpectedly. It has been preserved.',
         );
       }
-      originals.add({
-        'path': source.absolute.path,
-        'root': source.parent.absolute.path,
-        'sizeBytes': after.size,
-        'sha256': hash,
-      });
-      database!.writeSetting(originalsKey, originals);
+      if (staged != null) {
+        final stagedHash = existing != null || cachedHash != null
+            ? await sha256File(staged)
+            : null;
+        if (existing != null && stagedHash != existing.sha256) {
+          throw StateError(
+            'The original could not rebuild the exact saved part. Existing files were kept.',
+          );
+        }
+        _mediaCancellation.throwIfCancelled();
+        if (await FileSystemEntity.type(ready, followLinks: false) != type ||
+            (cachedHash != null && await sha256File(target) != cachedHash)) {
+          throw StateError(
+            'The recording folder changed during recovery. Your original is safe.',
+          );
+        }
+        if (cachedHash == null || cachedHash != stagedHash) {
+          if (cachedHash != null) {
+            await target.rename('$ready.unverified-${const Uuid().v4()}');
+          }
+          await staged.rename(ready);
+        }
+      }
+      if (original == null) {
+        originals.add({
+          'path': source.absolute.path,
+          'root': source.parent.absolute.path,
+          'sizeBytes': after.size,
+          'sha256': hash,
+        });
+        database!.writeSetting(originalsKey, originals);
+      }
+      _storeMediaFacts(id, streams);
+      final offset =
+          existing?.startOffsetUs ??
+          (previous.isEmpty ? 0 : previous.last.endOffsetUs);
+      await _publish(
+        id,
+        ready,
+        sequence,
+        offset,
+        offset + (seconds * 1000000).round(),
+      );
+    } finally {
+      if (stage != null && staged != null) {
+        try {
+          if (await FileSystemEntity.type(stage.path, followLinks: false) ==
+              FileSystemEntityType.directory) {
+            if (await FileSystemEntity.type(staged.path, followLinks: false) ==
+                FileSystemEntityType.file) {
+              await staged.delete();
+            }
+            await stage.delete();
+          }
+        } on FileSystemException {
+          // Leave locked or unexpected items in place. Do not mask the original error.
+        }
+      }
     }
-    final previous = database!.segments(id);
-    final existing = previous
-        .where((item) => item.sequence == sequence)
-        .firstOrNull;
-    final offset =
-        existing?.startOffsetUs ??
-        (previous.isEmpty ? 0 : previous.last.endOffsetUs);
-    await _publish(
-      id,
-      ready,
-      sequence,
-      offset,
-      offset + (seconds * 1000000).round(),
-    );
   }
 
   void _storeMediaFacts(String id, List<Map<String, dynamic>> streams) {

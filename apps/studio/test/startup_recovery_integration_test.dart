@@ -121,7 +121,8 @@ void main() {
     );
     await waitUntil(() => File(manifestPath).existsSync());
     expect(controller.database!.recordingMediaComplete(id), isTrue);
-    final manifest = jsonDecode(await File(manifestPath).readAsString()) as Map;
+    final bytes = await StudioDatabase.readManifestBytes(manifestPath);
+    final manifest = jsonDecode(utf8.decode(bytes)) as Map;
     expect((manifest['completion'] as Map)['captureComplete'], isTrue);
     expect((manifest['completion'] as Map)['expectedSegmentCount'], 1);
     expect((manifest['completion'] as Map)['recordingComplete'], isTrue);
@@ -175,7 +176,9 @@ void main() {
     'corrupt metadata rebuilds authoritative offline recording from its final manifest without sharing',
     () async {
       final saved = await recordLocally();
-      final finalBytes = await File(saved.manifestPath).readAsBytes();
+      final finalBytes = await StudioDatabase.readManifestBytes(
+        saved.manifestPath,
+      );
       final broken = utf8.encode('preserve corrupted recording index exactly');
       await File(
         p.join(root.path, 'metadata.sqlite'),
@@ -196,7 +199,10 @@ void main() {
             'Recovered manifests must not restore sharing destinations or consent.',
       );
       expect(controller.database!.readSetting('sharing.${saved.id}'), isNull);
-      expect(await File(saved.manifestPath).readAsBytes(), finalBytes);
+      expect(
+        await StudioDatabase.readManifestBytes(saved.manifestPath),
+        finalBytes,
+      );
       final quarantine = root.listSync().singleWhere(
         (f) => p.basename(f.path).startsWith('metadata.sqlite.corrupt-'),
       );
@@ -219,9 +225,9 @@ void main() {
     'corrupt transfer queue retains media and metadata without claiming old jobs were restored',
     () async {
       final saved = await recordLocally();
+      final bytes = await StudioDatabase.readManifestBytes(saved.manifestPath);
       final beforeRecording =
-          (jsonDecode(await File(saved.manifestPath).readAsString())
-              as Map)['recording'];
+          (jsonDecode(utf8.decode(bytes)) as Map)['recording'];
       final oldQueue = TransferDatabase.open(
         p.join(root.path, 'transfers.sqlite'),
       );

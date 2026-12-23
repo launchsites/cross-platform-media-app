@@ -1,5 +1,13 @@
 # Implementation status
 
+## Closed OBS recording recovery (2026-12-23)
+
+Studio checks a saved part against its committed digest before reuse. When an expected MP4 has no committed digest, Studio remuxes the closed MKV in a new staging directory and validates the complete result before publication. A conflicting file is retained beside the repaired part with an unverified suffix. An indexed part can only be rebuilt with the same digest. The original MKV is preserved.
+
+Local controller tests exercised clean, truncated and unrelated MP4 files with generated recordings from the Windows VM. Joined video, audio and a manifest exported successfully. This does not establish game capture performance on a physical PC.
+
+The clock probe prepares its random fraction and receive listener before sampling elapsed time and UTC. It still rejects a discrepancy above 100 ms. The Simulator stream also reconnected to the local receiver after a deliberate 15-second stall. Public streaming and household network conditions remain unverified.
+
 ## Replay timing (2026-12-23)
 
 Public metadata probes on desktop and the embedded simulator interpreter returned the same dates for one Twitch replay and one YouTube replay. The Twitch sample had only a publication date. The YouTube sample provided a distinct broadcast timestamp. No account credentials or remote video downloads were used. The optional iPad bridge joined generated H.264 video and AAC audio with AVFoundation passthrough and preserved encoded stream hashes after a cancelled join and retry.

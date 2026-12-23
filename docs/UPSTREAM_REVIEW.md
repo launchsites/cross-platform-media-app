@@ -265,3 +265,9 @@ Reviewed Songbird 0.6.1 source for Driver.connect, VoiceTick, SpeakingStateUpdat
 ## LocalSend
 
 The Windows sender uses the [v2 protocol](https://github.com/localsend/protocol/blob/main/README.md). Local integration checks used the upstream [receiver](https://github.com/localsend/localsend/blob/c9c3e3fc01fbf96a835838b067a30f51787344bc/packages/core/src/http/server/v2.rs) and [TLS implementation](https://github.com/localsend/localsend/blob/c9c3e3fc01fbf96a835838b067a30f51787344bc/packages/core/src/http/server/mod.rs) with a loopback listener. Studio does not bundle the receiver. LocalSend runs on the receiving device.
+
+## Dart 3.14 Windows voice folders
+
+The pinned [Windows Directory.createTemp implementation](https://github.com/dart-lang/sdk/blob/fa8c1270c374c1346931583a17c3b7f278d3822d/runtime/bin/directory_win.cc) formats its random uint32 with unpadded hexadecimal and falls back to a UUID. Recovery tests cover each possible hexadecimal width and the fallback.
+
+The clean Windows install job uses [actions/download-artifact v7.0.0](https://github.com/actions/download-artifact/tree/37930b1c2abaa49bbe596cd826c3c89aef350131) pinned to its reviewed commit. It consumes the unsigned, unconfigured setup from the same workflow run on a fresh runner.

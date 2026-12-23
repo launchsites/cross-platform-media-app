@@ -232,6 +232,54 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  windows-clean-install:
+    needs: windows-installer-rehearsal
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      actions: read
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: studio-installer-unsigned-no-accounts-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/studio-install-input
+      - name: Install, exercise the recording tools and uninstall on a fresh runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:LOCALAPPDATA 'Programs/MediaWorkspace'
+          if (Test-Path $root) { throw 'Expected a clean runner.' }
+          $inputDir = Join-Path $env:RUNNER_TEMP 'studio-install-input'
+          $receipt = Get-Content -Raw (Join-Path $inputDir 'ARTIFACTS.json') | ConvertFrom-Json
+          $version = $receipt.version
+          if ($version -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw 'Invalid version.' }
+          $exe = Get-Item (Join-Path $inputDir "media-workspace-$version-windows-x64.exe")
+          $entries = @($receipt.files | Where-Object name -EQ $exe.Name)
+          if ($entries.Count -ne 1 -or $entries[0].bytes -ne $exe.Length -or
+              $entries[0].sha256 -ne (Get-FileHash $exe.FullName).Hash) { throw 'Invalid installer receipt.' }
+          $flags = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-'
+          $log = Join-Path $env:RUNNER_TEMP 'install.log'
+          $setup = Start-Process $exe.FullName -ArgumentList "$flags /LOG=`"$log`"" -Wait -PassThru
+          if ($setup.ExitCode -ne 0) {
+            Get-Content $log -Tail 30
+            throw "Setup exited with $($setup.ExitCode)."
+          }
+          if ((Get-Content -Raw (Join-Path $root 'current.version')).Trim() -ne $version) { throw 'Wrong release activated.' }
+          $release = Join-Path $root "versions/$version"
+          Get-Item (Join-Path $root 'media_workspace_launcher.exe'), (Join-Path $release 'studio_app.exe')
+          $tools = Join-Path $release 'tools'
+          $probe = & (Join-Path $tools 'recording_engine_probe.exe') --version | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $probe.obsVersion -ne '33.0.3') { throw 'Installed recording probe failed.' }
+          $media = & (Join-Path $tools 'windows-media-tools.ps1') -Action Verify
+          $clip = Join-Path $env:RUNNER_TEMP 'studio-check.mp4'
+          & (Join-Path $media 'ffmpeg.exe') -v error -f lavfi -i testsrc2=size=320x180:rate=30 -t 1 -c:v mpeg4 $clip
+          if ($LASTEXITCODE -ne 0) { throw 'Installed encoder failed.' }
+          $frames = & (Join-Path $media 'ffprobe.exe') -v error -count_frames -show_entries stream=nb_read_frames -of csv=p=0 $clip
+          if ($LASTEXITCODE -ne 0 -or $frames -ne '30') { throw 'Expected 30 readable frames.' }
+          $remove = Start-Process (Join-Path $root 'unins000.exe') -ArgumentList $flags -Wait -PassThru
+          if ($remove.ExitCode -ne 0 -or (Test-Path (Join-Path $release 'studio_app.exe')) -or
+              (Test-Path (Join-Path $root 'media_workspace_launcher.exe'))) { throw 'Uninstall failed.' }
+
   ipados-source-build:
     # Unsigned physical-device compilation cannot establish capture compatibility.
     runs-on: macos-15

@@ -132,10 +132,12 @@ Future<Directory?> _voiceRoot(Directory? documents) async {
   return root;
 }
 
-// Directory.createTemp uses six alphanumerics on Apple and eight hex
-// digits on Windows. Keep the suffix separate from hyphenated recording IDs.
+// Dart's Windows createTemp formats a uint32 as unpadded hex and may
+// fall back to a UUID. Apple adds six alphanumerics. Anchor the full name
+// so a recording with a hyphenated ID cannot match just its prefix.
 final _game = RegExp(
-  r'^Game-([a-zA-Z0-9_-]{1,128})-(?:[a-zA-Z0-9]{6}|[0-9a-fA-F]{8})$',
+  r'^Game-([a-zA-Z0-9_-]{1,128})-(?:[a-zA-Z0-9]{6}|[0-9a-fA-F]{1,8}|'
+  r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$',
 );
 
 Future<File> localVoiceForSharing(
