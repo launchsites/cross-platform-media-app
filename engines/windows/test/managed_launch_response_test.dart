@@ -1,9 +1,30 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:studio_windows/studio_windows.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('first run prompts setup without starting PowerShell', () async {
+    final root = await Directory.systemTemp.createTemp('studio-obs-check');
+    addTearDown(() => root.delete(recursive: true));
+    final obs = ManagedObs(rootDirectory: root.path, launcherScript: 'unused');
+    await expectLater(
+      obs.requireInstallation(),
+      throwsA(
+        isA<ObsException>().having(
+          (e) => e.message,
+          'instructions',
+          contains('Prepare equipment'),
+        ),
+      ),
+    );
+    await File(
+      '${root.path}/obs-${ManagedObs.version}/bin/64bit/obs64.exe',
+    ).create(recursive: true);
+    await obs.requireInstallation();
+  });
+
   const secret = 'test-only-private-launch-password-123456';
   String payload({Object? port = 4457, Object? password = secret}) =>
       jsonEncode({'port': port, 'password': password});

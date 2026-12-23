@@ -22,9 +22,33 @@ Assert-NoReparsePath $inputRoot
 $receipt = Import-PowerShellDataFile -LiteralPath (Join-Path $repo 'packaging\windows\toolchain.psd1')
 $compiler = Get-Item -LiteralPath $InnoCompiler
 Assert-NoReparsePath $compiler.FullName
-if ($compiler.VersionInfo.ProductVersion -notmatch ('^' + [regex]::Escape($receipt.InnoSetupVersion) + '(?:\D|$)')) { throw 'Use the exact pinned Inno Setup compiler release.' }
+# ISCC loads the actual compiler engine from ISCmplr.dll. The launcher's
+# ProductVersion resource does not identify that engine. Inno Setup 7 exposes
+# its active version directly through the documented --version switch.
+if ($compiler.Name -ine 'ISCC.exe') { throw 'Supply the Inno Setup command-line compiler.' }
+$engineVersion = (& $compiler.FullName --version | Out-String).Trim()
+if ($LASTEXITCODE -ne 0 -or $engineVersion -cne $receipt.InnoSetupVersion) {
+  throw "Expected Inno Setup engine $($receipt.InnoSetupVersion), got '$engineVersion'."
+}
 $buildReceipt = Get-Content -Raw -LiteralPath (Join-Path $inputRoot 'BUILD_RECEIPT.json') | ConvertFrom-Json
 if ($buildReceipt.schemaVersion -ne 1 -or $buildReceipt.kind -ne 'unsigned-development-distribution') { throw 'Supply the qualified output of scripts/build-windows.ps1.' }
+$externalMedia = $buildReceipt.PSObject.Properties.Name -contains 'mediaDelivery'
+if ($externalMedia) {
+  if ($buildReceipt.mediaDelivery -cne 'upstream-download-v1') { throw 'Unsupported media delivery mode.' }
+  $mediaPin = Get-ReleaseFile $inputRoot 'tools/windows-media-tools.json'
+  $compilerPin = Join-Path $PSScriptRoot 'windows-media-tools.json'
+  $pin = Get-Content -Raw -LiteralPath $compilerPin | ConvertFrom-Json
+  $pinHash = (Get-FileHash -LiteralPath $compilerPin -Algorithm SHA256).Hash
+  $mediaProvisioner = Get-ReleaseFile $inputRoot 'tools/windows-media-tools.ps1'
+  if ((Get-FileHash -LiteralPath $mediaPin -Algorithm SHA256).Hash -ne $pinHash -or
+      $buildReceipt.mediaManifestSha256 -ne $pinHash -or
+      $buildReceipt.mediaVersion -cne $pin.version -or
+      $buildReceipt.mediaArchiveSha256 -ne $pin.archiveSha256 -or
+      (Get-FileHash -LiteralPath $mediaProvisioner -Algorithm SHA256).Hash -ne
+      (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot 'windows-media-tools.ps1') -Algorithm SHA256).Hash) {
+    throw 'The online media source or helper differs from the reviewed qualification.'
+  }
+}
 $telegramConfigured = $false
 if ($buildReceipt.PSObject.Properties.Name -contains 'accountFeatures') {
   if ($buildReceipt.accountFeatures.telegram -isnot [bool]) { throw 'The account feature receipt is invalid.' }
@@ -77,6 +101,10 @@ try {
   New-Item -ItemType Directory -Path $payload | Out-Null
   foreach ($item in Get-ChildItem -LiteralPath $inputRoot -Recurse -Force) {
     if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Release inputs cannot contain links or junctions.' }
+    if ($externalMedia -and !$item.PSIsContainer -and
+        $item.Name -match '^(?:(?:ffmpeg|ffprobe|ffplay)\.exe|ffmpeg.*\.(?:zip|7z)|release-manifest\.json)$') {
+      throw 'The upstream-download release cannot include redistributable media inputs.'
+    }
   }
   Copy-Item -Path (Join-Path $inputRoot '*') -Destination $payload -Recurse
   & $python (Join-Path $PSScriptRoot 'distribution_sources.py') --output (Join-Path $stage 'project-source.zip') --notices-directory (Join-Path $payload 'THIRD_PARTY_LICENSES') --dependency-source-output (Join-Path $stage 'dependency-source.zip')
@@ -86,6 +114,10 @@ try {
   }
   $maintenance = Join-Path $stage 'maintenance'
   New-Item -ItemType Directory -Path $maintenance | Out-Null
+  $maintenanceIdentity = $null
+  if ($buildReceipt.PSObject.Properties.Name -contains 'maintenanceBundle') {
+    $maintenanceIdentity = Assert-MaintenanceBuildReceipt $payload $buildReceipt.maintenanceBundle
+  }
   foreach ($name in @('update-apply.ps1','update-rollback.ps1')) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $maintenance }
   foreach ($name in @('update-common.ps1','install-guard.ps1')) { Copy-Item -LiteralPath (Join-Path $repo "packaging\windows\$name") -Destination $maintenance }
   function Sign-ReleaseFile([string]$Path) {
@@ -97,10 +129,25 @@ try {
   foreach ($relative in @('studio_app.exe','media_workspace_launcher.exe','tools/recording_engine_probe.exe','tools/engine-maintenance/bin/engine_maintenance.exe','tools/windows-engine.ps1','tools/windows-engine-policy.ps1','tools/windows-firewall.ps1')) {
     Sign-ReleaseFile (Get-ReleaseFile $payload $relative)
   }
-  foreach ($library in Get-ChildItem -LiteralPath (Join-Path $payload 'tools\engine-maintenance\lib') -Filter '*.dll' -File) { Sign-ReleaseFile $library.FullName }
+  if ($externalMedia) { Sign-ReleaseFile (Get-ReleaseFile $payload 'tools/windows-media-tools.ps1') }
+  $libraryRoot = Join-Path $payload 'tools\engine-maintenance\lib'
+  if (Test-Path -LiteralPath $libraryRoot -PathType Container) {
+    foreach ($library in Get-ChildItem -LiteralPath $libraryRoot -Filter '*.dll' -File -Recurse) {
+      Sign-ReleaseFile $library.FullName
+    }
+  }
   $lines = [Collections.Generic.List[string]]::new()
   $lines.Add('@{'); $lines.Add('SchemaVersion = 1'); $lines.Add("ProductId = 'media.workspace.desktop'")
   $lines.Add("Version = '$Version'"); $lines.Add("MinimumDatabaseSchema = $MinimumDatabaseSchema"); $lines.Add("MaximumDatabaseSchema = $MaximumDatabaseSchema")
+  if ($externalMedia) { $lines.Add("MediaDelivery = 'upstream-download-v1'") }
+  if ($null -ne $maintenanceIdentity) {
+    $lines.Add('MaintenanceLibraries = @(')
+    foreach ($path in $maintenanceIdentity.LibraryPaths) {
+      $safePath = $path.Replace("'","''")
+      $lines.Add("'$safePath'")
+    }
+    $lines.Add(')')
+  }
   $lines.Add('Files = @(')
   foreach ($file in Get-ChildItem -LiteralPath $payload -Recurse -File | Sort-Object FullName) {
     $relative = $file.FullName.Substring($payload.Length + 1).Replace('\','/')
@@ -118,6 +165,7 @@ try {
   $installerOutput = Join-Path $stage 'output'
   New-Item -ItemType Directory -Path $installerOutput | Out-Null
   $args = @("/DPayloadRoot=$payload","/DReleaseVersion=$Version","/DBrandName=$($brand.displayName)","/DPublisher=$($brand.installerPublisher)","/DOutputRoot=$installerOutput","/DInstallerIcon=$(Join-Path $repo 'apps\studio\windows\runner\resources\app_icon.ico')")
+  if ($externalMedia) { $args += '/DExternalMedia=yes' }
   if ($certificate) { $args += "/DSigningThumbprint=$SigningCertificateThumbprint" } else { $args += '/DDevelopmentUnsigned=yes' }
   & $compiler.FullName @args (Join-Path $stage 'studio.iss')
   if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed.' }

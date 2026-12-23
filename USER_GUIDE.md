@@ -1,5 +1,19 @@
 # User guide
 
+## Shared clips and replays
+
+While recording, tap the star and choose how far back to save. Undo removes your latest mark while it is still private. The video stays intact. In Gallery, switch between Recordings and Clips. Overlapping marks appear together, even when two people saved different lengths. A session can continue past midnight when the next recording starts within ten minutes.
+
+Choose a clip to add minutes before or after it. Save the extra footage alone or prepare the longer clip. Refresh before exporting to include any new viewpoints. Previously exported files stay as they were.
+
+Use Import stream for a replay you own. Paste a finished Twitch or YouTube replay link and enter the player’s name. Check the suggested local start time. If the platform supplies only a publication time, this can be later than the broadcast. You can correct it before importing. Choose a saved MP4 if the site requires sign-in or cannot supply a supported format. Check the timing against shared sounds. Studio searches up to one minute either side of the suggested start using recordings already on this device. Gallery shows Audio synced when the sounds agree. With Estimated time, clip exports include up to 15 extra seconds at both ends on all tracks. The original highlight stays unchanged.
+
+Prepare for CapCut creates matching timelines. Put the videos at the same starting point in your editor. A black section means that player had no footage there. An available Voices.m4a goes on a separate audio track once. Use Share Discord voices only when everyone agrees to share the audio with the entire destination. The voice mix requires a separate action for each recording.
+
+On Windows, choose Send to iPad with LocalSend after export. Open LocalSend on both devices on the same network, select the iPad and accept there.
+
+Under Settings → Storage, select an age or size target for downloads. On Windows, Download recent recordings queues the newest whole recordings that fit. Run it again for newer recordings. Automatic cleanup requires a fresh, complete Telegram scan. Originals and pending uploads can take storage over your target. Clearing downloads leaves originals, exports and Telegram’s internal cache alone.
+
 This guide describes source version **0.3.1+4**, whose shared-code regression passed. Native compilation, genuine accounts, hardware, packages and external editors remain unverified. A feature connected in source is not proof that its target-device workflow has passed. Current release gates are in [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md).
 
 ## First launch
@@ -19,6 +33,17 @@ The remaining-recording estimate includes retained originals and prepared media 
 **Stop recording** finalises pending media. A recording stays one logical item despite physical parts. Only completed validated parts enter sharing; the active file is never uploaded. Recording and streaming have independent state: a stream failure must not stop healthy local capture. Read interruption/finalisation messages before closing the app.
 
 On Windows, the ordinary close button checks actual recording/streaming state. **Keep open** returns to the app. **Stop, save and close** finishes active recording and stops streaming before closing; if the engine cannot confirm a safe stop, the app stays open. **Continue in background** explicitly leaves the independent recording engine running: reopen the app to stop it. Automatic sharing pauses while the app is closed, pending jobs stay queued and editing preparation must be started again. An idle close shuts down only the owned idle engine. This protection concerns a normal window close; it cannot prevent a forced operating-system shutdown. The Windows close behavior still requires native-device qualification.
+
+## Using a controller
+
+Connect an extended gamepad to the iPad or an XInput controller to Windows. Open Studio and finish setup using touch or a mouse. A controller paired only to a console cannot send commands over the capture card.
+
+- Use the left and right shoulder buttons to change tabs.
+- Move the left stick or D-pad to highlight a control. Release it before moving again.
+- Press A to activate the highlighted control, including **Go live** after you configure a destination. Use B to dismiss a dialog or go back.
+- After switching apps, move the highlight before pressing A again.
+
+Bring Studio to the front before navigating. Studio ignores controller input while the game has focus. If your game also listens in the background, pause it before navigating. Use touch or a mouse for text entry, system prompts and file pickers.
 
 ## Workspaces and sharing
 
@@ -50,7 +75,11 @@ If finished-video preparation/sharing is interrupted, **Finish sharing** returns
 
 ## Streaming and settings
 
-Connect YouTube or Twitch under **Connected accounts** using the platform's official browser sign-in. Optional chat, subscriber and stream-key permissions are explicit. Select an existing broadcast where applicable; the app can update permitted titles and read actual chat/counters through official APIs. Hidden/unavailable counts stay unavailable. Account eligibility, waiting periods, provider quotas and consent restrictions still apply; the app does not create/start a platform broadcast behind your back. Missing registrations are a distributor setup issue, not a request for your password or an OAuth client secret.
+On Record, select **Set up streaming**. Choose YouTube or Twitch, paste your private stream key and select **Save**. For another provider choose Custom RTMP and enter its server URL too. Saving keeps you offline. Select **Go live** to start, and **Stop streaming** to finish. Recording is separate. To change destinations later, open Settings → Streaming destination.
+
+On iPad, the live picture fits within 1280 × 720. Local recording keeps your chosen quality. Background sharing normally waits while you stream. Let pending transfers finish afterwards.
+
+In builds configured for platform sign-in, connect YouTube or Twitch under **Connected accounts** using the platform's official browser sign-in. Optional chat, subscriber and stream-key permissions are explicit. Select an existing broadcast where applicable; the app can update permitted titles and read actual chat/counters through official APIs. Hidden/unavailable counts stay unavailable. Account eligibility, waiting periods, provider quotas and consent restrictions still apply; the app does not create/start a platform broadcast behind your back. Missing registrations are a distributor setup issue, not a request for your password or an OAuth client secret.
 
 You can also configure a YouTube, Twitch or custom RTMP/RTMPS destination under **Streaming destination**. Keys use native secure storage. **Go live** and **Stop streaming** remain separate from recording. Custom RTMP hides unsupported account/title controls. Genuine account, callback and simultaneous recording/streaming behavior has not been verified in this environment.
 

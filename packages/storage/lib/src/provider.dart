@@ -90,6 +90,12 @@ final class CancellationToken {
 
   /// Native providers use this to pace their own asynchronous chunk loop.
   int? get bytesPerSecond => _bytesPerSecond?.call();
+
+  /// A byte hook with no rate supplier may impose its own budget. A supplier
+  /// explicitly returning null means no byte cap for the current attempt.
+  bool get requiresByteCheckpoints =>
+      bytesPerSecond != null ||
+      (_beforeBytes != null && _bytesPerSecond == null);
   void cancel() {
     if (_cancelled) return;
     _cancelled = true;
@@ -115,6 +121,7 @@ final class ProviderFailure implements Exception {
     this.retryAfter,
     this.networkUnavailable = false,
     this.requiresAuthentication = false,
+    this.invalidListingEntry = false,
   });
   final String message;
   final bool retryable;
@@ -124,6 +131,9 @@ final class ProviderFailure implements Exception {
   /// A user/account event is needed, not a timed network retry. The queue
   /// preserves this wait without consuming its transient-failure attempt budget.
   final bool requiresAuthentication;
+
+  /// A single malformed post, independent of listing completeness or access.
+  final bool invalidListingEntry;
   @override
   String toString() => message;
 }

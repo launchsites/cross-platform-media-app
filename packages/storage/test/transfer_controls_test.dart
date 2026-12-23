@@ -199,6 +199,31 @@ void main() {
     expect(identical(first, second), isTrue);
     await second;
   });
+  test(
+    'setting a live rate changes pace without retrying the current file',
+    () async {
+      queue.setBandwidthLimit(1);
+      enqueue('active');
+      final active = queue.changes.firstWhere(
+        (jobs) => jobs.single.status == TransferStatus.uploading,
+      );
+      queue.start();
+      await active.timeout(const Duration(seconds: 5));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      final before = database.get('active')!;
+      queue.setBandwidthLimit(null);
+      queue.setNetworkPolicy(streaming: true, backgroundBytesPerSecond: 250000);
+      for (final rate in [125000, 375000, 500000]) {
+        expect(database.get('active')!.status, TransferStatus.uploading);
+        queue.setNetworkPolicy(streaming: true, backgroundBytesPerSecond: rate);
+      }
+      final done = await queue.awaitCompleted([
+        'active',
+      ], timeout: const Duration(seconds: 5));
+      expect(done.single.attempts, before.attempts);
+      expect(done.single.transferredBytes, 65536);
+    },
+  );
   for (final status in [TransferStatus.paused, TransferStatus.cancelled]) {
     test(
       'resource-pressure suspension preserves a racing user ${status.name} choice',

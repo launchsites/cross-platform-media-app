@@ -45,6 +45,7 @@ class ObsOutputState {
   final bool streaming;
   final bool paused;
   final int recordingMilliseconds;
+  final DateTime? recordingSampleUtc;
   final int recordingBytes;
   final double streamCongestion;
   const ObsOutputState({
@@ -52,6 +53,7 @@ class ObsOutputState {
     required this.streaming,
     required this.paused,
     required this.recordingMilliseconds,
+    this.recordingSampleUtc,
     required this.recordingBytes,
     required this.streamCongestion,
   });
@@ -374,12 +376,16 @@ class ObsClient {
   }
 
   Future<ObsOutputState> refreshState() async {
+    final query = Stopwatch()..start();
     final record = await _request('GetRecordStatus', const {});
+    // Estimate when OBS sampled duration, before the independent stream query.
+    final sampled = DateTime.now().toUtc().subtract(query.elapsed ~/ 2);
     final stream = await _request('GetStreamStatus', const {});
     return state = ObsOutputState(
       recording: record['outputActive'] == true,
       streaming: stream['outputActive'] == true,
       paused: record['outputPaused'] == true,
+      recordingSampleUtc: sampled,
       recordingMilliseconds: (record['outputDuration'] as num).toInt(),
       recordingBytes: (record['outputBytes'] as num).toInt(),
       streamCongestion: (stream['outputCongestion'] as num).toDouble(),

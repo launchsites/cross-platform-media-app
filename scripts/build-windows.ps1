@@ -1,20 +1,31 @@
 # Developer distribution qualification. This is not a signed installer.
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName='BundledMedia')]
 param(
-  [Parameter(Mandatory=$true)][string]$MediaToolsDirectory,
-  [string]$MediaManifest,
+  [Parameter(Mandatory=$true,ParameterSetName='BundledMedia')][string]$MediaToolsDirectory,
+  [Parameter(ParameterSetName='BundledMedia')][string]$MediaManifest,
+  [Parameter(Mandatory=$true,ParameterSetName='ExternalMedia')][string]$ExternalMediaArchive,
   [Parameter(Mandatory=$true)][string]$VisualCRuntimeDirectory,
   [string]$OutputDirectory,
   [string]$AccountConfiguration,
-  [string]$TdlibDirectory
+  [string]$TdlibDirectory,
+  [switch]$DiscordVoice
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($env:OS -ne 'Windows_NT') { throw 'A Windows 11/Windows build host with Visual Studio C++ tools is required.' }
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 . (Join-Path $repo 'packaging\windows\tdlib-payload.ps1')
-$mediaRoot = [IO.Path]::GetFullPath($MediaToolsDirectory)
-if (!$MediaManifest) { $MediaManifest = Join-Path $mediaRoot 'release-manifest.json' }
+$externalMedia = $PSCmdlet.ParameterSetName -eq 'ExternalMedia'
+$mediaRoot = $null
+$mediaPinPath = Join-Path $PSScriptRoot 'windows-media-tools.json'
+$mediaProvisioner = Join-Path $PSScriptRoot 'windows-media-tools.ps1'
+if ($externalMedia) {
+  $mediaPin = Get-Content -Raw -LiteralPath $mediaPinPath | ConvertFrom-Json
+  $ExternalMediaArchive = [IO.Path]::GetFullPath($ExternalMediaArchive)
+} else {
+  $mediaRoot = [IO.Path]::GetFullPath($MediaToolsDirectory)
+  if (!$MediaManifest) { $MediaManifest = Join-Path $mediaRoot 'release-manifest.json' }
+}
 if (!$OutputDirectory) { $OutputDirectory = Join-Path $repo 'artifacts\windows-dev-dist' }
 $output = [IO.Path]::GetFullPath($OutputDirectory)
 if (Test-Path -LiteralPath $output) { throw 'Choose a new output directory. Existing files will not be replaced.' }
@@ -90,25 +101,27 @@ function Get-SafeMediaPath([string]$Relative) {
   if (!(Test-Path -LiteralPath $current -PathType Leaf)) { throw 'A media manifest entry is not a regular file.' }
   return $current
 }
-if (!(Test-Path -LiteralPath $mediaRoot -PathType Container)) { throw 'Supply a trusted media tools directory.' }
-if (((Get-Item -LiteralPath $mediaRoot -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Media tools must not be a symbolic link or junction.' }
-$manifest = Get-Content -Raw -LiteralPath $MediaManifest | ConvertFrom-Json
-if ($manifest.schemaVersion -ne 1 -or !$manifest.version -or !$manifest.upstream -or
-    !$manifest.licenseFile -or !$manifest.sourceArchive -or !$manifest.buildInstructions -or !$manifest.files) {
-  throw 'Media manifest requires schemaVersion 1, version, upstream, licenseFile, sourceArchive, buildInstructions and files.'
-}
-# A manifest must be independently reviewed against the trusted distributor's
-# SHA-256 values. Hashes prove identity to that manifest, not its trustworthiness.
 $verified = @{}
-foreach ($entry in $manifest.files) {
-  if ($entry.sha256 -notmatch '^[a-fA-F0-9]{64}$') { throw 'An expected SHA-256 is missing or invalid.' }
-  if ($verified.ContainsKey($entry.path)) { throw 'Duplicate or case-aliased media manifest paths are not allowed.' }
-  $source = Get-SafeMediaPath $entry.path
-  if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne $entry.sha256) { throw 'Media tool integrity verification failed.' }
-  $verified[$entry.path] = @{ Source = $source; Sha256 = $entry.sha256.ToLowerInvariant() }
-}
-foreach ($required in @('ffmpeg.exe','ffprobe.exe',$manifest.licenseFile,$manifest.sourceArchive,$manifest.buildInstructions)) {
-  if (!$verified.ContainsKey($required)) { throw "Required verified media distribution file is missing: $required" }
+if (!$externalMedia) {
+  if (!(Test-Path -LiteralPath $mediaRoot -PathType Container)) { throw 'Supply a trusted media tools directory.' }
+  if (((Get-Item -LiteralPath $mediaRoot -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Media tools must not be a symbolic link or junction.' }
+  $manifest = Get-Content -Raw -LiteralPath $MediaManifest | ConvertFrom-Json
+  if ($manifest.schemaVersion -ne 1 -or !$manifest.version -or !$manifest.upstream -or
+      !$manifest.licenseFile -or !$manifest.sourceArchive -or !$manifest.buildInstructions -or !$manifest.files) {
+    throw 'Media manifest requires schemaVersion 1, version, upstream, licenseFile, sourceArchive, buildInstructions and files.'
+  }
+  # A manifest must be independently reviewed against the trusted distributor's
+  # SHA-256 values. Hashes prove identity to that manifest, not its trustworthiness.
+  foreach ($entry in $manifest.files) {
+    if ($entry.sha256 -notmatch '^[a-fA-F0-9]{64}$') { throw 'An expected SHA-256 is missing or invalid.' }
+    if ($verified.ContainsKey($entry.path)) { throw 'Duplicate or case-aliased media manifest paths are not allowed.' }
+    $source = Get-SafeMediaPath $entry.path
+    if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne $entry.sha256) { throw 'Media tool integrity verification failed.' }
+    $verified[$entry.path] = @{ Source = $source; Sha256 = $entry.sha256.ToLowerInvariant() }
+  }
+  foreach ($required in @('ffmpeg.exe','ffprobe.exe',$manifest.licenseFile,$manifest.sourceArchive,$manifest.buildInstructions)) {
+    if (!$verified.ContainsKey($required)) { throw "Required verified media distribution file is missing: $required" }
+  }
 }
 foreach ($required in @('LICENSE','THIRD_PARTY_NOTICES.md','SECURITY.md','IMPLEMENTATION_STATUS.md')) {
   if (!(Test-Path -LiteralPath (Join-Path $repo $required) -PathType Leaf)) { throw "Missing project distribution document: $required" }
@@ -122,7 +135,19 @@ New-Item -ItemType Directory -Path $stage | Out-Null
 $previousPath = $env:PATH
 try {
   # Qualification uses exactly the verified FFmpeg/ffprobe tool set.
+  $windowsBuild = @('build','windows','--release','--no-pub',"--dart-define-from-file=$definesPath")
+  if ($externalMedia) {
+    $mediaRoot = & $mediaProvisioner -Action Qualify -ArchivePath $ExternalMediaArchive -DestinationDirectory (Join-Path $stage '.qualification-media')
+    $windowsBuild += "--dart-define=STUDIO_WINDOWS_EXTERNAL_MEDIA_FOLDER=$($mediaPin.directory)"
+  }
   $env:PATH = "$mediaRoot;$env:PATH"
+  if ($externalMedia) {
+    foreach ($name in @('ffmpeg.exe','ffprobe.exe')) {
+      if ((Get-Command $name -CommandType Application).Source -ne (Join-Path $mediaRoot $name)) {
+        throw 'Qualification did not resolve the exact reviewed media executable.'
+      }
+    }
+  }
   Push-Location $repo
   try {
     Invoke-Checked $flutter @('pub','get','--enforce-lockfile')
@@ -134,12 +159,22 @@ try {
     Push-Location (Join-Path $repo 'apps/studio')
     try {
       Invoke-Checked $flutter @('test','--no-pub')
-      Invoke-Checked $flutter @('build','windows','--release','--no-pub',"--dart-define-from-file=$definesPath")
+      Invoke-Checked $flutter $windowsBuild
     } finally { Pop-Location }
   } finally { Pop-Location }
   $release = Join-Path $repo 'apps\studio\build\windows\x64\runner\Release'
   if (!(Test-Path -LiteralPath $release -PathType Container)) { throw 'Flutter did not produce the expected Windows release directory.' }
   Copy-Item -Path (Join-Path $release '*') -Destination $stage -Recurse
+  if ($DiscordVoice) {
+    $voice = Join-Path $repo 'engines\discord_voice'
+    $voiceTarget = Join-Path $voice 'target'
+    Invoke-Checked (Get-Command cargo -ErrorAction Stop).Source @(
+      '+1.95.0','rustc','--locked','--release','--lib','--crate-type','cdylib',
+      '--target','x86_64-pc-windows-msvc','--target-dir',$voiceTarget,
+      '--manifest-path',(Join-Path $voice 'Cargo.toml')
+    )
+    Copy-Item -LiteralPath (Join-Path $voiceTarget 'x86_64-pc-windows-msvc\release\studio_voice.dll') -Destination $stage
+  }
   # App-local Microsoft C++ runtime avoids requiring an administrative runtime
   # installer on the user's machine. Supply the licensed VS redistributable CRT
   # folder, not arbitrary system DLL copies. Hashes enter the release manifest.
@@ -167,7 +202,15 @@ try {
     Copy-Item -LiteralPath $verified[$relative].Source -Destination $destination
     if ((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant() -ne $verified[$relative].Sha256) { throw 'Media copy integrity verification failed.' }
   }
-  Copy-Item -LiteralPath $MediaManifest -Destination (Join-Path $tools 'release-manifest.json')
+  if ($externalMedia) {
+    Copy-Item -LiteralPath $mediaProvisioner -Destination $tools
+    Copy-Item -LiteralPath $mediaPinPath -Destination $tools
+    foreach ($name in @('ffmpeg.exe','ffprobe.exe','ffplay.exe','release-manifest.json')) {
+      if (Test-Path -LiteralPath (Join-Path $tools $name)) { throw 'External media qualification cannot redistribute publisher media files.' }
+    }
+  } else {
+    Copy-Item -LiteralPath $MediaManifest -Destination (Join-Path $tools 'release-manifest.json')
+  }
   foreach ($script in @('windows-engine.ps1','windows-engine-policy.ps1','windows-firewall.ps1','windows-segment-watchdog.lua')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $script) -Destination (Join-Path $tools $script)
   }
@@ -181,6 +224,26 @@ try {
     Copy-Item -LiteralPath $runtimeSource -Destination $runtimeTarget -Force
     Copy-Item -LiteralPath $runtimeSource -Destination (Join-Path (Join-Path $tools 'engine-maintenance\bin') $runtimeName) -Force
   }
+  $maintenanceExecutable = Get-ReleaseFile $stage 'tools/engine-maintenance/bin/engine_maintenance.exe'
+  $maintenance = [Diagnostics.Process]::new()
+  try {
+    $maintenance.StartInfo.FileName = $maintenanceExecutable
+    $maintenance.StartInfo.Arguments = '--version'
+    $maintenance.StartInfo.UseShellExecute = $false
+    $maintenance.StartInfo.CreateNoWindow = $true
+    $maintenance.StartInfo.RedirectStandardOutput = $true
+    if (!$maintenance.Start()) { throw 'The native maintenance CLI did not launch.' }
+    if (!$maintenance.WaitForExit(10000)) { $maintenance.Kill(); throw 'The maintenance CLI version check timed out.' }
+    if ($maintenance.ExitCode -ne 0 -or $maintenance.StandardOutput.ReadToEnd().Trim() -cne 'studio-engine-maintenance-v1') {
+      throw 'The qualified maintenance CLI did not report its expected identity.'
+    }
+  } finally { $maintenance.Dispose() }
+  $maintenanceIdentity = @{
+    schemaVersion = 1
+    runtimeProbePassed = $true
+    executableSha256 = (Get-FileHash -LiteralPath $maintenanceExecutable -Algorithm SHA256).Hash.ToLowerInvariant()
+    libraries = @(Get-MaintenanceBundleLibraries $stage)
+  }
   $tdlibReceipt = $null
   if ($null -ne $tdlibInput) {
     $tdlibCopied = Copy-TdlibPayload $tdlibInput.Root (Join-Path $tools 'tdlib')
@@ -193,8 +256,10 @@ try {
   }
   # Verify the packaged executables launch; this also detects missing DLLs in
   # ordinary configurations. It is not a full native dependency/security audit.
-  Invoke-Checked (Join-Path $tools 'ffmpeg.exe') @('-version')
-  Invoke-Checked (Join-Path $tools 'ffprobe.exe') @('-version')
+  $mediaTestRoot = if ($externalMedia) { $mediaRoot } else { $tools }
+  Invoke-Checked (Join-Path $mediaTestRoot 'ffmpeg.exe') @('-version')
+  Invoke-Checked (Join-Path $mediaTestRoot 'ffprobe.exe') @('-version')
+  if ($externalMedia) { Remove-Item -LiteralPath $mediaRoot -Recurse -Force }
   $helper = [Diagnostics.Process]::new()
   $helper.StartInfo = [Diagnostics.ProcessStartInfo]::new()
   $helper.StartInfo.FileName = Join-Path $tools 'recording_engine_probe.exe'
@@ -210,6 +275,8 @@ try {
   $helper.Dispose()
   $sourceAfter = (& $python (Join-Path $PSScriptRoot 'distribution_sources.py') --fingerprint-only)
   if ($LASTEXITCODE -ne 0 -or $sourceAfter -ne $sourceBefore) { throw 'Source changed during qualification/build. Inspect generated changes and rebuild.' }
+  $receiptMediaVersion = if ($externalMedia) { $mediaPin.version } else { $manifest.version }
+  $receiptMediaManifestPath = if ($externalMedia) { $mediaPinPath } else { $MediaManifest }
   $receipt = @{
     sourceFingerprint = $sourceAfter
     schemaVersion = 1
@@ -220,18 +287,28 @@ try {
     appVersion = (Get-Item -LiteralPath (Join-Path $stage 'studio_app.exe')).VersionInfo.ProductVersion
     appFileVersion = (Get-Item -LiteralPath (Join-Path $stage 'studio_app.exe')).VersionInfo.FileVersion
     visualCRuntimeVersion = (Get-Item -LiteralPath (Join-Path $stage 'vcruntime140.dll')).VersionInfo.FileVersion
-    mediaVersion = $manifest.version
-    mediaManifestSha256 = (Get-FileHash -LiteralPath $MediaManifest -Algorithm SHA256).Hash.ToLowerInvariant()
+    mediaVersion = $receiptMediaVersion
+    mediaManifestSha256 = (Get-FileHash -LiteralPath $receiptMediaManifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
     accountFeatures = $accountFeatures
     tdlib = $tdlibReceipt
+    maintenanceBundle = $maintenanceIdentity
     acceptance = 'Source/tests/build qualification only; hardware, signing, installer and long-session acceptance remain separate.'
+  }
+  if ($externalMedia) {
+    $receipt.mediaDelivery = 'upstream-download-v1'
+    $receipt.mediaArchiveSha256 = $mediaPin.archiveSha256
   }
   $receipt | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $stage 'BUILD_RECEIPT.json')
   if (Test-Path -LiteralPath $output) { throw 'The output directory was created by another process. Choose a different path.' }
   Move-Item -LiteralPath $stage -Destination $output
   Write-Output "Unsigned developer distribution: $output"
   Write-Output 'OBS is provisioned separately by the managed engine setup; this directory is not a verified end-user installer.'
-  Write-Output 'Review FFmpeg source/license obligations, OBS source availability, code signing, firewall setup and the physical acceptance checklist before distribution.'
+  if ($externalMedia) {
+    Write-Output 'The installer must provision verified FFmpeg from its publisher. This payload contains no FFmpeg binaries.'
+  } else {
+    Write-Output 'Review FFmpeg source/license obligations before distribution.'
+  }
+  Write-Output 'Review OBS source availability, code signing, firewall setup and the physical acceptance checklist before distribution.'
 } finally {
   $env:PATH = $previousPath
   # Only delete this invocation's generated staging directory; never user media.

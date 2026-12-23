@@ -2,6 +2,8 @@ part of 'provider.dart';
 
 const _detailsCaption = 'File details';
 const _detailsFilename = 'StudioDetails.json';
+const _detailsAssociation = 'detailsLink';
+const _recordingDetailsAssociation = 'recordingDetailsLink';
 
 final class _PublicationPlan {
   _PublicationPlan(this.data);
@@ -15,6 +17,9 @@ final class _PublicationPlan {
       data['mediaProof'] == null ? null : _map(data['mediaProof']);
   String? get link => data['detailsLink'] as String?;
   String get indexCaption => 'Studio index v2 $token $nonce';
+  String get association =>
+      data['association'] as String? ?? _detailsAssociation;
+  String get mediaCaption => _publicationCaption(remote, association)!;
   bool get complete =>
       data['indexCaptionCleaned'] == true && mediaProof != null;
   TelegramVideoPresentation? get video => data['video'] == null
@@ -35,11 +40,88 @@ String _canonicalJson(Object? value) => jsonEncode(_canonicalValue(value));
 String _valueHash(Object? value) =>
     sha256.convert(utf8.encode(_canonicalJson(value))).toString();
 
-List<Map<String, Object?>> _linkEntities(String link) => [
+String _partDate(DateTime utc) =>
+    '${utc.year.toString().padLeft(4, '0')}-'
+    '${utc.month.toString().padLeft(2, '0')}-'
+    '${utc.day.toString().padLeft(2, '0')}';
+
+String _partTime(DateTime utc) =>
+    '${utc.hour.toString().padLeft(2, '0')}:'
+    '${utc.minute.toString().padLeft(2, '0')}:'
+    '${utc.second.toString().padLeft(2, '0')}';
+
+String? _recordingDetailsCaption(RemoteFile remote) {
+  final imported = remote.metadata['streamImport'];
+  if (remote.metadata['kind'] == 'sharedFile' &&
+      imported is Map &&
+      imported['schemaVersion'] == 1) {
+    final label = imported['name'];
+    final raw = imported['recordedUtc'];
+    final offset = imported['offsetUs'] ?? 0;
+    if (label is! String ||
+        label.trim().isEmpty ||
+        label.length > 128 ||
+        RegExp(
+          r'[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ufeff]',
+        ).hasMatch(label) ||
+        raw is! String ||
+        offset is! int ||
+        offset < 0 ||
+        offset > 86400000000)
+      return null;
+    final time = DateTime.tryParse(raw);
+    if (time == null || !time.isUtc || time.year < 2000 || time.year > 2100)
+      return null;
+    final start = time.add(Duration(microseconds: offset));
+    return '${label.trim()} · ${_partDate(start)} ${_partTime(start)} UTC';
+  }
+  if (remote.metadata['kind'] != null) return null;
+  try {
+    final recording = RemoteRecordingIndex.parseFile(
+      remote,
+      providerId: remote.providerId,
+    );
+    final part = recording.segments.single;
+    final creator = recording.creatorName.trim();
+    // Keep normal Unicode (including complete emoji sequences) as-is. Reject
+    // malformed UTF-16 and controls that can change the displayed line or order.
+    if (utf8.decode(utf8.encode(creator)) != creator ||
+        RegExp(
+          r'[\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ufeff]',
+        ).hasMatch(creator)) {
+      return null;
+    }
+    final start = recording.startUtc.add(
+      Duration(microseconds: part.startOffsetUs),
+    );
+    final end = recording.startUtc.add(
+      Duration(microseconds: part.endOffsetUs),
+    );
+    if (start.year < 1 || end.year > 9999) return null;
+    final date = _partDate(start);
+    final endDate = _partDate(end);
+    final endLabel = endDate == date
+        ? _partTime(end)
+        : '$endDate ${_partTime(end)}';
+    return '$creator · $date ${_partTime(start)}–$endLabel UTC';
+  } on FormatException {
+    return null;
+  }
+}
+
+String? _publicationCaption(RemoteFile remote, Object? association) =>
+    switch (association) {
+      _detailsAssociation => _detailsCaption,
+      _recordingDetailsAssociation => _recordingDetailsCaption(remote),
+      _ => null,
+    };
+
+List<Map<String, Object?>> _linkEntities(String caption, String link) => [
   {
     '@type': 'textEntity',
     'offset': 0,
-    'length': _detailsCaption.length,
+    // Dart String.length and TDLib entity offsets both count UTF-16 code units.
+    'length': caption.length,
     'type': {'@type': 'textEntityTypeTextUrl', 'url': link},
   },
 ];
@@ -62,22 +144,22 @@ bool _matchesCaption(
     : _canonicalJson(_captionObject(message)) ==
           _canonicalJson({'text': text, 'entities': entities});
 
-/// The wire label is ASCII, so offsets are unambiguously UTF-16 offset0/12.
-/// Metadata filenames/titles (including emoji) never become machine captions.
-String? _detailsLink(Map<String, Object?> message) {
+/// A candidate is usable only when its label also matches the validated index.
+(String, String)? _linkedCaption(Map<String, Object?> message) {
   final caption = _captionObject(message);
-  if (caption['text'] != _detailsCaption) return null;
+  final text = caption['text'] as String;
+  if (text.isEmpty || text.length > 640) return null;
   final entities = caption['entities'] as List;
   if (entities.length != 1 || entities.single is! Map) return null;
   final entity = entities.single as Map;
   final type = _map(entity['type']);
-  if (entity['offset'] != 0 ||
-      entity['length'] != _detailsCaption.length ||
-      type['@type'] != 'textEntityTypeTextUrl' ||
-      type['url'] is! String)
+  final link = type['url'];
+  if (link is! String ||
+      !_isPrivateMessageLink(link) ||
+      !_matchesCaption(message, text, _linkEntities(text, link), 2)) {
     return null;
-  final link = type['url'] as String;
-  return _isPrivateMessageLink(link) ? link : null;
+  }
+  return (link, text);
 }
 
 bool _isPrivateMessageLink(String link) {
@@ -90,10 +172,7 @@ bool _isPrivateMessageLink(String link) {
       uri.userInfo.isEmpty &&
       !uri.hasQuery &&
       !uri.hasFragment &&
-      uri.pathSegments.length == 3 &&
-      uri.pathSegments.first == 'c' &&
-      RegExp(r'^[0-9]+$').hasMatch(uri.pathSegments[1]) &&
-      RegExp(r'^[0-9]+$').hasMatch(uri.pathSegments[2]);
+      RegExp(r'^/c/[0-9]+/[0-9]+$').hasMatch(uri.path);
 }
 
 Map<String, Object?> _minimalFile(Map<String, Object?> file) => {
@@ -103,7 +182,8 @@ Map<String, Object?> _minimalFile(Map<String, Object?> file) => {
 };
 
 final class _LinkedMedia {
-  const _LinkedMedia(this.messageId, this.kind, this.file);
+  const _LinkedMedia(this.messageId, this.kind, this.file, this.preview);
+  final Uint8List? preview;
   final int messageId;
   final String kind;
   final Map<String, Object?> file;
@@ -116,10 +196,17 @@ final class _LinkedMediaGroup {
 }
 
 final class _PendingV2Index {
-  const _PendingV2Index(this.messageId, this.remote, this.mediaType);
+  const _PendingV2Index(
+    this.messageId,
+    this.remote,
+    this.mediaType,
+    this.mediaCaption,
+    this.uniqueId,
+    this.publicationId,
+  );
   final int messageId;
   final RemoteFile remote;
-  final String mediaType;
+  final String mediaType, mediaCaption, uniqueId, publicationId;
 }
 
 extension _VersionedPublication on TelegramStorageProvider {
@@ -149,6 +236,7 @@ extension _VersionedPublication on TelegramStorageProvider {
         'file',
         'metadataHash',
         'video',
+        'association',
         'indexSha256',
         'indexBytes',
         'indexProof',
@@ -181,6 +269,12 @@ extension _VersionedPublication on TelegramStorageProvider {
           remote.metadata.containsKey(telegramVideoPresentationKey) ||
           _valueHash(remote.metadata) != data['metadataHash'])
         throw const FormatException();
+      // Missing association is the exact original v2 plan and caption.
+      if (data.containsKey('association') &&
+          (data['association'] != _recordingDetailsAssociation ||
+              _recordingDetailsCaption(remote) == null)) {
+        throw const FormatException();
+      }
       if (plan.video != null &&
           (plan.video!.sourceBytes != remote.bytes ||
               plan.video!.sourceSha256 != remote.sha256))
@@ -287,6 +381,8 @@ extension _VersionedPublication on TelegramStorageProvider {
       'file': remote.toJson(),
       'metadataHash': _valueHash(remote.metadata),
       'video': video?.toJson(),
+      if (_recordingDetailsCaption(remote) != null)
+        'association': _recordingDetailsAssociation,
       'indexSha256': null,
       'indexBytes': null,
       'indexProof': null,
@@ -321,7 +417,7 @@ extension _VersionedPublication on TelegramStorageProvider {
       'file': plan.remote.toJson(),
       'telegram': {
         'chatId': chatId,
-        'association': 'detailsLink',
+        'association': plan.association,
         'mediaType': plan.video == null ? 'document' : 'video',
       },
     });
@@ -601,18 +697,20 @@ extension _VersionedPublication on TelegramStorageProvider {
     }
     await _cleanIndexCaption(plan, cancellation);
     cancellation.throwIfCancelled();
+    final caption = plan.mediaCaption;
+    final captionEntities = _linkEntities(caption, plan.link!);
     if (plan.mediaProof == null) {
       final type = plan.video == null ? 'messageDocument' : 'messageVideo';
       final sent = await _sendFile(
         source,
         p.basename(remote.key),
         plan.token,
-        _detailsCaption,
+        caption,
         cancellation,
         (done, total) => onProgress(TransferProgress(done, total)),
         expectedSha256: remote.sha256,
         video: plan.video,
-        captionEntities: _linkEntities(plan.link!),
+        captionEntities: captionEntities,
         journalVersion: 2,
         validatePrevious: (message) => _previousV2File(
           message,
@@ -629,7 +727,7 @@ extension _VersionedPublication on TelegramStorageProvider {
         plan.mediaProof!,
         plan.video == null ? 'messageDocument' : 'messageVideo',
       );
-      if (_detailsLink(message) != plan.link)
+      if (!_matchesCaption(message, caption, captionEntities, 2))
         throw const ProviderFailure(
           'The confirmed file details link changed. No message was changed or resent.',
         );

@@ -416,8 +416,9 @@ final class LocalFolderProvider implements StorageProvider {
     var offset = 0;
     if (await partial.exists() && await resumeMetadata.exists()) {
       try {
-        final saved = jsonDecode(await resumeMetadata.readAsString()) as Map;
-        if (saved['sha256'] == expectedHash &&
+        final saved = jsonDecode(await resumeMetadata.readAsString());
+        if (saved is Map &&
+            saved['sha256'] == expectedHash &&
             saved['bytes'] == expectedBytes) {
           offset = min(await partial.length(), expectedBytes);
         }

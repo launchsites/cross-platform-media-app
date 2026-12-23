@@ -17,6 +17,8 @@ export 'package:studio_apple/studio_apple.dart'
 class AppleRecordingEngine
     implements RecordingEngine, AudioInputEngine, RecordingRecoveryEngine {
   static const channel = MethodChannel(appleCaptureMethodChannel);
+  static const capturePermissionPrompt =
+      'Allow camera and microphone access in Settings to use a capture card.';
   int segmentSeconds = 300;
   void setSegmentDuration(Duration duration) {
     if (![60, 120, 300].contains(duration.inSeconds) ||
@@ -96,13 +98,18 @@ class AppleRecordingEngine
       (throw StateError('The native exporter returned no output.'));
   static Future<void> cancelEditingExport(String operationId) => channel
       .invokeMethod<void>('cancelEditingExport', {'operationId': operationId});
-  static Future<String> thumbnail(String path) async {
+  static Future<String?> thumbnail(
+    String path, {
+    Duration position = const Duration(seconds: 2),
+    bool cacheOnly = false,
+  }) async {
     final result = await channel.invokeMapMethod<String, dynamic>('thumbnail', {
       'path': path,
       'maxWidth': 640,
+      'timeSeconds': position.inMicroseconds / Duration.microsecondsPerSecond,
+      'cacheOnly': cacheOnly,
     });
-    return result?['path'] as String? ??
-        (throw StateError('Thumbnail is unavailable.'));
+    return result?['path'] as String?;
   }
 
   static Future<Map<String, dynamic>> recoverEditingExports(
@@ -142,6 +149,10 @@ class AppleRecordingEngine
 
   static Future<void> deleteLocalRecording(String recordingId) => channel
       .invokeMethod<void>('deleteLocalRecording', {'recordingId': recordingId});
+
+  static Future<int> saveEditingVideos(String path) async =>
+      await channel.invokeMethod<int>('saveEditingVideos', {'path': path}) ??
+      (throw StateError('Photos did not confirm the save.'));
 
   static Future<void> shareSavedFile(String path) =>
       channel.invokeMethod<void>('shareFile', {'path': path});
@@ -205,9 +216,7 @@ class AppleRecordingEngine
   @override
   Future<void> connect() async {
     if (await channel.invokeMethod<bool>('requestPermissions') != true) {
-      throw StateError(
-        'Allow camera and microphone access in Settings to use a capture card.',
-      );
+      throw StateError(capturePermissionPrompt);
     }
     await channel.invokeListMethod<String>('recover');
   }
@@ -759,6 +768,12 @@ class WindowsRecordingEngine
     return choices.map((c) => c.toJson()).toList();
   }
 
+  Future<void> restoreMutedAudio(String id) async {
+    final choice = _audioChoices[id];
+    if (choice == null) throw StateError('This audio source is unavailable.');
+    await _mixer!.select(choice, muted: true);
+  }
+
   Future<void> chooseAudio(String id) async {
     final card = _cardAudioChoices[id];
     if (card != null && _selected?.kind == WindowsSourceKind.captureCard) {
@@ -1118,6 +1133,17 @@ class WindowsRecordingEngine
     await _segments!.ensureNativeReady();
     await _files!.begin(recordingId);
     await _client!.startRecording();
+    final obs = _client!.state;
+    if (obs != null && obs.recording) {
+      _events.add(
+        EngineEvent('obsVoiceClock', {
+          'recordingId': recordingId,
+          'startUTC': (obs.recordingSampleUtc ?? DateTime.now().toUtc())
+              .subtract(Duration(milliseconds: obs.recordingMilliseconds))
+              .toIso8601String(),
+        }),
+      );
+    }
   }
 
   @override

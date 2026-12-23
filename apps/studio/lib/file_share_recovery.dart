@@ -74,6 +74,7 @@ extension SharedVideoRecovery on WorkspaceController {
   Future<Map<String, Object?>> _prepareSharedVideoPlan(
     String path,
     int maximum, {
+    StreamImport? streamImport,
     String? resumeId,
   }) async {
     final rows = _sharedVideoRows();
@@ -112,6 +113,7 @@ extension SharedVideoRecovery on WorkspaceController {
           'destinationPath': w.destinationPath,
           'path': path,
           'maximumBytes': maximum,
+          if (streamImport != null) 'streamImport': streamImport.toJson(),
           'bytes': stat.size,
           'modifiedUtc': stat.modified.toUtc().toIso8601String(),
           'createdUtc': DateTime.now().toUtc().toIso8601String(),
@@ -171,6 +173,31 @@ extension SharedVideoRecovery on WorkspaceController {
       return Future.error(
         StateError(
           'Choose this moved video again before sharing. The original and unfinished preparation were kept.',
+        ),
+      );
+    }
+    final item = row['streamImport'];
+    if (item != null) {
+      if (item is! Map ||
+          item['name'] is! String ||
+          item['source'] is! String ||
+          item['recordedUtc'] is! String ||
+          item['sha256'] is! String ||
+          item['durationSeconds'] is! int ||
+          item['schemaVersion'] != 1) {
+        throw StateError('Choose the replay again. Its original is safe.');
+      }
+      return _startFileShare(
+        current,
+        resumeId: id,
+        streamImport: StreamImport(
+          current,
+          item['name'],
+          DateTime.parse(item['recordedUtc']),
+          item['sha256'],
+          item['source'],
+          item['durationSeconds'],
+          audioMatched: item['audioMatched'] == true,
         ),
       );
     }

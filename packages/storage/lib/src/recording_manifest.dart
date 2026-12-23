@@ -70,6 +70,7 @@ final class RecordingFinalManifest {
     manifestId(recording['id']);
     manifestLabel(recording['creatorName']);
     manifestLabel(recording['sourceName']);
+    if (recording['title'] != null) manifestLabel(recording['title']);
     manifestTime(recording['startUtc']);
     final width = manifestInt(recording['width']),
         height = manifestInt(recording['height']);
@@ -121,6 +122,7 @@ final class RecordingFinalManifest {
   String get id => recording['id'] as String;
   String get creatorName => recording['creatorName'] as String;
   String get sourceName => recording['sourceName'] as String;
+  String? get title => recording['title'] as String?;
   String? get creatorId => recording['creatorId'] as String?;
   String? get deviceId => recording['deviceId'] as String?;
   DateTime get startUtc => manifestTime(recording['startUtc']);

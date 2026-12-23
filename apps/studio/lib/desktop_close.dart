@@ -229,7 +229,7 @@ class DesktopCloseCoordinator {
         }
         if (!actual.hasActiveOutputs && !await callbacks.closeIdleEngine()) {
           throw const _CloseRefused(
-            'The recording engine is still busy. The app has stayed open and its operations have been preserved.',
+            'The app stayed open because OBS did not close. Check for a recording, stream or open dialog in OBS, then try again.',
           );
         }
         // This cancels/requeues transfers and exports, drains saved segment

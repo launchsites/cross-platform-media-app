@@ -120,6 +120,43 @@ void main() {
   });
 
   test(
+    'only increased bytes refresh the active transfer progress age',
+    () async {
+      final recorder = ProgressProvider(provider);
+      final q = createQueue(override: recorder);
+      final job = enqueue(q);
+      q.start();
+      final report = await recorder.ready.future;
+      const total = 5000000000;
+      const resumedBytes = 3902000000;
+      const movedBytes = resumedBytes + 2000000;
+      report(const TransferProgress(resumedBytes, total));
+      expect(q.timeSinceLastMeasuredProgress(job.id), isNull);
+      await Future<void>.delayed(const Duration(milliseconds: 220));
+      report(const TransferProgress(movedBytes, total));
+      expect(database.get(job.id)!.transferredBytes, movedBytes);
+      expect(database.get(job.id)!.bytesPerSecond, greaterThan(0));
+      expect(q.timeSinceLastMeasuredProgress(job.id), isNotNull);
+      await Future<void>.delayed(const Duration(milliseconds: 220));
+      final age = q.timeSinceLastMeasuredProgress(job.id)!;
+      report(const TransferProgress(movedBytes, total));
+      expect(
+        q.timeSinceLastMeasuredProgress(job.id)!,
+        greaterThanOrEqualTo(age),
+      );
+
+      report(const TransferProgress(total, total));
+      expect(database.get(job.id)!.status, TransferStatus.verifying);
+      report(const TransferProgress(movedBytes, total));
+      expect(database.get(job.id)!.status, TransferStatus.uploading);
+      expect(q.timeSinceLastMeasuredProgress(job.id), isNull);
+      await q.close();
+      expect(q.timeSinceLastMeasuredProgress(job.id), isNull);
+      expect(await source.exists(), isTrue);
+    },
+  );
+
+  test(
     'retries ambiguous successful publication and reconciles one remote file',
     () async {
       final fault = FaultProvider(provider, failAfterFirstUpload: true);
@@ -153,10 +190,14 @@ void main() {
       q,
       (jobs) => jobs.single.status == TransferStatus.waitingForProvider,
     );
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    expect(fault.calls, 1);
     await waitFor(q, (jobs) => jobs.single.status == TransferStatus.failed);
     expect(fault.calls, 2);
+    // A busy runner can wake a 50 ms observer after both attempts. Check
+    // the actual provider calls against the same UTC clock as the scheduler.
+    expect(
+      fault.uploadTimes.last.difference(fault.uploadTimes.first),
+      greaterThanOrEqualTo(fault.retryAfter!),
+    );
     fault.alwaysFail = false;
     q.resume('stable-id');
     await waitFor(q, (jobs) => jobs.single.status == TransferStatus.completed);
@@ -349,7 +390,8 @@ class FaultProvider implements StorageProvider {
   final bool failAfterFirstUpload;
   bool alwaysFail;
   final Duration? retryAfter;
-  int calls = 0;
+  final uploadTimes = <DateTime>[];
+  int get calls => uploadTimes.length;
   @override
   String get id => delegate.id;
   @override
@@ -381,7 +423,7 @@ class FaultProvider implements StorageProvider {
     required ProgressCallback onProgress,
     Map<String, Object?> metadata = const {},
   }) async {
-    calls++;
+    uploadTimes.add(DateTime.now().toUtc());
     if (alwaysFail)
       throw ProviderFailure(
         'Provider unavailable.',
@@ -434,6 +476,24 @@ class BlockingProvider extends FaultProvider {
       onProgress: onProgress,
       metadata: metadata,
     );
+  }
+}
+
+class ProgressProvider extends FaultProvider {
+  ProgressProvider(super.delegate);
+  final ready = Completer<ProgressCallback>();
+
+  @override
+  Future<RemoteFile> upload({
+    required String sourcePath,
+    required String key,
+    required CancellationToken cancellation,
+    required ProgressCallback onProgress,
+    Map<String, Object?> metadata = const {},
+  }) async {
+    ready.complete(onProgress);
+    await cancellation.whenCancelled;
+    throw const TransferCancellation();
   }
 }
 

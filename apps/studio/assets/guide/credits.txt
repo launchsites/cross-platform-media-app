@@ -1,0 +1,55 @@
+Studio • Find HDMI OUT
+
+Original 3D meshes via Sketchfab and Objaverse (Allen Institute for AI, https://huggingface.co/datasets/allenai/objaverse). Rendered with custom lighting, camera motion, Switch dock cover animation and port highlighting. Models are independent artist depictions.
+
+Nintendo Switch by Serega_SHTOPOR (@Serega_SHTOPOR)
+https://sketchfab.com/models/076b955656a04e768ba09786cd2fd36d
+CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+
+Playstation 5 by Oleksii Rozumnyi (@Oleksii.Rozumnyi)
+https://sketchfab.com/models/73be5abe004845aba195edcf41502fca
+CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+
+Xbox Series X by Serega_SHTOPOR (@Serega_SHTOPOR)
+https://sketchfab.com/models/a66cfd2a50bd4a36a0ce91b38db11370
+CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+
+Xbox Series S - Microsoft by Apogee (@rbuggie09)
+https://sketchfab.com/models/df5cc09db250476fb02843c5ae063eb0
+CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+
+
+Nintendo Switch 2, PS4 and Xbox One reference geometry
+https://github.com/tiansongyu/open-console-cad/tree/1bed395a1c801e1657b756c82894d2aea88afde6
+Studio lighting, ambient occlusion and material refinements applied to all models. Adapted assembly, surface materials, port close-ups and camera movement.
+
+MIT License
+
+Copyright (c) 2026 tiansongyu
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Apple Ipad Pro 2020 by ArjB, via Sketchfab and Objaverse
+https://sketchfab.com/3d-models/none-6c744f3da64247cfb2a0cbfeaf361c87
+Creative Commons Attribution https://creativecommons.org/licenses/by/4.0/
+Adapted materials, screen, port details, lighting and camera motion for the guide.
+
+iPadOS 26 default light wallpaper © Apple.
+https://technastic.com/all-ipados-26-official-wallpapers-4k-download-now/
+Used as the screen texture in this local build. Separate rights apply.

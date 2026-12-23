@@ -25,7 +25,7 @@ class BroadcastHealth {
   final String phase;
   final bool active;
   final double? bytesPerSecond, congestion;
-  final int? droppedFrames;
+  final int? droppedFrames, queuedBytes;
   final String? message;
   const BroadcastHealth({
     required this.phase,
@@ -33,6 +33,7 @@ class BroadcastHealth {
     this.bytesPerSecond,
     this.congestion,
     this.droppedFrames,
+    this.queuedBytes,
     this.message,
   });
   factory BroadcastHealth.fromMap(Map<String, dynamic> m) {
@@ -45,6 +46,7 @@ class BroadcastHealth {
           {'live', 'streaming', 'connecting', 'reconnecting'}.contains(phase),
       bytesPerSecond: (m['bytesPerSecond'] as num?)?.toDouble(),
       congestion: (m['congestion'] as num?)?.toDouble(),
+      queuedBytes: (m['queuedBytes'] as num?)?.toInt(),
       droppedFrames: (m['skippedFrames'] as num?)?.toInt(),
       message: m['message'] as String?,
     );
@@ -126,7 +128,13 @@ class AppleBroadcastSession implements BroadcastSession {
         }.contains(e['type']),
       )
       .map((event) {
+        // Pressure is meaningful only for the report that measured it.
+        _last.remove('queuedBytes');
+        if (event['type'] == 'streamState') _last.clear();
         _last.addAll(event);
+        if (event['type'] == 'streamingHealth' && event['health'] != null) {
+          _last['congestion'] = event['health'] == 'unstable' ? 1 : 0;
+        }
         if (event.containsKey('streamState'))
           _last['phase'] = event['streamState'];
         if (event.containsKey('streaming'))

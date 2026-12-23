@@ -7,15 +7,33 @@ import XCTest
 
 /// Opt-in, measured synthetic native workload. This exercises real codec,
 /// FragmentStore and serial finalization code, not AVCapture hardware, Flutter,
-/// TDLib or RTMP. Simulator footprint is not an iPad memory allowance.
+/// TDLib or public broadcasting. The extra smoke mode streams only to loopback. Simulator footprint is not an iPad memory allowance.
 final class NativePipelineStressTests: XCTestCase {
+    func testLiveSizeKeepsAspectAndAvoidsUpscaling() {
+        for (w, h, expectedW, expectedH) in [(1920,1080,1280,720), (1280,720,1280,720),
+                                            (1440,1080,960,720), (640,480,640,480)] {
+            let live = CapturePolicy.liveSize(width: w, height: h)
+            XCTAssertEqual(live.width, expectedW)
+            XCTAssertEqual(live.height, expectedH)
+        }
+    }
+
     func testSustainedProductionFragmentPipeline() async throws {
         let mode = ProcessInfo.processInfo.environment["STUDIO_NATIVE_STRESS"] ?? ""
-        guard ["smoke", "smoke60", "30", "60"].contains(mode) else {
-            throw XCTSkip("Opt-in measured native stress: STUDIO_NATIVE_STRESS=smoke|smoke60|30|60")
+        guard ["smoke", "smoke60Simple", "smoke60", "30", "60", "endurance30"].contains(mode) else {
+            throw XCTSkip("Opt-in measured native stress: STUDIO_NATIVE_STRESS=smoke|smoke60Simple|smoke60|30|60|endurance30")
         }
-        let fps: Int32 = ["60", "smoke60"].contains(mode) ? 60 : 30
-        let seconds = mode.hasPrefix("smoke") ? 30 : 300
+        let localPort = ProcessInfo.processInfo.environment["STUDIO_TEST_LOOPBACK_PORT"]
+        let streaming = localPort == nil ? nil : NativeStreaming { _ in }
+        if let localPort {
+            guard mode.hasPrefix("smoke"), let port = UInt16(localPort), port >= 1024 else {
+                throw XCTSkip("Loopback requires a dedicated smoke run and an unprivileged port")
+            }
+        }
+        let fps: Int32 = ["60", "smoke60", "smoke60Simple"].contains(mode) ? 60 : 30
+        let noise = fps == 60 && mode != "smoke60Simple"
+        let seconds = mode == "endurance30" ? 7_200 : (mode.hasPrefix("smoke") ? 30 : 300)
+        let partSeconds = mode == "endurance30" ? 300 : 10
         let bitrate = fps == 60 ? 24_000_000 : 16_000_000
         let manager = FileManager.default
         let support = manager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -78,7 +96,7 @@ final class NativePipelineStressTests: XCTestCase {
         sampler.phase("baseline")
         try await Task.sleep(nanoseconds: 20_000_000_000)
         try require(sampler.healthy, "Actual target-process footprint sampling unavailable")
-        let store = FragmentStore(directory: recording, duration: 10, requiresAudio: true) { events.record($0) }
+        let store = FragmentStore(directory: recording, duration: Double(partSeconds), requiresAudio: true) { events.record($0) }
         let writer = CaptureWriterConfiguration.makeWriter()
         defer { if writer.status == .writing { writer.cancelWriting() } }
         let delegate = StressDelegate(store: store, events: events)
@@ -94,8 +112,14 @@ final class NativePipelineStressTests: XCTestCase {
         try require(writer.canAdd(video) && writer.canAdd(audio), "Native H264/AAC encoder unavailable")
         writer.add(video); writer.add(audio)
         let generatorSetupStart = DispatchTime.now().uptimeNanoseconds
-        let generator = try StressSampleGenerator(fps: fps, hardEntropy: fps == 60)
+        let generator = try StressSampleGenerator(fps: fps, hardEntropy: noise)
         generatorSetupNanos = DispatchTime.now().uptimeNanoseconds - generatorSetupStart
+        if let localPort {
+            let live = CapturePolicy.liveSize(width: 1920, height: 1080)
+            try await streaming?.start(endpoint: "rtmp://127.0.0.1:\(localPort)/live",
+                streamKey: "generated", width: live.width, height: live.height, frameRate: Double(fps), audioEnabled: true)
+        }
+        defer { if !passed, let streaming { Task { await streaming.stop() } } }
         try require(writer.startWriting(), "Native writer failed to start")
         writer.startSession(atSourceTime: .zero)
         sampler.phase("recording")
@@ -143,6 +167,8 @@ final class NativePipelineStressTests: XCTestCase {
             try autoreleasepool {
                 let samples = try XCTUnwrap(pendingSamples)
                 let generated = DispatchTime.now().uptimeNanoseconds
+                streaming?.submit(sampleBuffer: samples.video, mediaType: .video)
+                streaming?.submit(sampleBuffer: samples.audio, mediaType: .audio)
                 try require(video.append(samples.video), "Native video append failed")
                 producedVideo += 1
                 try require(audio.append(samples.audio), "Native audio append failed")
@@ -156,7 +182,8 @@ final class NativePipelineStressTests: XCTestCase {
             try require(sampler.currentFootprint < 768 * 1_048_576, "Fixture exceeded its conservative 768MiB process safety budget")
             if index % Int(fps) == 0 {
                 let capacity = try root.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity ?? 0
-                try require(capacity > 10 * 1_073_741_824, "Fixture stopped to preserve 10GiB host disk headroom")
+                let reserve = streaming == nil ? 10 : 1
+                try require(capacity > reserve * 1_073_741_824, "Insufficient fixture disk headroom")
             }
         }
         let productionWallSeconds = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
@@ -167,6 +194,12 @@ final class NativePipelineStressTests: XCTestCase {
             writer.finishWriting { continuation.resume() }
         }
         try require(writer.status == .completed, "Native writer did not complete")
+        if let streaming {
+            let state = await streaming.snapshot()
+            print("Loopback stream results", state)
+            await streaming.stop()
+            try require(state["streaming"] as? Bool == true, "Loopback stopped early")
+        }
         let expectedParts = store.finish()
         let drainStart = DispatchTime.now().uptimeNanoseconds
         while events.ready.count < expectedParts && events.failure == nil {
@@ -174,7 +207,7 @@ final class NativePipelineStressTests: XCTestCase {
             try require(sampler.maximumFootprint < 768 * 1_048_576, "Fixture process exceeded768MiB during drain")
             try await Task.sleep(nanoseconds: 100_000_000)
         }
-        try require(events.failure == nil && expectedParts == seconds / 10, events.failure ?? "Wrong logical part count")
+        try require(events.failure == nil && expectedParts == seconds / partSeconds, events.failure ?? "Wrong logical part count")
         sampler.phase("decode-and-hash")
         var decodedFrames = 0
         var visibleAudioSamples = 0
@@ -203,11 +236,11 @@ final class NativePipelineStressTests: XCTestCase {
         sampler.stop()
         try require(sampler.healthy, "Actual target-process footprint sampling failed")
         try require(sampler.maximumFootprint < 768 * 1_048_576, "Fixture process exceeded its768MiB safety budget")
-        let result: [String: Any] = ["schemaVersion": 1, "mode": mode, "executed": true, "passed": true,
+        let result: [String: Any] = ["schemaVersion": 1, "mode": mode, "liveLoopback": localPort != nil, "executed": true, "passed": true,
             "scope": "Simulator XCTest production-linked native synthetic pipeline; no physical iPad, AVCapture, Flutter, TDLib or RTMP performance claim",
             "width": 1920, "height": 1080, "frameRate": fps, "mediaSeconds": seconds,
             "writerMovieTimeScale": writer.movieTimeScale,
-            "preferredFragmentSeconds": CapturePolicy.fragmentSeconds, "logicalPartSeconds": 10,
+            "preferredFragmentSeconds": CapturePolicy.fragmentSeconds, "logicalPartSeconds": partSeconds,
             "targetVideoBitrate": bitrate, "producedVideoFrames": seconds * Int(fps),
             "decodedVideoFrames": decodedFrames, "visibleAudioSamples": visibleAudioSamples,
             "productionWallSeconds": productionWallSeconds, "lateFrames": lateFrames,
@@ -231,7 +264,7 @@ final class NativePipelineStressTests: XCTestCase {
             "compressedVideoSamplesChecked": rateMeter.samples,
             "originals": originals, "parts": measurements, "footprint": sampler.summary,
             "fixtureProducer": "Pool allocation threshold3, NV12 Cbulkfill+20bit barcode, stereo PCM one frame chunk; no full-session arrays",
-            "scene": fps == 60 ? "fixed4MiB seeded-noise tile, varying-window Cmemcpy per frame, stable barcode overlay" : "simple bulk-fill gray/moving block and barcode",
+            "scene": noise ? "fixed4MiB seeded-noise tile, varying-window Cmemcpy per frame, stable barcode overlay" : "simple bulk-fill gray/moving block and barcode",
             "note": "Actual emitted bitrate is measured separately. Synthetic scene is not a measured gaming workload or guaranteed worst-case encoder input. Cooldown intentionally includes the engine's retained last fragment." ]
         let data = try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: root.appendingPathComponent("StressMetrics.json"), options: .atomic)

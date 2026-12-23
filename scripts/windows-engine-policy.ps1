@@ -60,3 +60,10 @@ function Copy-ManagedObsRuntime([string]$SourceDirectory,[string]$ObsBinDirector
     }
   }
 }
+
+function Read-ManagedObsCredential([string]$Path) {
+  # Older installations used Set-Content, which appends a line ending.
+  $encoded = [IO.File]::ReadAllText($Path).TrimEnd([char[]]"`r`n")
+  if (!$encoded -or $encoded -match '[^0-9A-Fa-f]') { throw 'Invalid recording engine credential format.' }
+  ConvertTo-SecureString -String $encoded -ErrorAction Stop
+}

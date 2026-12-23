@@ -2,6 +2,15 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>GCSupportsControllerUserInteraction</key>
+	<true/>
+	<key>GCSupportedGameControllers</key>
+	<array>
+		<dict>
+			<key>ProfileName</key>
+			<string>ExtendedGamepad</string>
+		</dict>
+	</array>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>
@@ -70,6 +79,8 @@
 	<string>Choose your capture card or a test camera to preview and record video.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Connect to streaming destinations or time servers you choose on your local network.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Save the videos you choose to Photos so you can edit them in other apps.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Capture audio from your selected recording input, including compatible HDMI capture cards.</string>
 	<key>UIFileSharingEnabled</key>

@@ -27,6 +27,28 @@ try {
   [IO.File]::WriteAllText($manifestPath,$body)
   $manifest = Assert-ReleaseTree $payload '' -AllowUnsignedDevelopment
   Check ($manifest.Version -eq '0.1.0') 'A complete valid manifest must load.'
+  $library = Join-Path $payload 'tools/engine-maintenance/lib/synthetic-snapshot.dll'
+  $libraryText = [IO.File]::ReadAllText($library)
+  $libraryInventory = @(Get-MaintenanceBundleLibraries $payload)
+  Check ($libraryInventory.Count -eq 1) 'The maintenance library must enter qualification inventory.'
+  $cli = Join-Path $payload 'tools/engine-maintenance/bin/engine_maintenance.exe'
+  $cliReceipt = @{schemaVersion=1;runtimeProbePassed=$true;executableSha256=(Get-FileHash -LiteralPath $cli).Hash;libraries=$libraryInventory}
+  $null = Assert-MaintenanceBuildReceipt $payload $cliReceipt
+  Remove-Item -LiteralPath $library
+  Reject { Assert-MaintenanceBuildReceipt $payload $cliReceipt } 'A qualified maintenance library could be removed.'
+  $libraryRow = $rows | Where-Object { $_ -like '*synthetic-snapshot.dll*' }
+  $withoutLibrary = $body.Replace($libraryRow,'')
+  [IO.File]::WriteAllText($manifestPath,$withoutLibrary)
+  Reject { Assert-ReleaseTree $payload '' -AllowUnsignedDevelopment } 'A legacy maintenance bundle without its snapshot was accepted.'
+  $selfContained = $withoutLibrary.Replace('Files=@(', 'MaintenanceLibraries=@();Files=@(')
+  [IO.File]::WriteAllText($manifestPath,$selfContained)
+  $emptyReceipt = @{schemaVersion=1;runtimeProbePassed=$true;executableSha256=(Get-FileHash -LiteralPath $cli).Hash;libraries=@()}
+  Check ((Assert-MaintenanceBuildReceipt $payload $emptyReceipt).LibraryPaths.Count -eq 0) 'A qualified standalone maintenance executable was rejected.'
+  $null = Assert-ReleaseTree $payload '' -AllowUnsignedDevelopment
+  [IO.File]::WriteAllText($manifestPath,$selfContained.Replace('MaintenanceLibraries=@()', "MaintenanceLibraries=@('tools/engine-maintenance/lib/synthetic-snapshot.dll')"))
+  Reject { Assert-ReleaseTree $payload '' -AllowUnsignedDevelopment } 'A missing declared maintenance library was accepted.'
+  [IO.File]::WriteAllText($library,$libraryText)
+  [IO.File]::WriteAllText($manifestPath,$body)
   Reject { Assert-ReleaseVersion '../escape' } 'Traversal version accepted.'
   Reject { Get-ReleaseFile $payload '../escape' } 'Traversal path accepted.'
   Reject { Get-ReleaseFile $payload 'tools/NUL.exe' } 'Reserved device accepted.'
@@ -68,3 +90,4 @@ try {
 } finally { Remove-Item -LiteralPath $root -Recurse -Force }
 & (Join-Path $PSScriptRoot 'test-tdlib-policy.ps1')
 & (Join-Path $PSScriptRoot 'test-engine-policy.ps1')
+& (Join-Path $PSScriptRoot 'test-external-media-policy.ps1')

@@ -2,10 +2,20 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'editing_progress.dart';
 import 'export_sessions.dart';
+import 'gallery_thumbnail_queue.dart';
+import 'gift_tag.dart';
+import 'storage_policy.dart';
+import 'moments.dart';
+import 'moment_render.dart';
+import 'moment_voice.dart';
+import 'replay_alignment.dart';
+import 'stream_import_service.dart';
 import 'managed_sandbox_paths.dart';
 import 'account_connections.dart';
 import 'application_secrets.dart';
+import 'discord_voice.dart';
 import 'application_version.dart';
 import 'overlay_feeds.dart';
 import 'telegram_video_presentation.dart';
@@ -16,7 +26,7 @@ import 'local_media_removal.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart'
-    show PlatformException, MissingPluginException;
+    show MethodChannel, PlatformException, MissingPluginException;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
@@ -34,9 +44,27 @@ part 'overlay_controls.dart';
 part 'editing_requests.dart';
 part 'editing_recovery_app.dart';
 part 'file_share_recovery.dart';
+part 'gift_library.dart';
+part 'storage_cache.dart';
+part 'moments_controller.dart';
+part 'moment_voice_share.dart';
 
 class WorkspaceController extends ChangeNotifier {
+  final discordVoice = VoiceController();
+  final _publishingMarks = <String>{};
+  void _updateMoments() => notifyListeners();
+  Future<void> _publishAfterCapture() async {
+    try {
+      await publishMoments();
+    } catch (_) {
+      notice = 'Your clips are safe here. Retry sharing them from Clips.';
+    }
+  }
+
   static bool _timezoneInitialized = false;
+  static const _externalWindowsMediaFolder = String.fromEnvironment(
+    'STUDIO_WINDOWS_EXTERNAL_MEDIA_FOLDER',
+  );
   final String? ffmpegExecutable, ffprobeExecutable;
   final Directory? applicationDirectory;
   final ManagedSandboxPaths Function(Directory)? managedSandboxPathsFactory;
@@ -63,6 +91,7 @@ class WorkspaceController extends ChangeNotifier {
     this.maximumPendingTransfers = 512,
     this.recordingEngineFactory,
   }) {
+    discordVoice.addListener(_voiceActivityChanged);
     if (!_timezoneInitialized) {
       tzdata.initializeTimeZones();
       _timezoneInitialized = true;
@@ -166,9 +195,92 @@ class WorkspaceController extends ChangeNotifier {
   final Map<String, String> overlaySourceStates = {};
   String _overlayAccountSignature = '';
   bool _telegramAccountReady = false;
+  int _profileGeneration = 0;
+  ({int id, String name, TelegramAccount account})? _giftProfile;
+  bool _giftWorking = false;
+  void _setGiftWorking(bool value) {
+    _giftWorking = value;
+    if (!_shuttingDown) notifyListeners();
+  }
+
+  // Preserve deliberate aliases, including ones chosen before automatic names.
+  bool get _usesAutomaticName {
+    final source = database?.readSetting('creatorNameSource');
+    return source == 'telegram' ||
+        (source == null &&
+            (database?.readSetting('creatorName') ?? 'Player') == 'Player');
+  }
+
+  int? _lookingUpGeneration;
+  void _ensureTelegramProfile() {
+    final account = connections?.telegram;
+    final generation = _profileGeneration;
+    if (_shuttingDown ||
+        account == null ||
+        !account.ready ||
+        identical(_giftProfile?.account, account) ||
+        _lookingUpGeneration == generation) {
+      return;
+    }
+    _lookingUpGeneration = generation;
+    _track(
+      _readTelegramName(account, generation).whenComplete(() {
+        if (_lookingUpGeneration == generation) _lookingUpGeneration = null;
+      }),
+    );
+  }
+
+  Future<void> _readTelegramName(
+    TelegramAccount account,
+    int generation,
+  ) async {
+    Map<String, Object?> user;
+    try {
+      user = await account.request(
+        'getMe',
+        const {},
+        const Duration(seconds: 8),
+      );
+    } on Exception {
+      // A profile lookup must never prevent local recording or sign-in.
+      return;
+    }
+    if (_shuttingDown ||
+        generation != _profileGeneration ||
+        !identical(connections?.telegram, account) ||
+        !account.ready ||
+        user['@type'] != 'user') {
+      return;
+    }
+    final first = user['first_name'];
+    final name = (first is String ? first : '')
+        .replaceAll(
+          RegExp(r'[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]'),
+          ' ',
+        )
+        .trim();
+    final usableName = name.isNotEmpty && name.length <= 80;
+    final id = user['id'];
+    if (id is int && GiftTag.validRecipient(id)) {
+      // Native playback has a generic greeting for an empty name.
+      _giftProfile = (id: id, name: usableName ? name : '', account: account);
+      notifyListeners();
+    }
+    if (usableName && _usesAutomaticName) _saveCreator(name, automatic: true);
+  }
+
   void _notifyOverlays() => notifyListeners();
   void _connectionsChanged() {
     final ready = connections?.telegram?.ready == true;
+    if (!_shuttingDown && ready != _telegramAccountReady) {
+      _giftProfile = null;
+      ++_profileGeneration;
+      if (ready) {
+        _ensureTelegramProfile();
+      } else if (database?.readSetting('creatorNameSource') == 'telegram') {
+        _saveCreator('Player', automatic: true);
+      }
+    }
     if (ready && !_telegramAccountReady) {
       for (final w in database?.workspaces ?? <WorkspaceRecord>[]) {
         if (w.storageProviderId == 'telegram') {
@@ -212,6 +324,58 @@ class WorkspaceController extends ChangeNotifier {
   int _lastAudioSample = 0;
   String recordingQuality = 'high';
   final Set<String> _pressureReasons = {};
+  bool get waitUntilStopped =>
+      database?.readSetting('waitUntilStopped') == true;
+  bool get waitingForRecording => _pressureReasons.contains('gameplay');
+  void setWaitUntilStopped(bool enabled) {
+    database!.writeSetting('waitUntilStopped', enabled);
+    _syncGameplayHold();
+    notifyListeners();
+  }
+
+  void _syncGameplayHold() {
+    _paceSharing();
+    _capturePressure('gameplay', waitUntilStopped && recording);
+  }
+
+  final _traffic = RealtimeTransferPolicy();
+  void _voiceActivityChanged() => _paceSharing();
+
+  void _paceSharing({bool sample = false}) {
+    final queue = transfers;
+    if (_shuttingDown || queue == null) return;
+    final health = broadcastHealth;
+    if (!queue.providers.values.any(
+      (provider) => provider is TelegramStorageProvider,
+    )) {
+      queue.setNetworkPolicy(
+        streaming: health.active,
+        congested: health.active && (health.congestion ?? 0) >= .2,
+      );
+      return;
+    }
+    final budget = _traffic.update(
+      now: _meterClock.elapsed,
+      recording: recording,
+      voice:
+          discordVoice.active ||
+          (recording && voiceTrial && discordVoice.enabled),
+      streaming: health.active,
+      live: health.phase == 'live' || health.phase == 'streaming',
+      sample: sample,
+      congestion: health.congestion,
+      queuedBytes: health.queuedBytes,
+      outputBytesPerSecond: health.bytesPerSecond,
+      transferStalled: queue.progressStalled,
+    );
+    queue.setNetworkPolicy(
+      streaming: health.active,
+      congested:
+          budget.congested || (health.active && budget.bytesPerSecond == null),
+      backgroundBytesPerSecond: budget.bytesPerSecond,
+    );
+  }
+
   bool get sharingPausedForCapture => _pressureReasons.isNotEmpty;
   void _capturePressure(String reason, bool active) {
     final changed = active
@@ -231,6 +395,20 @@ class WorkspaceController extends ChangeNotifier {
   bool _runtimeReady = false, _initializing = false;
   Future<void>? _initializationWork, _shutdownWork;
   String? exportPhase;
+  EditingProgress? get editingProgress {
+    final phase = exportPhase;
+    if (phase == null) return null;
+    return phase == downloadingEditingFootage
+        ? editingDownloadProgress(_editingDownloadJobIds, _sharingSnapshot)
+        : (status: phase, fraction: _editingNativeFraction);
+  }
+
+  double? _editingNativeFraction;
+  final _editingDownloadJobIds = <String>{};
+  bool _editingCanContinueOffline = false;
+  bool get editingCanContinueOffline => _editingCanContinueOffline;
+  int _editingRecordingOffset = 0;
+  int _editingTotalRecordings = 0;
   MediaCancellation? _exportCancellation;
   final MediaCancellation _mediaCancellation = MediaCancellation();
   Completer<void>? _exportCompletion;
@@ -247,6 +425,26 @@ class WorkspaceController extends ChangeNotifier {
   List<RemoteRecording> remoteRecordings = [];
   List<RemoteFile> sharedFiles = [];
   bool sharedIndexOffline = false;
+  bool _restoringAccounts = false;
+
+  String get sharedLibraryStatus {
+    if (workspace?.storageProviderId != 'telegram') {
+      return 'Showing the last known shared library. Refresh to check current availability.';
+    }
+    final account = connections?.telegram;
+    if (_restoringAccounts ||
+        connections?.telegramConnecting == true ||
+        account?.authorization.stage == TelegramAuthorizationStage.starting) {
+      return 'Connecting to Telegram…';
+    }
+    if (account?.ready != true) {
+      return 'Check your Telegram connection in Settings. Saved videos are still available.';
+    }
+    return indexing
+        ? 'Checking Telegram for new videos…'
+        : 'Telegram couldn’t refresh the gallery. Try again when you’re online.';
+  }
+
   DateTime? sharedIndexObservedUtc;
   void _restoreSharedIndex() {
     remoteRecordings = [];
@@ -276,12 +474,15 @@ class WorkspaceController extends ChangeNotifier {
   static const _sharedIndexUnavailableNotice =
       'The sharing folder is unavailable. Showing your last-known shared files.';
   static const _sharedIndexIncompleteNotice =
-      'Some shared files could not be indexed. Your saved offline index and original files were kept.';
+      'Some shared videos or files couldn’t be checked. Refresh the gallery to try again. Your saved files are safe.';
   static const _sharedIndexUnsupportedNotice =
       'This sharing destination is unavailable on this device. Showing last-known shared files.';
   bool _queueRebuilding = false;
   String workspaceSettingKey(String prefix, String id) =>
       '$prefix.${sha256.convert(utf8.encode(id))}';
+  final _previewRevisions = <(String, String), String>{};
+  String? sharedPreviewRevision(RemoteFile file) =>
+      _previewRevisions[(file.providerId, file.key)];
   String importMarker(String id) =>
       'imported.${sha256.convert(utf8.encode(id))}';
   String importErrorMarker(String id) =>
@@ -305,6 +506,7 @@ class WorkspaceController extends ChangeNotifier {
   CaptureFormat? format;
   double? fps;
   String? error, notice, activeRecordingId;
+  String? _storageWarningId, _storageApprovedId;
   bool loading = true,
       busy = false,
       includeTestCamera = false,
@@ -377,7 +579,7 @@ class WorkspaceController extends ChangeNotifier {
     }
     return workspace?.autoShare == true
         ? 'No files waiting for transfer. Completed parts are copied automatically.'
-        : 'Automatic sharing is off. Your footage stays on this device.';
+        : 'Your recording stays on this device. Sharing is off.';
   }
 
   List<RecordingRecord> library({String query = ''}) =>
@@ -388,6 +590,21 @@ class WorkspaceController extends ChangeNotifier {
   bool get recording =>
       recorder?.state.recording == true ||
       {CapturePhase.recording, CapturePhase.stopping}.contains(phase);
+  String get _recordingStartedNotice => workspace?.autoShare == true
+      ? 'Recording. Completed segments will be shared with ${workspace!.name}.'
+      : 'Recording on this device. Automatic sharing is off.';
+
+  bool get noticeIsRecordingStart =>
+      recording && notice == _recordingStartedNotice;
+
+  bool? get ipadVideoSignalReady {
+    final engine = recorder?.engine;
+    if (engine is! AppleRecordingEngine) return null;
+    if (recorder?.source == null || _sourceConfiguring) return false;
+    final ready = engine.diagnostics['videoSignalReady'];
+    return ready is bool ? ready : null;
+  }
+
   bool get finalizingCapture =>
       recorder?.engine is AppleRecordingEngine &&
       (recorder!.engine as AppleRecordingEngine).diagnostics['finishing'] ==
@@ -400,8 +617,7 @@ class WorkspaceController extends ChangeNotifier {
     if (phase == CapturePhase.disconnected) return 'Not connected';
     if (recorder?.source == null) return 'Choose a video source';
     final engine = recorder?.engine;
-    if (engine is AppleRecordingEngine &&
-        engine.diagnostics['videoSignalReady'] != true) {
+    if (engine is AppleRecordingEngine && ipadVideoSignalReady != true) {
       return 'Waiting for video signal';
     }
     if (engine is AppleRecordingEngine &&
@@ -433,24 +649,21 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   Duration get duration => recorder?.state.duration ?? Duration.zero;
-  String get ffmpegPath =>
-      ffmpegExecutable ??
-      (Platform.isWindows
-          ? p.join(
-              p.dirname(Platform.resolvedExecutable),
-              'tools',
-              'ffmpeg.exe',
-            )
-          : 'ffmpeg');
-  String get ffprobePath =>
-      ffprobeExecutable ??
-      (Platform.isWindows
-          ? p.join(
-              p.dirname(Platform.resolvedExecutable),
-              'tools',
-              'ffprobe.exe',
-            )
-          : 'ffprobe');
+  String get ffmpegPath => ffmpegExecutable ?? _desktopMediaTool('ffmpeg');
+  String get ffprobePath => ffprobeExecutable ?? _desktopMediaTool('ffprobe');
+
+  String _desktopMediaTool(String name) {
+    if (!Platform.isWindows) return name;
+    if (_externalWindowsMediaFolder.isNotEmpty) {
+      return p.join(
+        support.path,
+        'media-tools',
+        _externalWindowsMediaFolder,
+        '$name.exe',
+      );
+    }
+    return p.join(p.dirname(Platform.resolvedExecutable), 'tools', '$name.exe');
+  }
 
   Future<void> initialize() {
     if (_shuttingDown) {
@@ -530,7 +743,9 @@ class WorkspaceController extends ChangeNotifier {
             'Your recording library index was rebuilt from saved manifests. The damaged metadata was preserved. Check your workspace and sharing settings.';
       }
       if (_shuttingDown) return;
-      creatorName = database!.readSetting('creatorName') as String? ?? 'Player';
+      creatorName = database!.readSetting('creatorNameSource') == 'telegram'
+          ? 'Player'
+          : database!.readSetting('creatorName') as String? ?? 'Player';
       identity = database!.ensureLocalIdentity(
         displayName: creatorName,
         deviceName: Platform.isIOS ? 'iPad' : Platform.localHostname,
@@ -596,7 +811,13 @@ class WorkspaceController extends ChangeNotifier {
         );
       }
       _runtimeReady = true;
-      _track(connections!.initialize());
+      _restoringAccounts = true;
+      _track(
+        connections!.initialize().whenComplete(() {
+          _restoringAccounts = false;
+          if (sharedIndexOffline) notifyListeners();
+        }),
+      );
       _track(_restoreOverlaySecrets());
       _track(_scanEditingRecovery());
       transfers?.setForeground(appForeground);
@@ -715,7 +936,20 @@ class WorkspaceController extends ChangeNotifier {
       if (chatId == null || connections == null) {
         throw UnsupportedError('Reconnect this workspace’s Telegram account.');
       }
-      return connections!.telegramProvider(value.id, chatId);
+      return connections!.telegramProvider(
+        value.id,
+        chatId,
+        segmentProbe: (path, digest, cancellation) {
+          final tools = MediaToolchain(
+            ffmpegPath: ffmpegPath,
+            ffprobePath: ffprobePath,
+          );
+          final inspector =
+              telegramVideoInspectorFactory?.call(tools) ??
+              TelegramVideoInspector(tools: tools);
+          return inspector.inspectSegment(path, digest, cancellation);
+        },
+      );
     }
     if (value.storageProviderId == 'nativeFolder') {
       if (!Platform.isIOS) {
@@ -758,6 +992,7 @@ class WorkspaceController extends ChangeNotifier {
       localPathForIO: _managedSandboxPaths?.forIO,
       bytesPerSecond: database!.readSetting('uploadBytesPerSecond') as int?,
     );
+    _paceSharing();
     _sharingSnapshot = transfers!.jobs;
     _transferEvents = transfers!.changes.listen((jobs) {
       _sharingSnapshot = jobs;
@@ -790,8 +1025,7 @@ class WorkspaceController extends ChangeNotifier {
     _queueRebuilding = false;
     _queueReadySegments();
     _track(_queueFinalManifests());
-    transfers!.start();
-    if (sharingPausedForCapture) transfers!.suspend();
+    if (!sharingPausedForCapture) transfers!.start();
   }
 
   Directory get recordingRoot {
@@ -937,6 +1171,7 @@ class WorkspaceController extends ChangeNotifier {
     error = null;
     try {
       await recorder!.recover();
+      _syncGameplayHold();
       if (recorder!.state.recording || recorder!.state.streaming) {
         _restoreActiveRecordingAssociation();
         final engine = recorder!.engine;
@@ -1012,21 +1247,11 @@ class WorkspaceController extends ChangeNotifier {
           _overlayFeeds?.stop();
         }
       }
-      transfers?.setNetworkPolicy(
-        streaming: value.active,
-        congested: (value.congestion ?? 0) >= .2,
-        backgroundBytesPerSecond:
-            database?.readSetting('uploadBytesPerSecond') as int?,
-      );
+      _paceSharing(sample: true);
       notifyListeners();
     });
     broadcastHealth = await broadcast!.snapshot();
-    transfers?.setNetworkPolicy(
-      streaming: broadcastHealth.active,
-      congested: (broadcastHealth.congestion ?? 0) >= .2,
-      backgroundBytesPerSecond:
-          database!.readSetting('uploadBytesPerSecond') as int?,
-    );
+    _paceSharing();
     final stored = database!.readSetting('streamDestination');
     if (stored is Map) {
       broadcastDestinationId = stored['id'] as String?;
@@ -1133,12 +1358,7 @@ class WorkspaceController extends ChangeNotifier {
       throw StateError('Connect your recording equipment first.');
     }
     broadcastHealth = await _actualBroadcastHealth();
-    transfers?.setNetworkPolicy(
-      streaming: broadcastHealth.active,
-      congested: (broadcastHealth.congestion ?? 0) >= .2,
-      backgroundBytesPerSecond:
-          database!.readSetting('uploadBytesPerSecond') as int?,
-    );
+    _paceSharing();
     notifyListeners();
     if (broadcastHealth.active) {
       throw StateError('Stop streaming before changing the destination.');
@@ -1212,11 +1432,7 @@ class WorkspaceController extends ChangeNotifier {
           phase: 'connecting',
           active: true,
         );
-        transfers?.setNetworkPolicy(
-          streaming: true,
-          backgroundBytesPerSecond:
-              database!.readSetting('uploadBytesPerSecond') as int?,
-        );
+        _paceSharing();
         await broadcast!.start();
         await _restartOverlayFeeds();
       }
@@ -1227,12 +1443,7 @@ class WorkspaceController extends ChangeNotifier {
       } catch (_) {
         // Preserve the conservative active/connecting state after an ambiguous acknowledgement.
       }
-      transfers?.setNetworkPolicy(
-        streaming: broadcastHealth.active,
-        congested: (broadcastHealth.congestion ?? 0) >= .2,
-        backgroundBytesPerSecond:
-            database!.readSetting('uploadBytesPerSecond') as int?,
-      );
+      _paceSharing();
       if (!broadcastHealth.active) _overlayFeeds?.stop();
       streamingBusy = false;
       notifyListeners();
@@ -1255,10 +1466,7 @@ class WorkspaceController extends ChangeNotifier {
   void setBandwidthLimit(int? bytesPerSecond) {
     transfers!.setBandwidthLimit(bytesPerSecond);
     database!.writeSetting('uploadBytesPerSecond', bytesPerSecond);
-    transfers!.setNetworkPolicy(
-      streaming: broadcastHealth.active,
-      backgroundBytesPerSecond: bytesPerSecond,
-    );
+    _paceSharing();
     notifyListeners();
   }
 
@@ -1279,7 +1487,7 @@ class WorkspaceController extends ChangeNotifier {
       broadcast = null;
       if (!await engine.closeIfIdle()) {
         throw StateError(
-          'The recording engine is still busy. Its active operations were preserved.',
+          'OBS did not close. Check for a recording, stream or open dialog in OBS, then try again.',
         );
       }
       await _engineEvents?.cancel();
@@ -1302,6 +1510,7 @@ class WorkspaceController extends ChangeNotifier {
     // native presence request can wait for the network or fail.
     transfers?.setForeground(foreground && _runtimeReady);
     if (foreground) {
+      _ensureTelegramProfile();
       _track(connections?.validateSessions() ?? Future<void>.value());
     }
     final work = <Future<void>>[];
@@ -1393,12 +1602,16 @@ class WorkspaceController extends ChangeNotifier {
             .firstOrNull;
         final rate = database!.readSetting('fps') as num?;
         // Never select a different camera/source/format as an implicit fallback.
-        final rememberedAudio = database!.readSetting('audioInputId');
-        final availableAudio = await audioInputs();
-        final selectedAudio = availableAudio
-            .where((input) => input.id == rememberedAudio)
-            .firstOrNull;
-        if (selectedAudio != null) await selectAudioInput(selectedAudio);
+        // Windows restores its own per-slot selections below. Replaying an
+        // older route here would replace the current mic and undo its mute.
+        if (recorder!.engine is! WindowsRecordingEngine) {
+          final rememberedAudio = database!.readSetting('audioInputId');
+          final availableAudio = await audioInputs();
+          final selectedAudio = availableAudio
+              .where((input) => input.id == rememberedAudio)
+              .firstOrNull;
+          if (selectedAudio != null) await selectAudioInput(selectedAudio);
+        }
         if (match.formats.isEmpty ||
             (f != null &&
                 rate != null &&
@@ -1444,8 +1657,16 @@ class WorkspaceController extends ChangeNotifier {
                 'Your selected audio source is unavailable. Choose a replacement.';
             continue;
           }
-          await chooseAudio(slot, match);
-          if (saved['enabled'] == false) await enableAudio(slot, false);
+          if (saved['enabled'] == false && slot != 'game') {
+            // Never persist an intermediate enabled state or briefly unmute
+            // a private input while reconnecting.
+            await engine.restoreMutedAudio(match['id'] as String);
+            audioNames[slot] = match['name'] as String;
+            audioEnabled[slot] = false;
+          } else {
+            await chooseAudio(slot, match);
+            if (saved['enabled'] == false) await enableAudio(slot, false);
+          }
         }
         final processing = database!.readSetting('audioProcessing');
         if (processing is Map) {
@@ -1574,6 +1795,7 @@ class WorkspaceController extends ChangeNotifier {
     }
     if (engine is WindowsRecordingEngine) {
       await chooseAudio('microphone', {'id': input.id, 'name': input.name});
+      return;
     } else {
       await (engine as AudioInputEngine).selectAudioInput(input);
       audioNames['game'] = input.name;
@@ -1595,6 +1817,8 @@ class WorkspaceController extends ChangeNotifier {
     busy = true;
     _sourceConfiguring = true;
     previewBytes = null;
+    final engine = recorder!.engine;
+    if (engine is AppleRecordingEngine) audioMeters = [];
     notifyListeners();
     try {
       await recorder!.select(source, format: selectedFormat, fps: rate);
@@ -1615,6 +1839,13 @@ class WorkspaceController extends ChangeNotifier {
       );
       error = null;
     } finally {
+      if (engine is AppleRecordingEngine) {
+        engine.diagnostics = {
+          ...engine.diagnostics,
+          'videoSignalReady': false,
+          'audioSignalReady': false,
+        };
+      }
       _sourceConfiguring = false;
       busy = previousBusy;
       notifyListeners();
@@ -1658,7 +1889,14 @@ class WorkspaceController extends ChangeNotifier {
           'Waiting for your selected video source. Check its connection and preview before recording.',
         );
       }
-      // Windows final segments require our bundled validator/remuxer before any
+      if ((Platform.isIOS || Platform.isWindows) &&
+          availableBytes != null &&
+          availableBytes! < forecastSpaceNeeded) {
+        throw StateError(
+          'There isn’t room to save another recording part safely. Clear some downloads or free space on this device.',
+        );
+      }
+      // Windows final segments require the verified validator/remuxer before any
       // recording is offered. Never record knowing sharing cannot validate it.
       if (Platform.isWindows &&
           (!await File(ffmpegPath).exists() ||
@@ -1667,6 +1905,9 @@ class WorkspaceController extends ChangeNotifier {
           'Media tools are missing. Complete the Windows installation before recording.',
         );
       }
+      final startUtc = DateTime.now().toUtc();
+      final location =
+          tz.timeZoneDatabase.locations[workspace!.timeZone] ?? tz.UTC;
       database!.beginRecording(
         RecordingRecord(
           id: id,
@@ -1675,11 +1916,12 @@ class WorkspaceController extends ChangeNotifier {
           creatorId: identity?.participantId,
           deviceId: identity?.deviceId,
           sourceName: source.name,
-          startUtc: DateTime.now().toUtc(),
+          startUtc: startUtc,
           width: format?.width ?? 1920,
           height: format?.height ?? 1080,
           fps: fps ?? 60,
         ),
+        defaultTitleDate: tz.TZDateTime.from(startUtc, location),
       );
       database!.writeSetting('sharing.$id', {
         'autoShare': workspace!.autoShare,
@@ -1688,10 +1930,11 @@ class WorkspaceController extends ChangeNotifier {
         'storageDestinationId': workspace!.storageDestinationId,
       });
       activeRecordingId = id;
+      if (waitUntilStopped) _capturePressure('gameplay', true);
+      if (voiceTrial) discordVoice.prepareGame(id);
       await recorder!.start(id);
-      notice = workspace!.autoShare
-          ? 'Recording. Completed segments will be shared with ${workspace!.name}.'
-          : 'Recording on this device. Automatic sharing is off.';
+      if (voiceTrial) discordVoice.gameStarted();
+      notice = _recordingStartedNotice;
     } catch (e) {
       // An ambiguous engine acknowledgement may still represent active capture.
       final actual = await recorder!.engine.snapshot().catchError(
@@ -1718,6 +1961,7 @@ class WorkspaceController extends ChangeNotifier {
       }
       error = messageFor(e);
     } finally {
+      _syncGameplayHold();
       busy = false;
       notifyListeners();
     }
@@ -1725,13 +1969,14 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> stop() async {
     if (busy) return;
+    if (voiceTrial) discordVoice.gameStopped();
+    final id = activeRecordingId;
     busy = true;
     notifyListeners();
     try {
       await recorder!.stop();
       // Native finalisation may complete after Stop returns; segment events keep
       // their recording association until a later start. No success claim yet.
-      final id = activeRecordingId;
       if (id != null) {
         final current = database!.recording(id);
         if (current != null &&
@@ -1751,20 +1996,53 @@ class WorkspaceController extends ChangeNotifier {
         }
       }
       notice = Platform.isIOS
-          ? 'Recording stopped. Finalising footage. Keep the app open to finish sharing.'
+          ? 'Recording stopped. Keep Studio open while your video is saved.'
           : 'Recording stopped. Finalising and validating footage.';
     } catch (e) {
       error = messageFor(e);
     } finally {
+      _syncGameplayHold();
       busy = false;
       notifyListeners();
     }
   }
 
+  final Set<String> _recordingsAwaitingTitle = {};
+  Future<void> stopAndNameRecording(
+    Future<String?> Function(RecordingRecord) chooseTitle,
+  ) async {
+    if (busy) return;
+    final id = activeRecordingId;
+    if (id != null && !_recordingsAwaitingTitle.add(id)) return;
+    try {
+      await stop();
+      if (id == null || phase != CapturePhase.ready || _shuttingDown) return;
+      final recording = database!.recording(id);
+      if (recording == null) return;
+      final title = (await chooseTitle(recording))?.trim();
+      if (!_shuttingDown &&
+          title != null &&
+          title.isNotEmpty &&
+          title != recording.displayTitle) {
+        database!.renameRecording(recording.id, title);
+        notifyListeners();
+      }
+    } finally {
+      if (id != null && _recordingsAwaitingTitle.remove(id) && !_shuttingDown) {
+        await _queueFinalManifests();
+      }
+    }
+  }
+
   Future<void> _refresh() async {
+    _paceSharing();
+    if (voiceTrial && phase == CapturePhase.disconnected) {
+      discordVoice.gameStopped();
+    }
     if (recorder == null || busy || phase == CapturePhase.disconnected) return;
     try {
       recorder!.state = await recorder!.engine.snapshot();
+      _syncGameplayHold();
       if (_meterClock.elapsedMilliseconds - _lastAudioSample > 1000) {
         audioMeters = [];
       }
@@ -1788,6 +2066,7 @@ class WorkspaceController extends ChangeNotifier {
           (engine.diagnostics['thermalState'] as num? ?? 0) >= 2,
         );
       }
+      if (voiceTrial && !recorder!.state.recording) discordVoice.gameStopped();
       if (phase == CapturePhase.interrupted) {
         await reconnect();
       }
@@ -1805,7 +2084,17 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> _onEngineEvent(EngineEvent event) async {
     final data = event.data;
+    // A cold OBS start can outlast the first connection attempt. Its socket
+    // retries independently, before source and audio managers exist.
+    if (event.type == 'Connected' &&
+        phase == CapturePhase.disconnected &&
+        _reconnectWork == null &&
+        !_shuttingDown) {
+      await reconnect();
+      return;
+    }
     if (event.type == 'engineConnectionLost') {
+      if (voiceTrial) discordVoice.gameStopped();
       recorder!.source = null;
       format = null;
       fps = null;
@@ -1952,6 +2241,15 @@ class WorkspaceController extends ChangeNotifier {
     if (event.type == 'thermalState') {
       _capturePressure('thermal', (data['value'] as num? ?? 0) >= 2);
     }
+    if (voiceTrial &&
+        (event.type == 'captureStarted' || event.type == 'obsVoiceClock')) {
+      final start = DateTime.tryParse(data['startUTC'] as String? ?? '');
+      if (activeRecordingId != null &&
+          start != null &&
+          data['recordingId'] == activeRecordingId) {
+        discordVoice.captureStarted(activeRecordingId!, start);
+      }
+    }
     if (event.type == 'captureStarted' && data['recordingId'] != null) {
       final id = data['recordingId'] as String;
       final start = DateTime.tryParse(data['startUTC'] as String? ?? '');
@@ -2012,9 +2310,34 @@ class WorkspaceController extends ChangeNotifier {
         }
       }
     } else if (event.type == 'exportProgress') {
-      if (data['operationId'] == _nativeExportId) {
-        exportPhase = (data['phase'] ?? 'Preparing').toString();
+      if (_nativeExportId == null || data['operationId'] != _nativeExportId) {
+        return;
       }
+      final phase = data['phase'] as String? ?? '';
+      final index = data['currentRecordingIndex'];
+      final fraction = data['progress'];
+      final measuredJoin =
+          {
+                'Joining recording',
+                'Aligning gameplay',
+                'Correcting gameplay clock',
+              }.contains(phase) &&
+              data['progressScope'] == 'phase' &&
+              fraction is num
+          ? fraction.toDouble()
+          : null;
+      final joinPercent = editingPhasePercent(measuredJoin);
+      final status = editingProcessingStatus(
+        phase,
+        recordingIndex: data['recordingId'] != null && index is int
+            ? _editingRecordingOffset + index
+            : null,
+        totalRecordings: _editingTotalRecordings,
+        joinPercent: joinPercent,
+      );
+      if (exportPhase == status) return;
+      exportPhase = status;
+      _editingNativeFraction = joinPercent == null ? null : measuredJoin;
     } else if (event.type == 'segmentReady' && data['shareable'] == true) {
       final path = data['path'] as String;
       // Native recovery events may arrive after relaunch; derive the UUID only
@@ -2265,6 +2588,9 @@ class WorkspaceController extends ChangeNotifier {
     if (!_queueRebuilding) _queueReadySegments();
     await _queueFinalManifests();
     notice = 'Footage saved${w.autoShare ? ' · sharing to ${w.name}' : ''}.';
+    if (storagePolicy.gigabytes > 0 && activeRecordingId == id && recording) {
+      _track(checkStorageTarget(id));
+    }
   }
 
   /// Rebuild the upload outbox from durable ready segments after interruption.
@@ -2307,6 +2633,7 @@ class WorkspaceController extends ChangeNotifier {
           metadata: {
             'schemaVersion': 1,
             'recording': rec.toJson(),
+            ..._markBackup(rec),
             'segment': segment.toJson(basenameOnly: true),
           },
         );
@@ -2317,8 +2644,12 @@ class WorkspaceController extends ChangeNotifier {
   final Set<String> _manifestPublishing = {}, _localManifestPublishing = {};
   Future<void> _queueFinalManifests() async {
     if (_queueRebuilding || _shuttingDown) return;
+    await _publishAfterCapture();
     for (final record in database!.recordings()) {
-      if (localCopyRemoved(record.id) ||
+      // Ready parts can share while naming is open. The final manifest gets
+      // the chosen name once, without replacing an existing upload.
+      if (_recordingsAwaitingTitle.contains(record.id) ||
+          localCopyRemoved(record.id) ||
           database!.readSetting(
                 'captureIncident.${sha256.convert(utf8.encode(record.id))}',
               ) !=
@@ -2399,6 +2730,7 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   Future<void> synchronizeLibrary() async {
+    _ensureTelegramProfile();
     final selected = workspace;
     if (selected == null || !sharingConfigured(selected)) {
       remoteRecordings = [];
@@ -2427,7 +2759,11 @@ class WorkspaceController extends ChangeNotifier {
         // A disconnected drive is not evidence of deletion. Keep the previously
         // loaded last-known index and its original observation timestamp.
         sharedIndexOffline = true;
-        notice = _sharedIndexUnavailableNotice;
+        // A Telegram scan can race TDLib account restoration. Gallery shows
+        // live connection state, while local folders retain their offline notice.
+        if (selected.storageProviderId != 'telegram') {
+          notice = _sharedIndexUnavailableNotice;
+        }
         return;
       }
       remoteRecordings = result.recordings;
@@ -2523,6 +2859,14 @@ class WorkspaceController extends ChangeNotifier {
           incomplete = true;
         }
       }
+      if (!incomplete && storagePolicy.automatic && storageIdle) {
+        try {
+          await clearRecordingCache(manual: false, live: result.recordings);
+        } on Exception {
+          // A failed cleanup must never turn a successful gallery scan into a failure.
+        }
+        if (_shuttingDown || !stillSelected()) return;
+      }
       if (incomplete) {
         notice = _sharedIndexIncompleteNotice;
       } else if ({
@@ -2553,12 +2897,15 @@ class WorkspaceController extends ChangeNotifier {
     }
   }
 
-  Future<List<String>> downloadRecording(RemoteRecording remote) async {
+  Future<List<String>> downloadRecording(
+    RemoteRecording remote, {
+    Set<int>? onlyParts,
+  }) async {
     final w = workspace!;
     if (!sharingConfigured(w)) {
       throw StateError('Choose your workspace sharing folder first.');
     }
-    if (remote.hasGaps) {
+    if (remote.hasGaps && onlyParts == null) {
       throw StateError(
         'This shared recording has missing parts. Wait for sharing to finish before downloading it for editing.',
       );
@@ -2578,6 +2925,7 @@ class WorkspaceController extends ChangeNotifier {
     await directory.create(recursive: true);
     final requested = <String>[];
     for (final segment in remote.segments) {
+      if (onlyParts != null && !onlyParts.contains(segment.sequence)) continue;
       final existing = database!
           .segments(remote.id)
           .where((s) => s.sequence == segment.sequence)
@@ -2745,6 +3093,7 @@ class WorkspaceController extends ChangeNotifier {
             remote.key.startsWith('shared-files/'))) {
       RemoteRecordingIndex.parseSharedFile(remote, providerId: job.providerId);
       database!.writeSetting(importMarker(job.id), true);
+      _previewRevisions[(remote.providerId, remote.key)] = job.id;
       notice = 'Shared file downloaded.';
       return;
     }
@@ -2757,8 +3106,13 @@ class WorkspaceController extends ChangeNotifier {
     final rawRecord = Map<String, Object?>.from(
       remote.metadata['recording'] as Map,
     );
+    final indexed = remoteRecordings
+        .where((r) => r.id == parsed.id && r.isComplete)
+        .firstOrNull;
     final record = RecordingRecord.fromJson({
       ...rawRecord,
+      if (workspace?.id == job.providerId && indexed?.title != null)
+        'title': indexed!.title,
       'workspaceId': w.id,
       'status': 'recording',
       'endUtc': null,
@@ -2817,9 +3171,6 @@ class WorkspaceController extends ChangeNotifier {
         ),
       );
     }
-    final indexed = remoteRecordings
-        .where((r) => r.id == record.id && r.isComplete)
-        .firstOrNull;
     if (indexed != null) {
       database!.markCaptureComplete(
         record.id,
@@ -2989,9 +3340,15 @@ class WorkspaceController extends ChangeNotifier {
     }
   }
 
-  void setCreator(String value) {
+  void setCreator(String value) => _saveCreator(value, automatic: false);
+
+  void _saveCreator(String value, {required bool automatic}) {
     if (value.trim().isEmpty) throw ArgumentError('Enter a display name.');
     creatorName = value.trim();
+    database!.writeSetting(
+      'creatorNameSource',
+      automatic ? 'telegram' : 'manual',
+    );
     database!.writeSetting('creatorName', creatorName);
     identity = database!.ensureLocalIdentity(
       displayName: creatorName,
@@ -3041,17 +3398,36 @@ class WorkspaceController extends ChangeNotifier {
       p.join(support.path, 'shared-files', w.id, keyHash),
     );
     await directory.create(recursive: true);
-    var target = p.join(directory.path, _sharedFilename(file.key));
-    if (await File(target).exists()) {
-      if (await File(target).length() == file.bytes &&
-          await sha256File(File(target)) == file.sha256) {
-        return target;
+    final name = _sharedFilename(file.key);
+    final canonical = p.join(directory.path, name);
+    if (await _matchesSavedSharedFile(canonical, file)) return canonical;
+
+    // Recovery writes beside a damaged original. Reuse a verified recovery
+    // copy from the durable download history, including while offline.
+    for (final job in jobs.reversed) {
+      final saved = job.remoteFile;
+      if (job.direction != TransferDirection.download ||
+          job.status != TransferStatus.completed ||
+          job.providerId != w.id ||
+          job.remoteKey != file.key ||
+          saved == null ||
+          saved.providerId != w.id ||
+          saved.key != file.key ||
+          saved.bytes != file.bytes ||
+          saved.sha256 != file.sha256 ||
+          !p.equals(p.dirname(p.normalize(job.localPath)), directory.path) ||
+          p.equals(job.localPath, canonical)) {
+        continue;
       }
-      target = p.join(
-        directory.path,
-        'Restored-${const Uuid().v4()}-${_sharedFilename(file.key)}',
-      );
+      if (await _matchesSavedSharedFile(job.localPath, file)) {
+        return job.localPath;
+      }
     }
+
+    final occupied = await FileSystemEntity.type(canonical, followLinks: false);
+    final target = occupied == FileSystemEntityType.notFound
+        ? canonical
+        : p.join(directory.path, 'Restored-${const Uuid().v4()}-$name');
     final existing = jobs
         .where(
           (j) =>
@@ -3074,8 +3450,41 @@ class WorkspaceController extends ChangeNotifier {
     return job.localPath;
   }
 
-  Future<void> shareFile(String path) => _startFileShare(path);
-  Future<void> _startFileShare(String path, {String? resumeId}) {
+  Future<bool> _matchesSavedSharedFile(String path, RemoteFile expected) async {
+    final file = File(path);
+    try {
+      if (await FileSystemEntity.type(path, followLinks: false) !=
+          FileSystemEntityType.file) {
+        return false;
+      }
+      final before = await file.stat();
+      if (before.type != FileSystemEntityType.file ||
+          before.size != expected.bytes ||
+          await sha256File(file) != expected.sha256) {
+        return false;
+      }
+      final after = await file.stat();
+      return after.type == FileSystemEntityType.file &&
+          after.size == before.size &&
+          after.modified == before.modified &&
+          after.changed == before.changed &&
+          await FileSystemEntity.type(path, followLinks: false) ==
+              FileSystemEntityType.file;
+    } on FileSystemException {
+      return false;
+    }
+  }
+
+  Future<void> shareFile(String path, {StreamImport? streamImport}) =>
+      _startFileShare(path, streamImport: streamImport);
+  Future<void> shareGift(String path, GiftTag tag) =>
+      _startFileShare(path, gift: tag);
+  Future<void> _startFileShare(
+    String path, {
+    String? resumeId,
+    GiftTag? gift,
+    StreamImport? streamImport,
+  }) {
     if (_shuttingDown) {
       throw StateError('Open the app again before sharing this file.');
     }
@@ -3083,16 +3492,34 @@ class WorkspaceController extends ChangeNotifier {
       throw StateError('Finish preparing the current shared file first.');
     }
     late final Future<void> work;
-    work = _shareFile(path, resumeId: resumeId).whenComplete(() {
-      _fileShareWork = null;
-      _interruptSharedVideoPreparation();
-    });
+    work =
+        _shareFile(
+          path,
+          resumeId: resumeId,
+          gift: gift,
+          streamImport: streamImport,
+        ).whenComplete(() {
+          _fileShareWork = null;
+          _interruptSharedVideoPreparation();
+        });
     _fileShareWork = work;
     return work;
   }
 
-  Future<void> _shareFile(String path, {String? resumeId}) async {
+  Future<void> _shareFile(
+    String path, {
+    String? resumeId,
+    GiftTag? gift,
+    StreamImport? streamImport,
+  }) async {
     final w = workspace!;
+    final sender = connections?.telegram;
+    if (gift != null &&
+        (w.storageProviderId != 'telegram' ||
+            sender?.ready != true ||
+            p.extension(path).toLowerCase() != '.mp4')) {
+      throw StateError('Choose an MP4 and connect to your Telegram channel.');
+    }
     if (!sharingConfigured(w)) {
       throw StateError('Choose a workspace folder in Settings first.');
     }
@@ -3121,8 +3548,24 @@ class WorkspaceController extends ChangeNotifier {
       }
       path = copy.path;
     }
-    final maximum = _providerFor(w).capabilities.maximumFileBytes;
+    final ceiling = _providerFor(w).capabilities.maximumFileBytes;
+    // Aim for five minutes at this replay's measured bitrate. Never enlarge
+    // the provider limit, and retain completed chunks across preparation retry.
+    final maximum = streamImport == null
+        ? ceiling
+        : math.min(
+            ceiling ?? 1800000000,
+            (await File(path).length() *
+                    300 ~/
+                    math.max(1, streamImport.durationSeconds))
+                .clamp(65536, 400000000),
+          );
     if (maximum != null && await File(path).length() > maximum) {
+      if (gift != null) {
+        throw StateError(
+          'Choose a smaller video that fits in one Telegram post.',
+        );
+      }
       if (!{
         '.mp4',
         '.mov',
@@ -3154,6 +3597,7 @@ class WorkspaceController extends ChangeNotifier {
         sharingPlan = await _prepareSharedVideoPlan(
           path,
           maximum,
+          streamImport: streamImport,
           resumeId: resumeId,
         );
         if (Platform.isIOS) {
@@ -3235,7 +3679,10 @@ class WorkspaceController extends ChangeNotifier {
           'Finish some transfers before sharing this many video parts. Your original file and preparation were kept.',
         );
       }
+      var offsetUs = 0;
       for (final part in split.parts) {
+        final startUs = offsetUs;
+        offsetUs += part.duration.inMicroseconds;
         final key = 'shared-files/$collectionId/${p.basename(part.path)}';
         final existing = existingJobs
             .where(
@@ -3251,6 +3698,28 @@ class WorkspaceController extends ChangeNotifier {
           }
           continue;
         }
+        final presentation =
+            streamImport != null && w.storageProviderId == 'telegram'
+            ? await (telegramVideoInspectorFactory?.call(
+                        MediaToolchain(
+                          ffmpegPath: ffmpegPath,
+                          ffprobePath: ffprobePath,
+                        ),
+                      ) ??
+                      TelegramVideoInspector(
+                        tools: MediaToolchain(
+                          ffmpegPath: ffmpegPath,
+                          ffprobePath: ffprobePath,
+                        ),
+                      ))
+                  .inspect(part.path, cancellation: _mediaCancellation)
+            : null;
+        if (_shuttingDown ||
+            workspace?.id != w.id ||
+            workspace?.storageDestinationId != w.storageDestinationId ||
+            workspace?.destinationPath != w.destinationPath) {
+          throw StateError('Destination changed. Open your import again.');
+        }
         final baseId = '$collectionId-${part.sequence}';
         transfers!.enqueueUpload(
           id: transferDatabase!.get(baseId) == null
@@ -3264,8 +3733,17 @@ class WorkspaceController extends ChangeNotifier {
             'kind': 'sharedFile',
             'displayName': p.basename(part.path),
             'originalDisplayName': displayName,
-            'creatorName': creatorName,
-            if (identity != null) 'creatorId': identity!.participantId,
+            if (presentation != null)
+              telegramVideoPresentationKey: presentation.toJson(),
+            'creatorName': streamImport?.name ?? creatorName,
+            if (streamImport != null)
+              'streamImport': {
+                ...streamImport.toJson(),
+                'offsetUs': startUs,
+                'durationUs': part.duration.inMicroseconds,
+              },
+            if (identity != null && streamImport == null)
+              'creatorId': identity!.participantId,
             'mediaCollection': {
               'schemaVersion': 1,
               'id': collectionId,
@@ -3318,6 +3796,14 @@ class WorkspaceController extends ChangeNotifier {
         'The sharing destination changed. Choose the file again.',
       );
     }
+    if (gift != null &&
+        (presentation == null ||
+            !identical(connections?.telegram, sender) ||
+            sender?.ready != true)) {
+      throw StateError(
+        'Wait until recording stops and choose a playable H.264 MP4 with AAC audio.',
+      );
+    }
     transfers!.enqueueUpload(
       providerId: w.id,
       sourcePath: path,
@@ -3326,8 +3812,11 @@ class WorkspaceController extends ChangeNotifier {
         'schemaVersion': 1,
         'kind': 'sharedFile',
         'displayName': displayName,
-        'creatorName': creatorName,
-        if (identity != null) 'creatorId': identity!.participantId,
+        'creatorName': streamImport?.name ?? creatorName,
+        if (streamImport != null) 'streamImport': streamImport.toJson(),
+        if (identity != null && streamImport == null)
+          'creatorId': identity!.participantId,
+        if (gift != null) 'studioGift': gift.toJson(),
         if (presentation != null)
           telegramVideoPresentationKey: presentation.toJson(),
       },
@@ -3335,54 +3824,132 @@ class WorkspaceController extends ChangeNotifier {
     notifyListeners();
   }
 
-  final Map<String, Future<String?>> _thumbnails = {};
-  Future<void> _thumbnailWork = Future.value();
-  Future<String?> thumbnailFor(RecordingRecord recording) {
-    if (_shuttingDown) return Future.value(null);
-    final parts = database!.segments(recording.id);
-    if (parts.isEmpty) return Future.value(null);
-    return _thumbnails.putIfAbsent(recording.id, () {
-      final result = Completer<String?>();
-      _thumbnailWork = _thumbnailWork.then((_) async {
-        try {
-          if (this.recording || broadcastHealth.active) {
-            result.complete(null);
-            _thumbnails.remove(recording.id);
-            return;
-          }
-          if (Platform.isIOS) {
-            result.complete(
-              await AppleRecordingEngine.thumbnail(parts.first.path),
-            );
-            return;
-          }
-          final path = p.join(
-            support.path,
-            'thumbnails',
-            '${parts.first.sha256}.png',
-          );
-          if (await File(path).exists()) {
-            result.complete(path);
-            return;
-          }
-          final value =
-              await MediaThumbnailer(
-                MediaToolchain(
-                  ffmpegPath: ffmpegPath,
-                  ffprobePath: ffprobePath,
-                ),
-              ).create(
-                sourcePath: parts.first.path,
-                destinationPath: path,
-                position: Duration.zero,
-                cancellation: _mediaCancellation,
-              );
-          result.complete(value.path);
-        } catch (_) {
-          result.complete(null);
-        }
-      });
-      return result.future;
+  final _thumbnailQueue = GalleryThumbnailQueue();
+
+  Future<String?> thumbnailFor(RecordingRecord recording) async {
+    if (_shuttingDown) return null;
+    final parts = database?.segments(recording.id) ?? const <SegmentRecord>[];
+    for (final part in parts) {
+      if (_shuttingDown) return null;
+      if (await FileSystemEntity.type(part.path, followLinks: false) !=
+          FileSystemEntityType.file) {
+        continue;
+      }
+      return _thumbnail(
+        recording.id,
+        part.path,
+        part.sha256,
+        expectedBytes: part.sizeBytes,
+        footageDuration: Duration(
+          microseconds: part.endOffsetUs - part.startOffsetUs,
+        ),
+      );
+    }
+    return null;
+  }
+
+  Future<String?> sharedThumbnail(RemoteFile file) async {
+    if (_shuttingDown || file.providerId != workspace?.id) return null;
+    final hash = sha256.convert(utf8.encode(file.key)).toString();
+    final source = File(
+      p.join(
+        support.path,
+        'shared-files',
+        workspace!.id,
+        hash,
+        _sharedFilename(file.key),
+      ),
+    );
+    if (await FileSystemEntity.type(source.path, followLinks: false) !=
+            FileSystemEntityType.file ||
+        await source.length() != file.bytes ||
+        _shuttingDown) {
+      return null;
+    }
+    // Only read an existing local copy. A thumbnail never enqueues a download.
+    return _thumbnail('shared:$hash:${file.sha256}', source.path, hash);
+  }
+
+  Future<String?> _thumbnail(
+    String key,
+    String source,
+    String digest, {
+    int? expectedBytes,
+    Duration? footageDuration,
+  }) async {
+    if (_shuttingDown) return null;
+    final file = File(source);
+    final FileStat stat;
+    try {
+      if (await FileSystemEntity.type(source, followLinks: false) !=
+          FileSystemEntityType.file) {
+        return null;
+      }
+      stat = await file.stat();
+    } on FileSystemException {
+      return null;
+    }
+    if (_shuttingDown ||
+        stat.type != FileSystemEntityType.file ||
+        stat.size < 1 ||
+        (expectedBytes != null && stat.size != expectedBytes)) {
+      return null;
+    }
+
+    const preferredTime = Duration(seconds: 2);
+    final time = footageDuration != null && footageDuration <= preferredTime
+        ? Duration.zero
+        : preferredTime;
+    final cacheId = sha256
+        .convert(
+          utf8.encode(
+            jsonEncode([
+              key,
+              digest,
+              source,
+              stat.size,
+              stat.modified.microsecondsSinceEpoch,
+              stat.changed.microsecondsSinceEpoch,
+              time.inMicroseconds,
+            ]),
+          ),
+        )
+        .toString();
+    return _thumbnailQueue.run(cacheId, () async {
+      if (_shuttingDown) return null;
+      final latest = await file.stat();
+      if (latest.type != FileSystemEntityType.file ||
+          latest.size != stat.size ||
+          latest.modified != stat.modified ||
+          latest.changed != stat.changed) {
+        return null;
+      }
+      final capturesActive = recording || broadcastHealth.active;
+      if (Platform.isIOS) {
+        return AppleRecordingEngine.thumbnail(
+          source,
+          position: time,
+          cacheOnly: capturesActive,
+        ).timeout(const Duration(seconds: 12));
+      }
+      final path = p.join(support.path, 'thumbnails-v2', '$cacheId.png');
+      if (await FileSystemEntity.type(path, followLinks: false) ==
+          FileSystemEntityType.file) {
+        return path;
+      }
+      if (_shuttingDown || recording || broadcastHealth.active) return null;
+      return MediaThumbnailer(
+        MediaToolchain(
+          ffmpegPath: ffmpegPath,
+          ffprobePath: ffprobePath,
+          timeout: const Duration(seconds: 5),
+        ),
+      ).createPreview(
+        sourcePath: source,
+        destinationPath: path,
+        position: time,
+        cancellation: _mediaCancellation,
+      );
     });
   }
 
@@ -3507,7 +4074,6 @@ class WorkspaceController extends ChangeNotifier {
         'removed.${sha256.convert(utf8.encode(id))}',
         true,
       );
-      _thumbnails.remove(id);
       notice =
           'Local footage removed. Shared files and recording metadata were kept.';
     } finally {
@@ -3630,7 +4196,7 @@ class WorkspaceController extends ChangeNotifier {
         destination,
         resumeRequestId: resumeRequestId,
       );
-      final requested = <String>[];
+      final requested = <String>{};
       for (final id in ids) {
         final local = database!.recording(id);
         if (local != null && local.workspaceId != workspace!.id) {
@@ -3645,15 +4211,19 @@ class WorkspaceController extends ChangeNotifier {
             'Some footage is still being shared or is unavailable. Refresh your workspace and try again.',
           );
         }
-        exportPhase = 'Downloading missing footage';
+        exportPhase = downloadingEditingFootage;
         notifyListeners();
         requested.addAll(await downloadRecording(shared));
       }
       if (requested.isNotEmpty) {
+        _editingDownloadJobIds.addAll(requested);
+        notifyListeners();
         await transfers!.awaitCompleted(
           requested,
           cancellation: _exportDownloadCancellation,
         );
+        exportPhase = checkingDownloadedFootage;
+        notifyListeners();
       }
       await _pendingSegments;
       await reconcileDownloads();
@@ -3702,6 +4272,15 @@ class WorkspaceController extends ChangeNotifier {
         timezone: _location(workspace!.timeZone),
       );
       final label = editingFolderLabel(ids);
+      _editingTotalRecordings = selected.length;
+      _editingCanContinueOffline =
+          Platform.isIOS &&
+          destination.isEmpty &&
+          requested.isNotEmpty &&
+          requested.every(
+            (id) => database!.readSetting(importMarker(id)) == true,
+          ) &&
+          _editingSourcesAreAppOwned(selected);
       if (sessions.length == 1) {
         final output = await _prepareEditing(
           selected,
@@ -3763,6 +4342,7 @@ class WorkspaceController extends ChangeNotifier {
           sessionName: name,
           exportIdOverride: childEditingExportId('session-$index'),
         );
+        _editingRecordingOffset += session.recordings.length;
         batchDirectory ??= p.dirname(output);
         completed.add({
           'label': session.label,
@@ -3772,6 +4352,8 @@ class WorkspaceController extends ChangeNotifier {
           'recordingIds': session.recordings.map((r) => r.id).toList(),
         });
       }
+      exportPhase = savingEditingFiles;
+      notifyListeners();
       final batchManifest = <String, Object?>{
         'schemaVersion': 1,
         'kind': 'editingSessionCollection',
@@ -3803,12 +4385,31 @@ class WorkspaceController extends ChangeNotifier {
       rethrow;
     } finally {
       exportPhase = null;
+      _editingNativeFraction = null;
+      _editingDownloadJobIds.clear();
+      _editingCanContinueOffline = false;
+      _editingRecordingOffset = 0;
+      _editingTotalRecordings = 0;
       _exportCancellation = null;
       _exportDownloadCancellation = null;
       _nativeExportId = null;
       _exportCompletion = null;
       completion.complete();
       notifyListeners();
+    }
+  }
+
+  bool _editingSourcesAreAppOwned(List<RecordingRecord> recordings) {
+    final paths = _managedSandboxPaths;
+    if (paths == null) return false;
+    try {
+      return recordings.every((recording) {
+        final segments = database!.segments(recording.id);
+        return segments.isNotEmpty &&
+            segments.every((part) => File(paths.forIO(part.path)).existsSync());
+      });
+    } on FileSystemException {
+      return false;
     }
   }
 
@@ -3842,6 +4443,7 @@ class WorkspaceController extends ChangeNotifier {
     }
     final exportId = exportIdOverride ?? const Uuid().v4();
     _nativeExportId = exportId;
+    _editingNativeFraction = null;
     database!.writeSetting('pendingExport', {
       'id': exportId,
       'recordings': selected.map((r) => r.id).toList(),
@@ -3853,7 +4455,7 @@ class WorkspaceController extends ChangeNotifier {
     final driftAnchors = <String, Duration>{};
     if (selected.length > 1 &&
         database!.readSetting('waveformAlignment') != false) {
-      exportPhase = 'Checking common audio';
+      exportPhase = 'Matching audio across recordings';
       notifyListeners();
       final ordered = [...selected]
         ..sort((a, b) => a.startUtc.compareTo(b.startUtc));
@@ -4007,15 +4609,32 @@ class WorkspaceController extends ChangeNotifier {
                 exportId: exportId,
               ),
               cancellation: _exportCancellation,
-              onProgress: (phase, completed, total) {
-                exportPhase =
-                    '$phase · $completed of $total recordings prepared';
+              onProgress: (phase, completed, _) {
+                final status = editingProcessingStatus(
+                  phase,
+                  recordingIndex:
+                      {
+                        'Joining gameplay',
+                        'Aligning gameplay',
+                        'Extracting audio',
+                        'Saving aligned audio',
+                        'Verifying files',
+                      }.contains(phase)
+                      ? _editingRecordingOffset + completed
+                      : null,
+                  totalRecordings: _editingTotalRecordings,
+                );
+                if (exportPhase == status) return;
+                exportPhase = status;
                 notifyListeners();
               },
             );
         output = result.directory.path;
         manifest = result.manifest;
       }
+      _editingNativeFraction = null;
+      exportPhase = savingEditingFiles;
+      notifyListeners();
       final enrichedManifest = {
         ...manifest,
         'audioAlignment': alignmentResults,
@@ -4188,6 +4807,8 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> _shutdown() async {
     _shuttingDown = true;
+    discordVoice.removeListener(_voiceActivityChanged);
+    if (voiceTrial) await discordVoice.end();
     _clockCancellation?.cancel();
     _mediaCancellation.cancel();
     _exportCancellation?.cancel();
@@ -4220,7 +4841,7 @@ class WorkspaceController extends ChangeNotifier {
       /* Cancellation retains the original file. */
     }
     await _pendingSegments;
-    await _thumbnailWork;
+    await _thumbnailQueue.close();
     await _overlayFeeds?.close();
     _overlayFeeds = null;
     await broadcast?.dispose();
@@ -4245,6 +4866,7 @@ class WorkspaceController extends ChangeNotifier {
       return e.message?.toString() ??
           'Check the selected setting and try again.';
     }
+    if (e is ObsException) return e.message;
     if (e is StateError) return e.message;
     if (e is FormatException) return e.message;
     if (e is FileSystemException) {

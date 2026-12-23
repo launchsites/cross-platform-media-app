@@ -186,6 +186,52 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  windows-installer-rehearsal:
+    # This deliberately has no Telegram registration, signing key or account data.
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/qa/'))
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install pinned Flutter source
+        id: windows_sdk
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $toolchain = Get-Content -Raw scripts/toolchain.json | ConvertFrom-Json
+          $revision = $toolchain.flutterRevision
+          $version = $toolchain.flutterVersion
+          $sdk = Join-Path $env:RUNNER_TEMP 'flutter-sdk'
+          git init $sdk
+          if ($LASTEXITCODE -ne 0) { throw 'SDK initialization failed.' }
+          git -C $sdk remote add origin https://github.com/flutter/flutter.git
+          git -C $sdk fetch --depth 1 origin "refs/tags/${version}:refs/tags/${version}"
+          if ((git -C $sdk rev-parse "refs/tags/${version}^{commit}") -ne $revision) { throw 'SDK tag revision mismatch.' }
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned SDK fetch failed.' }
+          git -C $sdk checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0 -or (git -C $sdk rev-parse HEAD) -ne $revision) { throw 'SDK revision mismatch.' }
+          (Join-Path $sdk 'bin') | Out-File -Append -FilePath $env:GITHUB_PATH
+      - name: Resolve locked dependencies
+        id: windows_dependencies
+        shell: pwsh
+        run: |
+          flutter config --no-analytics
+          flutter pub get --enforce-lockfile
+          if ($LASTEXITCODE -ne 0) { throw 'Dependency resolution failed.' }
+      - name: Build and verify unsigned installer without account configuration
+        shell: pwsh
+        run: |
+          ./scripts/rehearse-windows-installer.ps1 -WorkDirectory (Join-Path $env:RUNNER_TEMP 'studio-rehearsal')
+      - name: Retain unconfigured installer for installation testing
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: studio-installer-unsigned-no-accounts-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/studio-rehearsal/installer/
+          if-no-files-found: error
+          retention-days: 7
+
   ipados-source-build:
     # Unsigned physical-device compilation cannot establish capture compatibility.
     runs-on: macos-15

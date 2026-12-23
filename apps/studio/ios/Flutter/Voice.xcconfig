@@ -1,0 +1,5 @@
+// Link the in-process receiver only in explicitly enabled voice builds.
+STUDIO_VOICE_LINK_sim[sdk=iphonesimulator*] = aarch64-apple-ios-sim
+STUDIO_VOICE_LINK_sim[sdk=iphoneos*] = aarch64-apple-ios
+STUDIO_VOICE_LINK_yes = -L"$(PROJECT_DIR)/../../../engines/discord_voice/target/$(STUDIO_VOICE_LINK_sim)/debug" -lstudio_voice -Wl,-u,_studio_voice_start -Wl,-u,_studio_voice_stop_at -Wl,-u,_studio_voice_state -framework Security -framework SystemConfiguration
+OTHER_LDFLAGS = $(inherited) $(STUDIO_VOICE_LINK_$(STUDIO_NATIVE_VOICE))

@@ -65,6 +65,35 @@ void main() {
   );
 
   test(
+    'fast-start proof survives metadata serialization for imports and recordings',
+    () async {
+      final file = File(p.join(root.path, 'fast.mp4'));
+      await _ffmpeg([
+        '-i',
+        original.path,
+        '-c',
+        'copy',
+        '-movflags',
+        '+faststart',
+        file.path,
+      ]);
+      final inspector = TelegramVideoInspector(tools: const MediaToolchain());
+      for (final proof in [
+        await inspector.inspect(file.path),
+        await inspector.inspectSegment(
+          file.path,
+          await sha256File(file),
+          CancellationToken(),
+        ),
+      ]) {
+        expect(
+          TelegramVideoPresentation.fromJson(proof!.toJson()).supportsStreaming,
+          isTrue,
+        );
+      }
+    },
+  );
+  test(
     'real unsupported containers, codecs, tracks and geometry remain documents',
     () async {
       final inspector = TelegramVideoInspector(tools: const MediaToolchain());
@@ -151,6 +180,19 @@ void main() {
         }
         if (entry.key == 'anamorphic.mp4') {
           expect(actual.video.single.raw['sample_aspect_ratio'], '2:1');
+        }
+        final segment = await inspector.inspectSegment(
+          file.path,
+          actual.sha256,
+          CancellationToken(),
+        );
+        if (entry.key == 'two-audio.mp4') {
+          expect(segment!.sourceSha256, actual.sha256);
+          expect(segment.width, 64);
+          expect(segment.height, 48);
+          expect(segment.durationSeconds, 1);
+        } else {
+          expect(segment, isNull, reason: entry.key);
         }
         expect(await inspector.inspect(file.path), isNull, reason: entry.key);
       }

@@ -40,26 +40,24 @@ void main() {
       expect(message, isNot(contains('/private/test/path')));
     },
   );
-  testWidgets(
-    'blank onboarding name stays on the first step with a clear explanation',
-    (tester) async {
-      final model = WorkspaceController()..loading = false;
-      addTearDown(model.dispose);
-      await tester.pumpWidget(
-        MaterialApp(
-          home: OnboardingPage(
-            model: model,
-            chooseSource: () async {},
-            chooseSharing: () async {},
-          ),
+  testWidgets('local onboarding advances without a name or Telegram account', (
+    tester,
+  ) async {
+    final model = WorkspaceController()..loading = false;
+    addTearDown(model.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: OnboardingPage(
+          model: model,
+          chooseSource: () async {},
+          chooseSharing: () async {},
         ),
-      );
-      await tester.enterText(find.byType(TextField), '');
-      await tester.tap(find.text('Continue'));
-      await tester.pumpAndSettle();
-      expect(find.text('Enter a display name.'), findsOneWidget);
-      expect(find.text('Connect your equipment'), findsNothing);
-      expect(tester.takeException(), isNull);
-    },
-  );
+      ),
+    );
+    expect(find.byType(TextField), findsNothing);
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    expect(find.text('Connect your equipment'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }

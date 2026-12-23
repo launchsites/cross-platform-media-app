@@ -25,6 +25,7 @@ Assert-DatabaseCompatible $manifest $DataRoot
 $lock = [IO.File]::Open((Join-Path $InstallRoot 'maintenance.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
 try {
   Assert-DesktopQuiescent
+  Assert-ReleaseMediaReady $manifest $payload $DataRoot
   Set-ReleasePointer $InstallRoot $version
   Write-Output 'Previous compatible release activated. Metadata and footage were not modified.'
 } finally { $lock.Dispose() }

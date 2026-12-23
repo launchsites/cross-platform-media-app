@@ -87,7 +87,7 @@ if ($Action -eq 'Install') {
     $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
     $rng.GetBytes($random); $rng.Dispose()
     $secret = [Convert]::ToBase64String($random)
-    ConvertFrom-SecureString (ConvertTo-SecureString $secret -AsPlainText -Force) | Set-Content -LiteralPath $credentialFile
+    ConvertFrom-SecureString (ConvertTo-SecureString $secret -AsPlainText -Force) | Set-Content -NoNewline -LiteralPath $credentialFile
   }
   $appConfig = Join-Path $config 'global.ini'
   if (!(Test-Path -LiteralPath $appConfig)) { "[General]`nEnableAutoUpdates=false" | Set-Content -Encoding UTF8 -LiteralPath $appConfig }
@@ -260,7 +260,7 @@ $ports = $rule | Get-NetFirewallPortFilter
 if ($application.Program -ne $exe -or $ports.Protocol -ne 'TCP' -or $ports.LocalPort -ne 'Any') { throw 'Recording engine firewall rule does not match this engine.' }
 $expected = @('0.0.0.0-126.255.255.255','128.0.0.0-255.255.255.255')
 if (@(Compare-Object @($addresses.RemoteAddress) $expected).Count -ne 0) { throw 'Recording engine firewall addresses are unsafe.' }
-$secure = Get-Content -Raw -LiteralPath $credentialFile | ConvertTo-SecureString
+$secure = Read-ManagedObsCredential $credentialFile
 $credential = New-Object PSCredential('engine', $secure)
 $password = $credential.GetNetworkCredential().Password
 $running = @(Get-Process obs64 -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })

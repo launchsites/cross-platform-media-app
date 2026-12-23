@@ -21,6 +21,36 @@ function Get-ReleaseFile([string]$Root,[string]$Relative) {
   if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw 'A manifest file is missing.' }
   return $path
 }
+function Get-MaintenanceBundleLibraries([string]$Root) {
+  $libraryRoot = Join-Path $Root 'tools/engine-maintenance/lib'
+  if (!(Test-Path -LiteralPath $libraryRoot)) { return }
+  Assert-NoReparsePath $libraryRoot
+  if (!(Test-Path -LiteralPath $libraryRoot -PathType Container)) { throw 'Invalid maintenance CLI library directory.' }
+  $rootPath = [IO.Path]::GetFullPath($Root).TrimEnd([IO.Path]::DirectorySeparatorChar)
+  foreach ($entry in Get-ChildItem -LiteralPath $libraryRoot -Recurse -Force | Sort-Object FullName) {
+    Assert-NoReparsePath $entry.FullName
+    if ($entry.PSIsContainer) { continue }
+    $relative = $entry.FullName.Substring($rootPath.Length + 1).Replace('\','/')
+    $file = Get-ReleaseFile $Root $relative
+    @{Path=$relative;Sha256=(Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()}
+  }
+}
+function Assert-MaintenanceBuildReceipt([string]$Root,$Identity) {
+  if ($null -eq $Identity -or $Identity.schemaVersion -ne 1 -or $Identity.runtimeProbePassed -isnot [bool] -or !$Identity.runtimeProbePassed) {
+    throw 'Missing verified maintenance CLI build identity.'
+  }
+  $executable = Get-ReleaseFile $Root 'tools/engine-maintenance/bin/engine_maintenance.exe'
+  if ((Get-FileHash -LiteralPath $executable -Algorithm SHA256).Hash -ne $Identity.executableSha256) { throw 'The maintenance CLI executable changed after qualification.' }
+  $libraries = @(Get-MaintenanceBundleLibraries $Root)
+  $expected = @($Identity.libraries)
+  if ($libraries.Count -ne $expected.Count) { throw 'The maintenance CLI library set changed after qualification.' }
+  for ($index = 0; $index -lt $libraries.Count; $index++) {
+    if ($libraries[$index].Path -cne $expected[$index].Path -or $libraries[$index].Sha256 -ne $expected[$index].Sha256) {
+      throw 'A maintenance CLI library changed after qualification.'
+    }
+  }
+  return @{LibraryPaths=@($libraries | ForEach-Object { $_.Path })}
+}
 function Assert-ReleaseTree([string]$Root,[string]$ExpectedThumbprint,[switch]$AllowUnsignedDevelopment) {
   Assert-NoReparsePath $Root
   $manifestPath = Join-Path $Root 'RELEASE.psd1'
@@ -43,11 +73,33 @@ function Assert-ReleaseTree([string]$Root,[string]$ExpectedThumbprint,[switch]$A
     if ((Get-Item -LiteralPath $file).Length -ne $entry.Size -or (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $entry.Sha256) { throw 'Release integrity verification failed.' }
     $seen[$entry.Path] = $true
   }
-  foreach ($required in @('studio_app.exe','media_workspace_launcher.exe','flutter_windows.dll','msvcp140.dll','msvcp140_1.dll','msvcp140_2.dll','vcruntime140.dll','vcruntime140_1.dll','tools/ffmpeg.exe','tools/ffprobe.exe','tools/recording_engine_probe.exe','tools/engine-maintenance/bin/engine_maintenance.exe','tools/windows-engine-policy.ps1','tools/windows-segment-watchdog.lua','LICENSE','THIRD_PARTY_NOTICES.md')) {
+  $requiredMedia = @('tools/ffmpeg.exe','tools/ffprobe.exe')
+  if ($manifest.ContainsKey('MediaDelivery')) {
+    if ($manifest.MediaDelivery -cne 'upstream-download-v1') { throw 'Unsupported release media delivery mode.' }
+    foreach ($path in $seen.Keys) {
+      if ($path -match '(?:^|/)(?:(?:ffmpeg|ffprobe|ffplay)\.exe|ffmpeg.*\.(?:zip|7z)|release-manifest\.json)$') {
+        throw 'The upstream-download release cannot include redistributable media inputs.'
+      }
+    }
+    $requiredMedia = @('tools/windows-media-tools.ps1','tools/windows-media-tools.json')
+  }
+  $requiredFiles = @('studio_app.exe','media_workspace_launcher.exe','flutter_windows.dll','msvcp140.dll','msvcp140_1.dll','msvcp140_2.dll','vcruntime140.dll','vcruntime140_1.dll','tools/recording_engine_probe.exe','tools/engine-maintenance/bin/engine_maintenance.exe','tools/windows-engine-policy.ps1','tools/windows-segment-watchdog.lua','LICENSE','THIRD_PARTY_NOTICES.md')
+  foreach ($required in ($requiredFiles + $requiredMedia)) {
     if (!$seen.ContainsKey($required)) { throw "Release lacks a required runtime or notice: $required" }
   }
-  $snapshotDirectory = Join-Path $Root 'tools\engine-maintenance\lib'
-  if (!(Test-Path -LiteralPath $snapshotDirectory -PathType Container) -or @(Get-ChildItem -LiteralPath $snapshotDirectory -File).Count -eq 0) { throw 'The maintenance CLI snapshot libraries are missing.' }
+  if ($manifest.ContainsKey('MaintenanceLibraries')) {
+    $listed = @{}
+    $actual = @($seen.Keys | Where-Object { $_.StartsWith('tools/engine-maintenance/lib/',[StringComparison]::OrdinalIgnoreCase) })
+    foreach ($path in @($manifest.MaintenanceLibraries)) {
+      if ($path -isnot [string] -or !$path.StartsWith('tools/engine-maintenance/lib/',[StringComparison]::Ordinal) -or
+          $listed.ContainsKey($path) -or !$seen.ContainsKey($path)) { throw 'Invalid maintenance CLI library declaration.' }
+      $listed[$path] = $true
+    }
+    if ($listed.Count -ne $actual.Count) { throw 'The release does not contain its qualified maintenance CLI library set.' }
+  } else {
+    $snapshotDirectory = Join-Path $Root 'tools\engine-maintenance\lib'
+    if (!(Test-Path -LiteralPath $snapshotDirectory -PathType Container) -or @(Get-ChildItem -LiteralPath $snapshotDirectory -File).Count -eq 0) { throw 'The maintenance CLI snapshot libraries are missing.' }
+  }
   foreach ($file in Get-ChildItem -LiteralPath $Root -Recurse -Force) {
     if (($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Links are not accepted in a release.' }
     if (!$file.PSIsContainer) {
@@ -56,6 +108,11 @@ function Assert-ReleaseTree([string]$Root,[string]$ExpectedThumbprint,[switch]$A
     }
   }
   return $manifest
+}
+function Assert-ReleaseMediaReady($Manifest,[string]$Payload,[string]$DataRoot) {
+  if (!$Manifest.ContainsKey('MediaDelivery')) { return }
+  $provisioner = Get-ReleaseFile $Payload 'tools/windows-media-tools.ps1'
+  & $provisioner -Action Verify -DataRoot $DataRoot | Out-Null
 }
 function Assert-DesktopQuiescent {
   # Conservative: even an idle personal OBS instance blocks a maintenance action.
@@ -116,5 +173,5 @@ function Close-OwnedIdleEngine([string]$InstallRoot) {
   if (!$process.WaitForExit(30000)) { $process.Dispose(); throw 'Engine maintenance did not finish. No recording was stopped.' }
   $result = $process.ExitCode
   $process.Dispose()
-  if ($result -ne 0) { throw 'Finish recording or streaming before updating. The engine was not forcibly stopped.' }
+  if ($result -ne 0) { throw 'OBS did not close. Check for a recording, stream or open dialog in OBS, then try again.' }
 }

@@ -44,11 +44,13 @@ class PlaybackPage extends StatefulWidget {
   final String title;
   final List<PlaybackPart> parts;
   final VideoPlayerController Function(File)? controllerFactory;
+  final Future<String?> Function(bool Function() isCurrent)? prepare;
   const PlaybackPage({
     super.key,
     required this.title,
     required this.parts,
     this.controllerFactory,
+    this.prepare,
   });
   @override
   State<PlaybackPage> createState() => _PlaybackPageState();
@@ -58,8 +60,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
   late final PlaybackTimeline timeline;
   VideoPlayerController? controller;
   int index = 0, generation = 0;
-  bool changing = false;
+  bool changing = false, _prepared = false, _toggling = false;
   String? error;
+  (int, Duration)? _failedOpen;
   @override
   void initState() {
     super.initState();
@@ -68,9 +71,20 @@ class _PlaybackPageState extends State<PlaybackPage> {
   }
 
   Future<void> _open(int next, Duration position, {required bool play}) async {
+    if (changing) return;
     final currentGeneration = ++generation;
+    bool current() => mounted && currentGeneration == generation;
+    void fail(String message) {
+      if (!current()) return;
+      error = message;
+      _failedOpen = (next, position);
+      changing = false;
+    }
+
     changing = true;
+    _toggling = false;
     error = null;
+    _failedOpen = null;
     if (mounted) setState(() {});
     final previous = controller;
     controller = null;
@@ -81,25 +95,42 @@ class _PlaybackPageState extends State<PlaybackPage> {
       // before disposing the previous notifier or segment advance can fail.
       await Future<void>.value();
       await previous?.dispose();
-      if (!mounted || currentGeneration != generation) return;
-      final file = File(timeline.parts[next].path);
-      if (!await file.exists()) {
-        throw StateError(
-          'Some footage is missing. Download it again from the library.',
-        );
+      if (!current()) return;
+      final prepare = widget.prepare;
+      if (!_prepared && prepare != null) {
+        final problem = await prepare(current);
+        if (!current()) return;
+        if (problem != null) {
+          fail(problem);
+          return;
+        }
       }
-      if (!mounted || currentGeneration != generation) return;
+      _prepared = true;
+      // Seeking across a boundary must not jump over a part that disappeared
+      // after the recording was checked.
+      final first = index < next ? index : next;
+      final last = index > next ? index : next;
+      for (var part = first; part <= last; part++) {
+        if (!await File(timeline.parts[part].path).exists()) {
+          fail(
+            'Part ${part + 1} is missing. Return to Gallery to check for a shared copy.',
+          );
+          return;
+        }
+        if (!current()) return;
+      }
+      final file = File(timeline.parts[next].path);
       final player = pending =
           widget.controllerFactory?.call(file) ??
           VideoPlayerController.file(file);
       await player.initialize();
-      if (!mounted || currentGeneration != generation) return;
+      if (!current()) return;
       await player.seekTo(
         position > player.value.duration ? player.value.duration : position,
       );
-      if (!mounted || currentGeneration != generation) return;
+      if (!current()) return;
       if (play) await player.play();
-      if (!mounted || currentGeneration != generation) return;
+      if (!current()) return;
       controller = player;
       pending =
           null; // Ownership transfers only after all preparation succeeds.
@@ -108,11 +139,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
       player.addListener(_changed);
       changing = false;
     } catch (_) {
-      if (mounted && currentGeneration == generation) {
-        error =
-            'This recording could not be played. Your saved footage has been kept.';
-        changing = false;
-      }
+      fail(
+        'This recording could not be played. Your saved footage has been kept.',
+      );
     } finally {
       final abandoned = pending;
       if (abandoned != null) {
@@ -123,7 +152,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
           /* The visible failure already reports unusable playback. */
         }
       }
-      if (mounted && currentGeneration == generation) setState(() {});
+      if (current()) setState(() {});
     }
   }
 
@@ -145,12 +174,32 @@ class _PlaybackPageState extends State<PlaybackPage> {
   }
 
   Future<void> _seek(Duration position) async {
+    if (changing || controller == null || error != null) return;
     final (next, offset) = timeline.locate(position);
     final playing = controller?.value.isPlaying ?? false;
     if (next != index) {
       await _open(next, offset, play: playing);
     } else {
       await _control((player) => player.seekTo(offset));
+    }
+  }
+
+  Future<void> _togglePlayback(Duration position) async {
+    if (changing || _toggling || controller == null || error != null) return;
+    if (position >= timeline.duration) {
+      await _open(0, Duration.zero, play: true);
+      return;
+    }
+    final currentGeneration = generation;
+    setState(() => _toggling = true);
+    try {
+      await _control(
+        (current) => current.value.isPlaying ? current.pause() : current.play(),
+      );
+    } finally {
+      if (mounted && currentGeneration == generation) {
+        setState(() => _toggling = false);
+      }
     }
   }
 
@@ -205,7 +254,22 @@ class _PlaybackPageState extends State<PlaybackPage> {
                         ),
                       )
                     : player == null
-                    ? const CircularProgressIndicator()
+                    ? Semantics(
+                        liveRegion: true,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const CircularProgressIndicator(),
+                            const SizedBox(height: 16),
+                            Text(
+                              !_prepared && widget.prepare != null
+                                  ? 'Checking recording parts…'
+                                  : 'Opening recording…',
+                              style: const TextStyle(color: Colors.white),
+                            ),
+                          ],
+                        ),
+                      )
                     : AspectRatio(
                         aspectRatio: player.value.aspectRatio,
                         child: VideoPlayer(player),
@@ -258,23 +322,17 @@ class _PlaybackPageState extends State<PlaybackPage> {
                               : player?.value.isPlaying == true
                               ? 'Pause'
                               : 'Play',
-                          onPressed: changing
+                          onPressed: changing || _toggling
                               ? null
                               : error != null
-                              ? () => _open(index, Duration.zero, play: false)
+                              ? () {
+                                  final (part, offset) =
+                                      _failedOpen ?? (index, Duration.zero);
+                                  _open(part, offset, play: false);
+                                }
                               : player == null
                               ? null
-                              : () {
-                                  if (position >= timeline.duration) {
-                                    _open(0, Duration.zero, play: true);
-                                  } else {
-                                    _control(
-                                      (current) => current.value.isPlaying
-                                          ? current.pause()
-                                          : current.play(),
-                                    );
-                                  }
-                                },
+                              : () => _togglePlayback(position),
                           icon: Icon(
                             error != null
                                 ? Icons.refresh

@@ -12,6 +12,8 @@ import 'package:studio_storage/studio_storage.dart';
 // Reuse the explicitly test-only event engine, never a production substitute.
 import 'recording_lifecycle_test.dart' show LifecycleTestEngine, waitUntil;
 
+import 'fixture_media_tools.dart';
+
 void main() {
   late Directory fixtureDirectory, root, shared;
   late File fixture;
@@ -79,8 +81,8 @@ void main() {
         engines[controller] = engine;
         return engine;
       },
-      ffmpegExecutable: 'ffmpeg',
-      ffprobeExecutable: 'ffprobe',
+      ffmpegExecutable: fixtureMediaTool('ffmpeg'),
+      ffprobeExecutable: fixtureMediaTool('ffprobe'),
     );
     controllers.add(controller);
     return controller;
@@ -151,7 +153,12 @@ void main() {
     expect(record.endUtc, start.add(duration));
     expect(controller.database!.recordingMediaComplete(id), isTrue);
     final part = controller.database!.segments(id).single;
-    expect(part.path, originalPart.path);
+    // A Windows temp directory can be provided as an 8.3 alias and restored
+    // from the manifest as its full path. Both must identify the same file.
+    expect(
+      await FileSystemEntity.identical(part.path, originalPart.path),
+      isTrue,
+    );
     expect(part.sha256, originalPart.sha256);
     expect(await sha256File(File(part.path)), originalPart.sha256);
     expect(controller.jobs, isEmpty);

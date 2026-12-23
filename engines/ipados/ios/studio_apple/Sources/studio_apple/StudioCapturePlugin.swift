@@ -1,6 +1,8 @@
 import AVFoundation
 import Flutter
 import Foundation
+import GameController
+import Photos
 import Darwin
 import Security
 import UIKit
@@ -8,6 +10,7 @@ import UniformTypeIdentifiers
 
 public final class StudioCapturePlugin: NSObject, FlutterPlugin, FlutterStreamHandler, UIDocumentPickerDelegate {
     private var sink: FlutterEventSink?
+    private var gamepadInput: StudioGamepadInput?
     private lazy var engine = CaptureEngine { [weak self] event in
         DispatchQueue.main.async { self?.sink?(event) }
     }
@@ -23,6 +26,7 @@ public final class StudioCapturePlugin: NSObject, FlutterPlugin, FlutterStreamHa
     private var recoveryOperationId: String?
     private var recoveryTask: Task<Void, Never>?
     private var validationTasks: [String: Task<Void, Never>] = [:]
+    private var thumbnailInFlight = false
     private var folderPickerResult: FlutterResult?
     private var streamDestinationId: String?
     private let streamAuthorization = NativeOAuthSession()
@@ -33,11 +37,27 @@ public final class StudioCapturePlugin: NSObject, FlutterPlugin, FlutterStreamHa
 
     public static func register(with registrar: FlutterPluginRegistrar) {
         let plugin = StudioCapturePlugin()
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            plugin.gamepadInput = StudioGamepadInput(messenger: registrar.messenger())
+        }
         let methods = FlutterMethodChannel(name: "media_workspace/apple", binaryMessenger: registrar.messenger())
         registrar.addMethodCallDelegate(plugin, channel: methods)
         FlutterEventChannel(name: "media_workspace/apple/events", binaryMessenger: registrar.messenger())
             .setStreamHandler(plugin)
         registrar.register(PreviewFactory(engine: plugin.engine), withId: "media_workspace/apple/preview")
+        NotificationCenter.default.addObserver(plugin, selector: #selector(windowBecameKey(_:)),
+            name: UIWindow.didBecomeKeyNotification, object: nil)
+        if #available(iOS 26.0, *), UIDevice.current.userInterfaceIdiom == .pad {
+            registrar.register(GlassNavigationFactory(messenger: registrar.messenger()),
+                               withId: GlassNavigationFactory.viewType)
+        }
+    }
+
+    @objc private func windowBecameKey(_ notification: Notification) {
+        // Returning from a secondary window does not activate the app again.
+        guard let window = notification.object as? UIWindow,
+              window.rootViewController is FlutterViewController else { return }
+        engine.recoverPreview()
     }
 
     public func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
@@ -60,6 +80,12 @@ public final class StudioCapturePlugin: NSObject, FlutterPlugin, FlutterStreamHa
             }
         }
         switch call.method {
+        case "supportsLiquidGlassNavigation":
+            if #available(iOS 26.0, *) {
+                result(UIDevice.current.userInterfaceIdiom == .pad)
+            } else {
+                result(false)
+            }
         case "requestPermissions":
             engine.requestPermissions { allowed in
                 guard allowed else { DispatchQueue.main.async { result(false) }; return }
@@ -260,6 +286,25 @@ public final class StudioCapturePlugin: NSObject, FlutterPlugin, FlutterStreamHa
                 do { await recovery?.value; try await editingExporter.discardInterruptedExport(arguments: args); DispatchQueue.main.async { result(nil) } }
                 catch { DispatchQueue.main.async { result(FlutterError(code: "exportRecovery", message: error.localizedDescription, details: nil)) } }
             }
+        case "renderMoments":
+            let recovery = cancelExportRecovery()
+            guard !NativeActivity.activeReasons.contains(where: {
+                $0 == "recording" || $0 == "streaming" || $0.hasPrefix("export.") || $0.hasPrefix("split.")
+            }) else {
+                result(FlutterError(code: "busy", message: "Stop recording and streaming and wait for any current export.", details: nil)); return
+            }
+            let lease = "export." + UUID().uuidString.lowercased()
+            NativeActivity.set(lease, active: true)
+            Task {
+                defer { NativeActivity.set(lease, active: false) }
+                do {
+                    await recovery?.value
+                    let path = try await NativeMomentRenderer().render(args)
+                    DispatchQueue.main.async { result(path) }
+                } catch {
+                    DispatchQueue.main.async { result(FlutterError(code: "export", message: error.localizedDescription, details: nil)) }
+                }
+            }
         case "prepareEditingExport":
             let recovery = cancelExportRecovery()
             guard let operationId = args["operationId"] as? String, UUID(uuidString: operationId) != nil else {
@@ -319,15 +364,25 @@ public final class StudioCapturePlugin: NSObject, FlutterPlugin, FlutterStreamHa
             guard let path = args["path"] as? String else {
                 result(FlutterError(code: "arguments", message: "Choose a video to preview.", details: nil)); return
             }
+            guard !thumbnailInFlight else {
+                result(nil)
+                return
+            }
+            thumbnailInFlight = true
             Task {
                 do {
                     let metadata = try await NativeThumbnails.generate(path: path,
-                        timeSeconds: (args["timeSeconds"] as? NSNumber)?.doubleValue ?? 0,
-                        maxWidth: args["maxWidth"] as? Int ?? 640)
-                    DispatchQueue.main.async { result(metadata) }
+                        timeSeconds: (args["timeSeconds"] as? NSNumber)?.doubleValue ?? 2,
+                        maxWidth: args["maxWidth"] as? Int ?? 640,
+                        cacheOnly: args["cacheOnly"] as? Bool ?? false)
+                    DispatchQueue.main.async {
+                        self.thumbnailInFlight = false
+                        result(metadata)
+                    }
                 } catch {
                     DispatchQueue.main.async {
-                        result(FlutterError(code: "thumbnail", message: error.localizedDescription, details: nil))
+                        self.thumbnailInFlight = false
+                        result(FlutterError(code: "thumbnail", message: "The video preview is unavailable.", details: nil))
                     }
                 }
             }
@@ -400,6 +455,26 @@ public final class StudioCapturePlugin: NSObject, FlutterPlugin, FlutterStreamHa
                     try SecureStore.write(key: key, value: value); result(nil)
                 } else { try SecureStore.delete(key: key); result(nil) }
             } catch { result(FlutterError(code: "secureStorage", message: "The credential could not be accessed.", details: nil)) }
+        case "saveEditingVideos":
+            guard let path = args["path"] as? String else {
+                result(FlutterError(code: "photos", message: "Choose an editing export.", details: nil)); return
+            }
+            Task { @MainActor in
+                do {
+                    let files = try self.editingExporter.photoVideos(in: path)
+                    guard await PHPhotoLibrary.requestAuthorization(for: .addOnly) == .authorized else {
+                        result(FlutterError(code: "photos", message: "Allow Studio to add videos in Settings → Privacy & Security → Photos. Your files are still in Studio.", details: nil)); return
+                    }
+                    try await PHPhotoLibrary.shared().performChanges {
+                        for file in files {
+                            PHAssetCreationRequest.forAsset().addResource(with: .video, fileURL: file, options: nil)
+                        }
+                    }
+                    result(files.count)
+                } catch {
+                    result(FlutterError(code: "photos", message: "Couldn’t save to Photos. Check free space. Your editing folder is still in Studio.", details: nil))
+                }
+            }
         case "shareFile":
             guard let path = args["path"] as? String,
                   let presenter = Self.presenter() else {
@@ -566,6 +641,124 @@ public final class StudioCapturePlugin: NSObject, FlutterPlugin, FlutterStreamHa
     }
 }
 
+private final class StudioGamepadInput: NSObject {
+    private enum Input: String, CaseIterable {
+        case left, right, up, down, accept, back, nextTab, previousTab
+    }
+
+    // Match the profile, so additional controller models can work without
+    // maintaining a list of vendor-specific product categories.
+    private final class Binding {
+        let gamepad: GCExtendedGamepad
+        var stick: Input?
+        var pressed: Set<Input> = []
+
+        init(_ gamepad: GCExtendedGamepad) {
+            self.gamepad = gamepad
+            // Treat any stick already outside the release zone as held.
+            stick = StudioGamepadInput.direction(gamepad.leftThumbstick, threshold: 0.35)
+            pressed = sample()
+        }
+
+        func sample() -> Set<Input> {
+            let thumbstick = gamepad.leftThumbstick
+            if StudioGamepadInput.direction(thumbstick, threshold: 0.35) == nil {
+                stick = nil
+            } else if stick == nil {
+                stick = StudioGamepadInput.direction(thumbstick, threshold: 0.65)
+            }
+            var current: Set<Input> = []
+            if let stick { current.insert(stick) }
+            if let dpad = StudioGamepadInput.direction(gamepad.dpad, threshold: 0.5) {
+                current.insert(dpad)
+            }
+            if gamepad.buttonA.isPressed { current.insert(.accept) }
+            if gamepad.buttonB.isPressed { current.insert(.back) }
+            if gamepad.leftShoulder.isPressed { current.insert(.previousTab) }
+            if gamepad.rightShoulder.isPressed { current.insert(.nextTab) }
+            return current
+        }
+    }
+
+    private let channel: FlutterMethodChannel
+    private var bindings: [ObjectIdentifier: Binding] = [:]
+
+    private var isForeground: Bool {
+        UIApplication.shared.applicationState == .active &&
+            UIApplication.shared.connectedScenes.contains { $0.activationState == .foregroundActive }
+    }
+
+    init(messenger: FlutterBinaryMessenger) {
+        channel = FlutterMethodChannel(name: "media_workspace/controller", binaryMessenger: messenger)
+        super.init()
+        let center = NotificationCenter.default
+        for name in [UIApplication.didBecomeActiveNotification, UIScene.didActivateNotification] {
+            center.addObserver(self, selector: #selector(activate), name: name, object: nil)
+        }
+        for name in [UIApplication.willResignActiveNotification, UIScene.willDeactivateNotification] {
+            center.addObserver(self, selector: #selector(deactivate), name: name, object: nil)
+        }
+        center.addObserver(self, selector: #selector(connect(_:)), name: .GCControllerDidConnect, object: nil)
+        center.addObserver(self, selector: #selector(disconnect(_:)), name: .GCControllerDidDisconnect, object: nil)
+        activate()
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        deactivate()
+    }
+
+    @objc private func activate() {
+        guard isForeground else { return }
+        GCController.controllers().forEach(attach)
+    }
+
+    @objc private func deactivate() {
+        for binding in bindings.values {
+            binding.gamepad.valueChangedHandler = nil
+        }
+        bindings.removeAll()
+    }
+
+    @objc private func connect(_ notification: Notification) {
+        guard isForeground, let controller = notification.object as? GCController else { return }
+        attach(controller)
+    }
+
+    @objc private func disconnect(_ notification: Notification) {
+        guard let controller = notification.object as? GCController else { return }
+        bindings.removeValue(forKey: ObjectIdentifier(controller))?.gamepad.valueChangedHandler = nil
+    }
+
+    private func attach(_ controller: GCController) {
+        let id = ObjectIdentifier(controller)
+        guard bindings[id] == nil, !controller.isSnapshot,
+              let gamepad = controller.extendedGamepad else { return }
+        let binding = Binding(gamepad)
+        bindings[id] = binding
+        // Main is Game Controller's default callback queue. Keep UIKit focus,
+        // input edges and Flutter delivery serialized on that queue.
+        controller.handlerQueue = .main
+        gamepad.valueChangedHandler = { [weak self, weak binding] _, _ in
+            guard let self, let binding, self.bindings[id] === binding, self.isForeground else { return }
+            let current = binding.sample()
+            let newlyPressed = current.subtracting(binding.pressed)
+            binding.pressed = current
+            for input in Input.allCases where newlyPressed.contains(input) {
+                self.channel.invokeMethod("input", arguments: input.rawValue)
+            }
+        }
+    }
+
+    private static func direction(_ pad: GCControllerDirectionPad, threshold: Float) -> Input? {
+        let x = pad.xAxis.value
+        let y = pad.yAxis.value
+        guard max(abs(x), abs(y)) >= threshold else { return nil }
+        if abs(x) >= abs(y) { return x < 0 ? .left : .right }
+        return y < 0 ? .down : .up
+    }
+}
+
 private final class PreviewFactory: NSObject, FlutterPlatformViewFactory {
     let engine: CaptureEngine
     init(engine: CaptureEngine) { self.engine = engine; super.init() }
@@ -577,19 +770,164 @@ private final class PreviewFactory: NSObject, FlutterPlatformViewFactory {
 
 private final class PreviewView: UIView {
     override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
+
+    func connect(to session: AVCaptureSession) {
+        guard let layer = layer as? AVCaptureVideoPreviewLayer else { return }
+        layer.videoGravity = .resizeAspect
+        layer.session = session
+        NotificationCenter.default.addObserver(self, selector: #selector(sessionDidStart(_:)),
+            name: AVCaptureSession.didStartRunningNotification, object: session)
+        applyExternalVideoGeometry()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { applyExternalVideoGeometry() }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        applyExternalVideoGeometry()
+    }
+
+    @objc private func sessionDidStart(_ notification: Notification) {
+        // The session can replace the preview connection on source changes.
+        DispatchQueue.main.async { [weak self] in self?.applyExternalVideoGeometry() }
+    }
+
+    private func applyExternalVideoGeometry() {
+        guard let connection = (layer as? AVCaptureVideoPreviewLayer)?.connection,
+              connection.inputPorts.contains(where: { $0.sourceDeviceType == .external }) else { return }
+        // A capture card supplies an already oriented HDMI image. Only affect
+        // the preview connection, leaving the video data output untouched.
+        if connection.videoRotationAngle != 0, connection.isVideoRotationAngleSupported(0) {
+            connection.videoRotationAngle = 0
+        }
+        if connection.isVideoMirroringSupported {
+            if connection.automaticallyAdjustsVideoMirroring { connection.automaticallyAdjustsVideoMirroring = false }
+            if connection.isVideoMirrored { connection.isVideoMirrored = false }
+        }
+    }
 }
 private final class CapturePreview: NSObject, FlutterPlatformView {
     private let preview: PreviewView
     init(frame: CGRect, session: AVCaptureSession) {
         preview = PreviewView(frame: frame)
         super.init()
-        if let layer = preview.layer as? AVCaptureVideoPreviewLayer {
-            layer.session = session
-            layer.videoGravity = .resizeAspect
-        }
+        preview.connect(to: session)
         preview.accessibilityLabel = "Live video preview"
     }
     func view() -> UIView { preview }
+}
+
+@available(iOS 26.0, *)
+private final class GlassNavigationFactory: NSObject, FlutterPlatformViewFactory {
+    static let viewType = "media_workspace/apple/liquid-glass-navigation"
+    private let messenger: FlutterBinaryMessenger
+
+    init(messenger: FlutterBinaryMessenger) {
+        self.messenger = messenger
+        super.init()
+    }
+
+    func createArgsCodec() -> FlutterMessageCodec & NSObjectProtocol {
+        FlutterStandardMessageCodec.sharedInstance()
+    }
+
+    func create(withFrame frame: CGRect, viewIdentifier viewId: Int64,
+                arguments args: Any?) -> FlutterPlatformView {
+        let channel = FlutterMethodChannel(name: "\(Self.viewType)/\(viewId)", binaryMessenger: messenger)
+        return GlassNavigationPlatformView(frame: frame, channel: channel, arguments: args)
+    }
+}
+
+@available(iOS 26.0, *)
+private final class GlassNavigationPlatformView: NSObject, FlutterPlatformView {
+    private let navigation: GlassNavigationView
+    private let channel: FlutterMethodChannel
+
+    init(frame: CGRect, channel: FlutterMethodChannel, arguments: Any?) {
+        self.channel = channel
+        navigation = GlassNavigationView(frame: frame)
+        super.init()
+        _ = navigation.configure(arguments)
+        navigation.isUserInteractionEnabled = false
+        navigation.accessibilityElementsHidden = true
+        navigation.onSelection = { [weak channel] index in
+            channel?.invokeMethod("select", arguments: index)
+        }
+        channel.setMethodCallHandler { [weak self] call, result in
+            guard let self, call.method == "configure" else {
+                result(FlutterMethodNotImplemented)
+                return
+            }
+            guard navigation.configure(call.arguments) else {
+                result(FlutterError(code: "navigation", message: "Invalid tab configuration.", details: nil))
+                return
+            }
+            navigation.isUserInteractionEnabled = true
+            navigation.accessibilityElementsHidden = false
+            result(nil)
+        }
+    }
+
+    deinit { channel.setMethodCallHandler(nil) }
+
+    func view() -> UIView { navigation }
+}
+
+@available(iOS 26.0, *)
+private final class GlassNavigationView: UIView, UITabBarDelegate {
+    private let bar = UITabBar()
+    var onSelection: ((Int) -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        let tabs = [
+            ("Record", "record.circle"),
+            ("Gallery", "play.rectangle"),
+            ("Settings", "gearshape"),
+        ]
+        bar.items = tabs.enumerated().map { index, tab in
+            let item = UITabBarItem(title: tab.0, image: UIImage(systemName: tab.1),
+                                    selectedImage: UIImage(systemName: tab.1 + ".fill"))
+            item.tag = index
+            item.accessibilityIdentifier = "studio.navigation." + tab.0.lowercased()
+            return item
+        }
+        bar.delegate = self
+        // Confine the stacked phone-style tab layout to this floating iPad dock.
+        bar.traitOverrides.horizontalSizeClass = .compact
+        bar.traitOverrides.verticalSizeClass = .regular
+        addSubview(bar)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        // Keep UIKit's glass, touch handling and selection animation together.
+        // Preserve room for every label in narrow split-screen windows.
+        let scale = min(1.38, max(1, bounds.width / 360))
+        bar.bounds = CGRect(origin: .zero, size: CGSize(width: bounds.width / scale, height: bounds.height / scale))
+        bar.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        bar.transform = CGAffineTransform(scaleX: scale, y: scale)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func configure(_ arguments: Any?) -> Bool {
+        guard let arguments = arguments as? [String: Any],
+              let selected = arguments["selectedIndex"] as? Int,
+              let items = bar.items, items.indices.contains(selected),
+              let dark = arguments["dark"] as? Bool else { return false }
+        overrideUserInterfaceStyle = dark ? .dark : .light
+        bar.tintColor = dark ? UIColor(red: 0.345, green: 0.906, blue: 0.878, alpha: 1) : nil
+        bar.selectedItem = items[selected]
+        return true
+    }
+
+    func tabBar(_ tabBar: UITabBar, didSelect item: UITabBarItem) {
+        onSelection?(item.tag)
+    }
 }
 
 private enum SecureStore {

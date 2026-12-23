@@ -31,32 +31,42 @@ class CapturePreview extends StatelessWidget {
         ),
       );
     }
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              model.recorder?.source == null
-                  ? Icons.videocam_off_outlined
-                  : Icons.videocam_outlined,
-              size: 48,
-              color: Colors.white54,
-            ),
-            const SizedBox(height: 16),
-            Text(
-              model.recorder?.source?.name ?? 'Choose what you want to record',
-              textAlign: TextAlign.center,
-              style: const TextStyle(color: Colors.white, fontSize: 18),
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              'Only your selected source will be captured',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: Colors.white60, fontSize: 13),
-            ),
-          ],
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        gradient: RadialGradient(
+          center: Alignment(0, -.3),
+          radius: .95,
+          colors: [Color(0xff293f60), Color(0xff101725)],
+        ),
+      ),
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                model.recorder?.source == null
+                    ? Icons.videocam_off_outlined
+                    : Icons.videocam_outlined,
+                size: 56,
+                color: const Color(0xffacd7ff),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                model.recorder?.source?.name ??
+                    'Choose what you want to record',
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.white, fontSize: 18),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Only your selected source will be captured',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Colors.white60, fontSize: 13),
+              ),
+            ],
+          ),
         ),
       ),
     );

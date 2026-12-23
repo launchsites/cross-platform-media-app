@@ -55,8 +55,9 @@ void main() {
       );
 
   Future<({TestTdHost host, TelegramStorageProvider provider})> receiverFor(
-    String name,
-  ) async {
+    String name, {
+    Duration operationTimeout = const Duration(hours: 12),
+  }) async {
     final peer = TestTdHost(
       Directory(p.join(root.path, name)),
       cloud: host.cloud,
@@ -71,9 +72,206 @@ void main() {
         account: peerAccount,
         chatId: -100100,
         workDirectory: Directory(p.join(root.path, '$name-work')),
+        operationTimeout: operationTimeout,
       ),
     );
   }
+
+  String captionOf(Map<String, Object?> message) =>
+      ((message['content'] as Map)['caption'] as Map)['text'] as String;
+
+  Map<String, Object?> legacyMedia(Map<String, Object?> original) => {
+    ...Map<String, Object?>.from(jsonDecode(jsonEncode(original)) as Map),
+    'can_be_saved': true,
+  };
+
+  Map documentFileOf(Map<String, Object?> message) =>
+      ((message['content'] as Map)['document'] as Map)['document'] as Map;
+
+  Map<String, Object?> staleLegacyMedia(Map<String, Object?> original) {
+    final stale = legacyMedia(original);
+    (documentFileOf(stale)['remote'] as Map)['unique_id'] = 'stale-unique';
+    return stale;
+  }
+
+  test('legacy server search restores only the exact saved identity', () async {
+    final remote = await upload();
+    final original = host.cloud.messages.values.singleWhere(
+      (message) => captionOf(message).contains('Studio file v1 '),
+    );
+    final peer = await receiverFor('refreshed-legacy');
+    peer.host.responseOverride = (request) {
+      if (request['@type'] == 'getMessage') return staleLegacyMedia(original);
+      if (request['@type'] == 'searchChatMessages') {
+        return {
+          '@type': 'foundChatMessages',
+          'messages': [
+            legacyMedia(original)..['id'] = (original['id'] as int) + 1,
+            legacyMedia(original),
+          ],
+        };
+      }
+      return null;
+    };
+    final listed = (await peer.provider.list().toList()).single;
+    expect(listed.key, remote.key);
+    expect(listed.sha256, remote.sha256);
+    final request = peer.host.requests.singleWhere(
+      (request) => request['@type'] == 'searchChatMessages',
+    );
+    expect(request, {
+      '@type': 'searchChatMessages',
+      '@extra': isA<String>(),
+      'chat_id': original['chat_id'],
+      'query': 'Studio',
+      'from_message_id': original['id'],
+      'offset': -1,
+      'limit': 2,
+    });
+    final schema =
+        jsonDecode(await File('upstream/td_api.selected.json').readAsString())
+            as Map;
+    final search = (schema['definitions'] as Map)['searchChatMessages'] as Map;
+    expect(search['returnType'], 'FoundChatMessages');
+    expect(
+      (search['fields'] as Map).keys,
+      containsAll(request.keys.where((key) => !key.startsWith('@'))),
+    );
+
+    final destination = p.join(root.path, 'restored-legacy.mp4');
+    await peer.provider.download(
+      key: listed.key,
+      destinationPath: destination,
+      cancellation: CancellationToken(),
+      onProgress: (_) {},
+    );
+    expect(await sha256File(File(destination)), await sha256File(source));
+  });
+
+  test('legacy server search preserves all original exclusions', () async {
+    await upload();
+    final original = host.cloud.messages.values.singleWhere(
+      (message) => captionOf(message).contains('Studio file v1 '),
+    );
+    final peer = await receiverFor('rejected-legacy-refresh');
+    final mutations = <String, void Function(Map<String, Object?>)>{
+      'message ID': (message) => message['id'] = -1,
+      'channel': (message) => message['chat_id'] = -101100,
+      'save permission': (message) => message['can_be_saved'] = false,
+      'unknown permission': (message) => message.remove('can_be_saved'),
+      'size': (message) => documentFileOf(message)['size'] = 1,
+      'caption': (message) =>
+          ((message['content'] as Map)['caption'] as Map)['text'] = 'Edited',
+      'pending state': (message) => message['sending_state'] = {},
+    };
+    Future<void> expectExcluded({required bool searched}) async {
+      peer.host.requests.clear();
+      final errors = <Object>[];
+      final listed = await peer.provider.list().handleError((Object error) {
+        errors.add(error);
+      }).toList();
+      expect(listed, isEmpty);
+      expect(errors, [isA<ProviderFailure>()]);
+      expect(
+        peer.host.requests.where(
+          (request) => request['@type'] == 'searchChatMessages',
+        ),
+        hasLength(searched ? 1 : 0),
+      );
+    }
+
+    for (final entry in mutations.entries) {
+      final stale = staleLegacyMedia(original);
+      entry.value(stale);
+      peer.host.responseOverride = (request) =>
+          request['@type'] == 'getMessage' ? stale : null;
+      await expectExcluded(searched: false);
+    }
+    Map<String, Object?> changedMedia(
+      void Function(Map<String, Object?>) mutate,
+    ) {
+      final message = legacyMedia(original);
+      mutate(message);
+      return message;
+    }
+
+    final badRows = [
+      [],
+      [legacyMedia(original), legacyMedia(original)],
+      [legacyMedia(original), null, null],
+      [staleLegacyMedia(original)],
+      for (final mutate in mutations.values) [changedMedia(mutate)],
+      [legacyMedia(original)..['@type'] = 'other'],
+      [changedMedia((message) => documentFileOf(message)['@type'] = 'other')],
+      [changedMedia((message) => documentFileOf(message)['id'] = 0)],
+      [
+        changedMedia((message) {
+          final caption = (message['content'] as Map)['caption'] as Map;
+          caption['text'] = 'Edited ${caption['text']}';
+        }),
+      ],
+      [
+        changedMedia((message) {
+          (documentFileOf(message)['remote'] as Map).remove('unique_id');
+        }),
+      ],
+    ];
+    for (final rows in badRows) {
+      peer.host.responseOverride = (request) => switch (request['@type']) {
+        'getMessage' => staleLegacyMedia(original),
+        'searchChatMessages' => {
+          '@type': 'foundChatMessages',
+          'messages': rows,
+        },
+        _ => null,
+      };
+      await expectExcluded(searched: true);
+    }
+  });
+
+  test(
+    'legacy server search has a per-scan budget and never repeats a message',
+    () async {
+      await source.writeAsString('small legacy test bytes');
+      for (var i = 0; i < 10; i++) {
+        await provider.upload(
+          sourcePath: source.path,
+          key: 'capture/legacy-$i.mp4',
+          cancellation: CancellationToken(),
+          onProgress: (_) {},
+          metadata: {'schemaVersion': 1, 'kind': 'sharedFile'},
+        );
+      }
+      final duplicateIndex = host.cloud.messages.values.last;
+      final duplicateId = host.cloud.nextMessageId++;
+      host.cloud.messages[duplicateId] = {...duplicateIndex, 'id': duplicateId};
+      final peer = await receiverFor('bounded-legacy-refresh');
+      peer.host.responseOverride = (request) => switch (request['@type']) {
+        'getMessage' => staleLegacyMedia(
+          host.cloud.messages[request['message_id']]!,
+        ),
+        'searchChatMessages' => {
+          '@type': 'error',
+          'code': 503,
+          'message': 'TEST_OPTIONAL_SEARCH_UNAVAILABLE',
+        },
+        _ => null,
+      };
+      final errors = <Object>[];
+      final listed = await peer.provider.list().handleError((Object error) {
+        errors.add(error);
+      }).toList();
+      expect(listed, isEmpty);
+      expect(errors, hasLength(11));
+      expect(errors, everyElement(isA<ProviderFailure>()));
+      final searched = peer.host.requests
+          .where((request) => request['@type'] == 'searchChatMessages')
+          .map((request) => request['from_message_id'])
+          .toList();
+      expect(searched, hasLength(8));
+      expect(searched.toSet(), hasLength(8));
+    },
+  );
 
   test(
     'independent peers index normalized truncated legacy names and download exact originals',
@@ -298,7 +496,13 @@ void main() {
       final chunks = receiverHost.requests
           .where((r) => r['@type'] == 'downloadFile' && r['file_id'] != jsonId)
           .toList();
-      expect(chunks.map((r) => r['offset']), [0, 262144, 524288]);
+      expect(chunks, hasLength(1));
+      expect(chunks.single['offset'], 0);
+      expect(chunks.single['limit'], 0);
+      final index = receiverHost.requests.singleWhere(
+        (r) => r['@type'] == 'downloadFile' && r['file_id'] == jsonId,
+      );
+      expect(index['limit'], inInclusiveRange(1, 256 * 1024));
       expect(await source.exists(), isTrue);
       expect(host.requests.any((r) => r['@type'] == 'deleteMessages'), isFalse);
     },
@@ -379,6 +583,129 @@ void main() {
   );
 
   test(
+    'unrestricted media waits for native updates and cancellation owns one request',
+    () async {
+      final remote = await upload();
+      final peer = await receiverFor('unrestricted-peer');
+      final mediaId = host.cloud.names.keys.singleWhere(
+        (id) => host.cloud.names[id] == 'Part000.mp4',
+      );
+      final blocked = Completer<void>();
+      peer.host.releaseWholeDownload = blocked.future;
+      final observed = <int>[];
+      final firstUpdate = Completer<void>();
+      final cancellation = CancellationToken(
+        beforeBytes: (bytes) async {
+          // The small details read keeps a bounded request. The whole file
+          // does not charge the unlimited queue's byte hook per range.
+          expect(bytes, lessThan(256 * 1024));
+        },
+        bytesPerSecond: () => null,
+      );
+      final target = File(p.join(root.path, 'unrestricted.mp4'));
+      final operation = peer.provider.download(
+        key: remote.key,
+        destinationPath: target.path,
+        cancellation: cancellation,
+        onProgress: (progress) {
+          observed.add(progress.transferredBytes);
+          if (!firstUpdate.isCompleted) firstUpdate.complete();
+        },
+      );
+      final cancelled = expectLater(
+        operation,
+        throwsA(isA<TransferCancellation>()),
+      );
+      try {
+        await firstUpdate.future.timeout(const Duration(seconds: 3));
+        final same = peer.host.files[mediaId]!;
+        for (var repeat = 0; repeat < 3; repeat++) {
+          peer.host.update({'@type': 'updateFile', 'file': same});
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+        expect(observed, [0]);
+        expect(await target.exists(), isFalse);
+        cancellation.cancel();
+        await cancelled;
+        final first = peer.host.requests.where(
+          (r) => r['@type'] == 'downloadFile' && r['file_id'] == mediaId,
+        );
+        expect(first, hasLength(1));
+        expect(first.single['limit'], 0);
+        expect(
+          peer.host.requests.where(
+            (r) =>
+                r['@type'] == 'cancelDownloadFile' && r['file_id'] == mediaId,
+          ),
+          hasLength(1),
+        );
+        expect(await target.exists(), isFalse);
+
+        peer.host.releaseWholeDownload = null;
+        blocked.complete();
+        await peer.provider.download(
+          key: remote.key,
+          destinationPath: target.path,
+          cancellation: CancellationToken(),
+          onProgress: (_) {},
+        );
+        expect(await sha256File(target), remote.sha256);
+        expect(first, hasLength(2));
+      } finally {
+        cancellation.cancel();
+        if (!blocked.isCompleted) blocked.complete();
+        await cancelled;
+      }
+    },
+  );
+
+  test(
+    'a whole download without native updates times out and releases its request',
+    () async {
+      final remote = await upload();
+      final peer = await receiverFor(
+        'timed-out-whole-file',
+        operationTimeout: const Duration(milliseconds: 300),
+      );
+      final blocked = Completer<void>();
+      peer.host.releaseWholeDownload = blocked.future;
+      final target = File(p.join(root.path, 'timed-out-file.mp4'));
+      final mediaId = host.cloud.names.keys.singleWhere(
+        (id) => host.cloud.names[id] == 'Part000.mp4',
+      );
+      try {
+        await expectLater(
+          peer.provider
+              .download(
+                key: remote.key,
+                destinationPath: target.path,
+                cancellation: CancellationToken(),
+                onProgress: (_) {},
+              )
+              .timeout(const Duration(seconds: 3)),
+          throwsA(
+            isA<ProviderFailure>().having(
+              (error) => error.message,
+              'timeout message',
+              contains('download timed out'),
+            ),
+          ),
+        );
+        expect(
+          peer.host.requests.where(
+            (r) =>
+                r['@type'] == 'cancelDownloadFile' && r['file_id'] == mediaId,
+          ),
+          hasLength(1),
+        );
+        expect(await target.exists(), isFalse);
+      } finally {
+        blocked.complete();
+      }
+    },
+  );
+
+  test(
     'a cancelled queued cache reader never cancels another reader native download',
     () async {
       final remote = await upload();
@@ -435,12 +762,11 @@ void main() {
         final mediaId = host.cloud.names.keys.singleWhere(
           (id) => host.cloud.names[id] == 'Part000.mp4',
         );
-        expect(
-          receiverHost.requests.where(
-            (r) => r['@type'] == 'downloadFile' && r['file_id'] == mediaId,
-          ),
-          hasLength(3),
+        final ranges = receiverHost.requests.where(
+          (r) => r['@type'] == 'downloadFile' && r['file_id'] == mediaId,
         );
+        expect(ranges.map((r) => r['offset']), [0, 262144, 524288]);
+        expect(ranges.map((r) => r['limit']), [262144, 262144, 175712]);
         expect(
           receiverHost.requests.where(
             (r) =>
@@ -459,18 +785,26 @@ void main() {
     'generation byte pacing cancels before publication and leaves original intact',
     () async {
       var fed = 0;
-      late CancellationToken cancellation;
-      cancellation = CancellationToken(
+      final cancellation = CancellationToken(
         beforeBytes: (bytes) async {
           fed += bytes;
-          if (fed >= 65536) cancellation.cancel();
         },
         bytesPerSecond: () => 64000,
       );
+      host.beforeRequest = (request) {
+        if (request['@type'] == 'setFileGenerationProgress') {
+          cancellation.cancel();
+        }
+      };
       final hash = await sha256File(source);
       await expectLater(
         upload(cancellation: cancellation),
         throwsA(isA<TransferCancellation>()),
+      );
+      expect(fed, greaterThan(0));
+      expect(
+        host.requests.any((r) => r['@type'] == 'setFileGenerationProgress'),
+        isTrue,
       );
       expect(host.requests.any((r) => r['@type'] == 'sendMessage'), isFalse);
       expect(
@@ -494,6 +828,30 @@ void main() {
         }
       };
       expect((await upload()).bytes, 700000);
+      expect(host.cloud.messages, hasLength(2));
+    },
+  );
+
+  test(
+    'local completion update cannot race the generation acknowledgement',
+    () async {
+      final gate = Completer<void>();
+      host.finishGenerationAck = gate.future;
+      final sending = upload();
+      bool dispatchedEarly = false;
+      try {
+        final limit = DateTime.now().add(const Duration(seconds: 3));
+        while (host.completedGeneration.isEmpty) {
+          if (DateTime.now().isAfter(limit)) fail('Generation did not finish.');
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        dispatchedEarly = host.requests.any((r) => r['@type'] == 'sendMessage');
+      } finally {
+        gate.complete();
+      }
+      expect((await sending).bytes, 700000);
+      expect(dispatchedEarly, isFalse);
       expect(host.cloud.messages, hasLength(2));
     },
   );
@@ -541,6 +899,42 @@ void main() {
         reason:
             'Only the new metadata document requires generation; the media bytes were cached.',
       );
+    },
+  );
+
+  test(
+    'retry reports the latest native progress after checking cached bytes',
+    () async {
+      host.reuseGeneratedFiles = true;
+      host.failNextDocumentSend = true;
+      await expectLater(upload(), throwsA(isA<ProviderFailure>()));
+      final cached = host.files[host.completedGeneration.single]!;
+      final seen = <int>[];
+      var resumed = false;
+      host.responseOverride = (q) {
+        if (q['@type'] != 'preliminaryUploadFile' || resumed) return null;
+        resumed = true;
+        // A new update arrives while the provider is awaiting local SHA-256.
+        Timer.run(() => host.update({'@type': 'updateFile', 'file': cached}));
+        return {
+          ...cached,
+          'remote': {...(cached['remote'] as Map), 'uploaded_size': 1024},
+        };
+      };
+      await provider.upload(
+        sourcePath: source.path,
+        key: 'capture/Part000.mp4',
+        cancellation: CancellationToken(),
+        onProgress: (p) => seen.add(p.transferredBytes),
+        metadata: {
+          'schemaVersion': 1,
+          'kind': 'sharedFile',
+          'displayName': 'Gameplay.mp4',
+        },
+      );
+      expect(resumed, isTrue);
+      expect(seen.first, 700000);
+      expect(host.cloud.messages, hasLength(2));
     },
   );
 

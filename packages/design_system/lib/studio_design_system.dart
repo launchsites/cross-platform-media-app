@@ -3,20 +3,57 @@ import 'package:material_ui/material_ui.dart';
 abstract final class StudioTokens {
   static const accent = Color(0xff5865e8);
   static const gap = 24.0;
-  static const radius = 16.0;
+  static const radius = 24.0;
   static ThemeData theme(
     Brightness brightness, {
     Color accent = accent,
     String? fontFamily,
   }) {
     final dark = brightness == Brightness.dark;
-    final scheme = ColorScheme.fromSeed(
-      seedColor: accent,
-      brightness: brightness,
-      surface: dark ? const Color(0xff15161b) : const Color(0xfffafafc),
-    );
+    final blue = accent == StudioTokens.accent
+        ? const Color(0xff006bda)
+        : accent;
+    final scheme =
+        ColorScheme.fromSeed(
+          seedColor: blue,
+          brightness: brightness,
+          surface: dark ? const Color(0xff202123) : const Color(0xfff2f5fa),
+        ).copyWith(
+          primary: accent == StudioTokens.accent
+              ? (dark ? const Color(0xff58e7e0) : blue)
+              : null,
+          onPrimary: dark && accent == StudioTokens.accent
+              ? const Color(0xff07282a)
+              : null,
+          primaryContainer: dark && accent == StudioTokens.accent
+              ? const Color(0xff164546)
+              : null,
+          onPrimaryContainer: dark && accent == StudioTokens.accent
+              ? const Color(0xff88fff3)
+              : null,
+          surfaceContainer: dark ? const Color(0xff313338) : null,
+          surfaceContainerHigh: dark ? const Color(0xff3c3e42) : null,
+          surfaceContainerLowest: dark ? const Color(0xff18191c) : null,
+          onSurface: dark ? const Color(0xfff3f6fb) : const Color(0xff121923),
+          onSurfaceVariant: dark
+              ? const Color(0xffc1c6ce)
+              : const Color(0xff526174),
+          surfaceContainerLow: dark ? const Color(0xff2c2e32) : Colors.white,
+          outlineVariant: dark
+              ? const Color(0xff494c51)
+              : const Color(0xffdfe6ee),
+        );
     return ThemeData(
       useMaterial3: true,
+      splashFactory: NoSplash.splashFactory,
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          side: BorderSide.none,
+          backgroundColor: scheme.primary.withValues(alpha: .09),
+          minimumSize: const Size(48, 48),
+          shape: const StadiumBorder(),
+        ),
+      ),
       fontFamily: fontFamily,
       colorScheme: scheme,
       scaffoldBackgroundColor: scheme.surface,
@@ -26,18 +63,16 @@ abstract final class StudioTokens {
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: scheme.surfaceContainerLow,
+        fillColor: scheme.onSurface.withValues(alpha: .06),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(22),
           borderSide: BorderSide.none,
         ),
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
           minimumSize: const Size(48, 52),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
+          shape: const StadiumBorder(),
         ),
       ),
       textTheme: const TextTheme(
@@ -62,6 +97,28 @@ abstract final class StudioTokens {
   }
 }
 
+/// A static wash under the floating controls, with no live blur over video.
+class StudioBackdrop extends StatelessWidget {
+  const StudioBackdrop({super.key, required this.child});
+  final Widget child;
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: dark
+              ? const [Color(0xff252629), Color(0xff202123), Color(0xff1c1d20)]
+              : const [Color(0xffd9efff), Color(0xfff4f8fc), Color(0xffe6e6ff)],
+        ),
+      ),
+      child: SafeArea(child: child),
+    );
+  }
+}
+
 class QuietPanel extends StatelessWidget {
   final Widget child;
   final EdgeInsetsGeometry padding;
@@ -73,7 +130,16 @@ class QuietPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) => DecoratedBox(
     decoration: BoxDecoration(
-      color: Theme.of(context).colorScheme.surfaceContainerLow,
+      color: Theme.of(
+        context,
+      ).colorScheme.surfaceContainerLow.withValues(alpha: .9),
+      boxShadow: const [
+        BoxShadow(
+          color: Color(0x0d16385a),
+          blurRadius: 22,
+          offset: Offset(0, 6),
+        ),
+      ],
       borderRadius: BorderRadius.circular(StudioTokens.radius),
     ),
     child: Padding(padding: padding, child: child),

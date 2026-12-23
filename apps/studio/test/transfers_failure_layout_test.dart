@@ -103,7 +103,11 @@ void main() {
         );
         expect(find.text('Waiting for destination'), findsOneWidget);
         expect(find.text('Weekend gameplay workspace · Sharing'), findsWidgets);
-        expect(find.text('0 B of 4.1 KB'), findsOneWidget);
+        expect(find.text('0.0%'), findsWidgets);
+        expect(
+          find.text('Studio will try again automatically'),
+          findsOneWidget,
+        );
         expect(tester.takeException(), isNull);
         await tester.scrollUntilVisible(
           find.text('Paused'),
@@ -201,7 +205,7 @@ void main() {
               .value,
           1.0,
         );
-        expect(find.text('0 B of 0 B'), findsOneWidget);
+        expect(find.text('100.0%'), findsOneWidget);
         expect(await empty.exists(), isTrue);
         expect(await pending.exists(), isTrue);
         expect(tester.takeException(), isNull);

@@ -51,6 +51,31 @@ Future<RawDatagramSocket> serve(
 }
 
 void main() {
+  test('default clock quality limits are inclusive and reject stale data', () {
+    final now = DateTime.utc(2026);
+    NetworkClockMeasurement sample(int roundTripMs, int uncertaintyMs) =>
+        NetworkClockMeasurement(
+          estimatedOffset: Duration.zero,
+          roundTripDelay: Duration(milliseconds: roundTripMs),
+          uncertainty: Duration(milliseconds: uncertaintyMs),
+          measuredUtc: now,
+          clientTransmitUtc: now.subtract(Duration(milliseconds: roundTripMs)),
+          serverReceiveUtc: now,
+          serverTransmitUtc: now,
+          clientReceiveUtc: now,
+          serverAddress: '127.0.0.1',
+          serverPort: 123,
+          stratum: 2,
+          version: 4,
+        );
+    final edge = sample(250, 100);
+    expect(edge.isUsable(now: now), isTrue);
+    expect(sample(251, 100).isUsable(now: now), isFalse);
+    expect(sample(250, 101).isUsable(now: now), isFalse);
+    expect(edge.isUsable(now: now.add(const Duration(minutes: 10))), isTrue);
+    expect(edge.isUsable(now: now.add(const Duration(minutes: 11))), isFalse);
+  });
+
   test(
     'loopback exchange measures a known clock offset with four timestamps',
     () async {
@@ -76,7 +101,12 @@ void main() {
         expect(measurement.authenticated, isFalse);
         expect(measurement.provenance, contains('unauthenticated'));
         expect(measurement.serverReceiveUtc, measurement.serverTransmitUtc);
-        expect(measurement.isUsable(now: measurement.measuredUtc), isTrue);
+        // A real loopback exchange can be slow on an emulated or busy host.
+        expect(
+          measurement.isUsable(now: measurement.measuredUtc),
+          measurement.roundTripDelay <= const Duration(milliseconds: 250) &&
+              measurement.uncertainty <= const Duration(milliseconds: 100),
+        );
         expect(
           measurement.isUsable(
             now: measurement.measuredUtc.add(const Duration(hours: 1)),

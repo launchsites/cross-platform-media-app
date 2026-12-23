@@ -45,6 +45,8 @@ public final class CaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBuffer
     private var lastWrittenVideoDuration: CMTime = .zero
     private var lastVideoArrival: UInt64?
     private var lastAudioArrival: UInt64?
+    private var previewRequested = false
+    private var previewRecoveryGeneration = 0
     private var unavailableAudioRouteUID: String?
     private func signalIsRecent(_ timestamp: UInt64?) -> Bool {
         guard let timestamp else { return false }
@@ -105,17 +107,29 @@ public final class CaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBuffer
                     }
                 }
             })
-        for name in [AVCaptureSession.wasInterruptedNotification,
-                     AVCaptureSession.runtimeErrorNotification,
-                     AVAudioSession.interruptionNotification,
-                     AVAudioSession.mediaServicesWereResetNotification,
-                     UIApplication.didEnterBackgroundNotification] {
-            notifications.append(center.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+        let interruptions: [(Notification.Name, AnyObject?)] = [
+            (AVCaptureSession.wasInterruptedNotification, session),
+            (AVCaptureSession.runtimeErrorNotification, session),
+            (AVAudioSession.interruptionNotification, nil),
+            (AVAudioSession.mediaServicesWereResetNotification, nil),
+            (UIApplication.didEnterBackgroundNotification, nil),
+        ]
+        for (name, sender) in interruptions {
+            notifications.append(center.addObserver(forName: name, object: sender, queue: nil) { [weak self] note in
+                if name == AVAudioSession.interruptionNotification,
+                   note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.ended.rawValue {
+                    self?.recoverPreview()
+                    return
+                }
                 self?.queue.async { [weak self] in
                     self?.interrupt("Recording was interrupted. Keep the app open while recording and sharing.")
                 }
             })
         }
+        notifications.append(center.addObserver(forName: AVCaptureSession.interruptionEndedNotification,
+            object: session, queue: nil) { [weak self] _ in self?.recoverPreview() })
+        notifications.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification,
+            object: nil, queue: nil) { [weak self] _ in self?.recoverPreview() })
         notifications.append(center.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification,
             object: nil, queue: nil) { [weak self] _ in
                 guard let self else { return }
@@ -138,6 +152,12 @@ public final class CaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBuffer
         }
     }
 
+    private func activateCaptureAudioSession(_ audio: AVAudioSession) throws {
+        try audio.setCategory(.playAndRecord, mode: .videoRecording, options: [.defaultToSpeaker])
+        try audio.setPreferredSampleRate(48_000)
+        try audio.setActive(true)
+    }
+
     /// Explicit setup/permission flow prepares input discovery before a USB UID
     /// is chosen. Activation alone does not add a microphone capture input.
     public func prepareAudioInputs(completion: @escaping (Result<Void, Error>) -> Void) {
@@ -155,9 +175,7 @@ public final class CaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBuffer
                     completion(.success(())); return
                 }
                 if self.audioSessionPrepared && categoryReady { completion(.success(())); return }
-                try audio.setCategory(.playAndRecord, mode: .videoRecording, options: [.defaultToSpeaker])
-                try audio.setPreferredSampleRate(48_000)
-                try audio.setActive(true)
+                try self.activateCaptureAudioSession(audio)
                 self.audioSessionPrepared = true
                 completion(.success(()))
             } catch let failure as CaptureFailure { completion(.failure(failure)) }
@@ -273,9 +291,7 @@ public final class CaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBuffer
                     throw CaptureFailure.unavailable("Select and test the capture card's USB audio input before recording.")
                 }
                 let audioSession = AVAudioSession.sharedInstance()
-                try audioSession.setCategory(.playAndRecord, mode: .videoRecording, options: [.defaultToSpeaker])
-                try audioSession.setPreferredSampleRate(48_000)
-                try audioSession.setActive(true)
+                try self.activateCaptureAudioSession(audioSession)
                 var chosenAudioInputName: String?
                 if let audioUID {
                     guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
@@ -293,6 +309,8 @@ public final class CaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBuffer
                 // All throwing configuration work must end the transaction even on failure.
                 defer { self.session.commitConfiguration() }
                 self.device = nil
+                self.previewRequested = false
+                self.previewRecoveryGeneration += 1
                 self.lastVideoArrival = nil
                 self.lastAudioArrival = nil
                 self.selectedAudioUID = nil
@@ -365,8 +383,59 @@ public final class CaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBuffer
             guard self.device != nil else {
                 completion(.failure(CaptureFailure.unavailable("Choose your video source first."))); return
             }
-            self.session.startRunning()
+            self.previewRequested = true
+            if !self.session.isRunning { self.session.startRunning() }
             completion(.success(()))
+        }
+    }
+
+    func recoverPreview() {
+        queue.async {
+            guard self.previewRequested, !self.recording, !self.finishing, !self.streamingRequested else { return }
+            self.previewRecoveryGeneration += 1
+            let generation = self.previewRecoveryGeneration
+            // Let AVFoundation resume on its own. Always recheck on the capture
+            // queue before recovering a preview that is still stalled.
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(2500)) { [weak self] in
+                guard let self, UIApplication.shared.applicationState == .active else { return }
+                self.queue.async {
+                    guard generation == self.previewRecoveryGeneration,
+                          self.previewRequested, let device = self.device, device.isConnected,
+                          !self.recording, !self.finishing, !self.streamingRequested else { return }
+                    let restoredAudioRoute = self.restorePreviewAudioRoute(for: device)
+                    guard !self.session.isInterrupted else { return }
+                    if self.session.isRunning {
+                        guard restoredAudioRoute || !self.signalIsRecent(self.lastVideoArrival) else { return }
+                        self.session.stopRunning()
+                    }
+                    self.lastVideoArrival = nil
+                    self.lastAudioArrival = nil
+                    self.audioMeter.reset()
+                    self.session.startRunning()
+                }
+            }
+        }
+    }
+
+    private func restorePreviewAudioRoute(for device: AVCaptureDevice) -> Bool {
+        guard let uid = selectedAudioUID else { return false }
+        let audio = AVAudioSession.sharedInstance()
+        if audioSessionPrepared, audio.category == .playAndRecord, audio.mode == .videoRecording,
+           signalIsRecent(lastAudioArrival) { return false }
+        audioSessionPrepared = false
+        do {
+            // A secondary playback window can change or deactivate the shared
+            // session. Reapply only the selected input, which samples also check.
+            try activateCaptureAudioSession(audio)
+            guard let port = audio.availableInputs?.first(where: { $0.uid == uid }),
+                  device.deviceType != .external || port.portType == .usbAudio else { return false }
+            try audio.setPreferredInput(port)
+            audioSessionPrepared = true
+            return true
+        } catch {
+            let technical = error as NSError
+            emit(["type": "audioSetupFailure", "domain": technical.domain, "code": technical.code])
+            return false
         }
     }
 
@@ -479,7 +548,8 @@ public final class CaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBuffer
             self.streamBytesPerSecond = nil
             NativeActivity.set("streaming", active: true)
             if !self.session.isRunning { self.session.startRunning() }
-            let width = self.width, height = self.height, frameRate = self.fps, audio = self.hasAudio
+            let live = CapturePolicy.liveSize(width: self.width, height: self.height)
+            let width = live.width, height = live.height, frameRate = self.fps, audio = self.hasAudio
             Task {
                 do {
                     try await self.streamingEngine.start(endpoint: endpoint, streamKey: streamKey,
@@ -590,6 +660,9 @@ public final class CaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBuffer
                 self.emit(["type": "warning", "message": event["message"] as? String ?? "The livestream stopped. Local recording can continue."])
             }
             var canonical = self.canonicalStreamState()
+            if type == "streamingHealth", let queued = event["queuedBytes"] {
+                canonical["queuedBytes"] = queued
+            }
             if let message = event["message"] { canonical["message"] = message }
             self.emit(canonical)
         }
@@ -718,7 +791,7 @@ public final class CaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBuffer
                 NativeActivity.set("recording", active: false)
                 self.writer = nil
                 self.emit(["type": "state", "recording": false,
-                    "message": "Recording stopped. Keep the app open while segments finish preparing and sharing."])
+                    "message": "Recording stopped. Keep Studio open while your video is saved."])
                 if writer.status == .completed { completion(.success(())) }
                 else { completion(.failure(writer.error ?? CaptureFailure.writer("Recording finalization failed"))) }
             }

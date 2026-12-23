@@ -30,6 +30,14 @@ public struct CapturePolicy {
          kCVPixelFormatType_32BGRA].first { supported.contains($0) }
     }
 
+    // Keep the second encoder bounded independently of the saved game.
+    static func liveSize(width: Int, height: Int) -> (width: Int, height: Int) {
+        guard width >= 16, height >= 16 else { return (width, height) }
+        let scale = min(1, 1280.0 / Double(width), 720.0 / Double(height))
+        func even(_ value: Int) -> Int { max(16, Int(Double(value) * scale) / 2 * 2) }
+        return (even(width), even(height))
+    }
+
     public static let gameplayFrameRates = [30.0, 30_000.0 / 1001.0, 60.0, 60_000.0 / 1001.0]
     public static func supportsGameplayRate(_ rate: Double) -> Bool {
         rate.isFinite && gameplayFrameRates.contains { abs($0 - rate) < 0.000001 }

@@ -3,3 +3,4 @@
 
 #include "ServiceDefaults.xcconfig"
 #include? "Accounts.xcconfig"
+#include "Voice.xcconfig"

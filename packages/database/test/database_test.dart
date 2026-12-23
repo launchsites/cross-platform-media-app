@@ -79,8 +79,47 @@ void main() {
     db = StudioDatabase.open('${directory.path}/metadata.sqlite');
     expect(db.schemaVersion, 3);
     expect(db.recordings().single.id, 'recording-1');
+    expect(db.recordings().single.displayTitle, 'Game');
     expect(db.readSetting('chosen-device'), 'device-42');
   });
+  test(
+    'daily recording names survive rename, reopening and failed inserts',
+    () {
+      final thursday = DateTime(2026, 12, 3);
+      db.beginRecording(recording(), defaultTitleDate: thursday);
+      expect(db.recording('recording-1')!.displayTitle, 'Thursday recording 1');
+      db.renameRecording('recording-1', '  Great round  ');
+      db.updateMediaMetadata('recording-1', videoCodec: 'h264');
+      expect(
+        () => db.beginRecording(recording(), defaultTitleDate: thursday),
+        throwsA(isA<SqliteException>()),
+      );
+      db.close();
+      db = StudioDatabase.open('${directory.path}/metadata.sqlite');
+      final renamed = db.recordings(query: 'great round').single;
+      expect(renamed.displayTitle, 'Great round');
+      expect(renamed.sourceName, 'Game');
+      expect(renamed.videoCodec, 'h264');
+      db.beginRecording(
+        recording(id: 'recording-2'),
+        defaultTitleDate: thursday,
+      );
+      expect(db.recording('recording-2')!.displayTitle, 'Thursday recording 2');
+      db.beginRecording(
+        recording(id: 'recording-3'),
+        defaultTitleDate: DateTime(2026, 12, 10),
+      );
+      expect(db.recording('recording-3')!.displayTitle, 'Thursday recording 1');
+      db.saveWorkspace(
+        WorkspaceRecord(id: 'another-workspace', name: 'Friends'),
+      );
+      db.beginRecording(
+        recording(id: 'recording-4', workspaceId: 'another-workspace'),
+        defaultTitleDate: thursday,
+      );
+      expect(db.recording('recording-4')!.displayTitle, 'Thursday recording 1');
+    },
+  );
   test('future database versions fail without overwriting existing data', () {
     db.close();
     final raw = sqlite3.open('${directory.path}/metadata.sqlite');
@@ -543,6 +582,7 @@ void main() {
       db.reconcileFinalizedMedia('recording-1');
       expect(db.recordingMediaComplete('recording-1'), isFalse);
       expect(db.recording('recording-1')!.status, 'interrupted');
+      expect(db.recordingIncident('recording-1'), isNull);
       expect(
         db.recording('recording-1')!.endUtc,
         start.add(const Duration(seconds: 18)),

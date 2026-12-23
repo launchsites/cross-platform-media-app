@@ -1,5 +1,51 @@
 # Implementation status
 
+## Replay timing (2026-12-23)
+
+Public metadata probes on desktop and the embedded simulator interpreter returned the same dates for one Twitch replay and one YouTube replay. The Twitch sample had only a publication date. The YouTube sample provided a distinct broadcast timestamp. No account credentials or remote video downloads were used. The optional iPad bridge joined generated H.264 video and AAC audio with AVFoundation passthrough and preserved encoded stream hashes after a cancelled join and retry.
+
+The matcher compares changes in eight audio bands over up to eight distributed minutes, with a 60-second search margin. It needs six distinct 400 ms blocks spread over at least ten seconds with a clear lead over alternative offsets. Synthetic tests cover 10 percent common audio, repeated short effects at irregular intervals, competing offsets, silence and independent backgrounds. No real multi-view game recording has been aligned yet. The 15-second handles on uncertain highlights are editing room, not a bound on the error.
+
+## Shared sessions qualification (2026-12-23)
+
+This branch includes the later QA source and new shared highlights, replay import, optional voice mix sharing, storage controls and adaptive Telegram transfers. Preserve installed fallback builds until the new packages are qualified.
+
+Local checks include a simulated two-hour workload with network faults and restart, generated FFmpeg media, Telegram provider fixtures and hosted A16 simulator tests. Generated alignment evidence covers a two-second shift with matching audio. Separate simulator fixtures exercised two video lanes and a voice mix. The optional embedded iPad downloader returned an exact copy of a synthetic MP4. These checks do not measure physical battery, thermal behaviour or live provider availability.
+
+Outstanding checks include live website extraction, a live multi-device voice repair, LocalSend to a real iPad and playback in CapCut. Rebuild and exercise the Windows x64 package with OBS before distributing this revision. Real network behaviour under simultaneous gaming, Discord and streaming remains unmeasured. Adaptive pacing observes stream feedback and voice state. It cannot measure game ping, recover packets lost by every recorder or guarantee uninterrupted upload resumption.
+
+Highlight metadata is redundant across recent batches and eligible segments. A missing sole copy cannot be recovered during a fresh rebuild. Voice repair uses available recordings during sustained digital silence. Replay alignment needs overlapping local audio near the supplied time and does not automatically stretch three-hour footage. Keep the originals for any manual corrections.
+
+## Stream setup and local testing (2026-12-22)
+
+The first streaming action opens a setup form. Saving a destination leaves the stream off. Preset platforms need a stream key. Account sign-in requires a separately configured platform client.
+
+Native Simulator loopback detected a stalled video receiver and reconnected to its replacement. Concurrent 1080p recording and 1080p live video exceeded the 768 MiB XCTest guard, including with stream audio off. The iPad live output now fits within 720p, independent of the saved recording. Generated moving-pattern 30-second runs at 1080p30 and 1080p60 recorded all 900 and 1,800 frames with complete audio. The 720p H.264/AAC streams decoded with 886 and 1,786 frames respectively. The separate synthetic noise workload at 60 fps still emitted a 50,312,456-byte fragment above the 32 MiB guard. Preserve that limit and treat extreme 60 fps as unverified.
+
+Run bash scripts/check-stream-loopback.sh with a booted iPad simulator UDID and 30, 60 or noise60 after resolving the pinned iOS packages. This test uses a loopback receiver and generated frames. The 30-second mode permits a 1 GiB remaining disk reserve. The standalone long tests retain their 10 GiB reserve.
+
+On the Windows x64 VM, managed OBS libraries produced a generated 160 × 90 local recording and simultaneous RTMP video with audio. This low-load engine test is separate from testing Studio against a provider. No live account broadcast or physical performance claim.
+
+## Gameplay voice timing and Windows x64 (2026-12-22)
+
+The ten-minute timer is removed. Voice capture uses the iPad first-frame time or OBS output duration to place separate speaker WAVs and the mix on the gameplay timeline. It includes silence during connection and playout gaps. The app uses a monotonic clock once aligned. Use the start of the complete game as the edit point. This does not recover speech before joining, correct network delay, mux audio into the game, or send voices to Telegram.
+
+Synthetic iPad Simulator and Windows x64 guest tests checked two decoded voices and a mix, including join delay, interruption and silent tail. Each WAV contained 624,000 samples. A separate native writer test checked a marker at 610 seconds and a two-hour clock simulation tested drift after a stall. The Windows release DLL loaded in the x64 guest. A compiled Windows Dart probe passed the same file checks. The Flutter Windows release executable built successfully and the staged release DLL passed a load and idle API check. The launched Studio process loaded studio_voice.dll and libunwind.dll. This isolated QA build excludes the private Telegram registration and installer payload. Physical capture with simultaneous Discord audio, real network latency and live Windows Discord remain unverified.
+
+## In-app Discord voice trial (2026-12-22)
+
+[On-device setup and build](engines/discord_voice/README.md). The trial now runs inside Studio with one personal bot per recording account. The older Node helper and its pairing protocol are superseded. They are not runtime dependencies. The simulator ran the linked native decoder and writer on two synthetic voices. FFmpeg decoded both speaker files and the mix with the expected silence. The Rust library compiled for both Apple Silicon simulator and iPad ARM64. A simulated Discord gateway verified phone channel selection and capture lifecycle. The simulator authenticated directly with a personal bot, found the owner’s solo channel, announced and joined without the helper. The initial Discord permissions and port 8443 handling were corrected. The real call yielded a 24.76-second speaker WAV and mix at 48 kHz. FFmpeg decoded both. The measured internal pause was 2.7 seconds and neither file had clipped samples. The 25-second test window included connection time. Live multi-speaker audio, long calls, game-to-voice sync and simultaneous physical capture remain unverified.
+
+## Discord voice feasibility (2026-12-22)
+
+QA only. Run `bash scripts/check-discord-voice.sh <booted-simulator-udid>` on macOS with Xcode and FFmpeg with libopus. An A16 iOS 27.2 simulator received a public Discord gateway Hello, decoded two synthetic stereo Opus streams with AVAudioConverter and balanced their first-channel tones. An in-process model checked duplicate requests, overlapping clients and consent changes. No authenticated voice connection, DAVE integration, cross-device coordination, real speech, A/V synchronisation or background operation has been verified. Studio does not yet record Discord.
+
+## iPad capture guide (2026-12-21)
+
+Studio 0.3.1+12 adds an optional animated console setup guide in onboarding and on Record. Discovery uses the existing external device list and hotplug events. Only a single recognised UGREEN 25773 activates its illustration. Other cases use generic wiring. The user chooses the console. Camera and microphone access is requested at the labelled action. Native recording code is unchanged.
+
+The newest generations appear first. Only families with variants open a second model list. PlayStation starts at PS4 and Xbox starts at Xbox One. Back restores the previous selection. One continuous equipment animation shows the console, capture card and two HDMI cables spaced apart on a shared background. The console step highlights HDMI OUT before the plug slides in. The optional screen step demonstrates both ends of a second cable. Cable animations hold the connected pose. Each brand and console generation has its own tappable card. Cards share a synchronised 360-degree animation and stack when space is limited. Switch 2 and OLED show the side-facing HDMI socket inside the back cover. Clips loop without overlay controls, with stills for reduced motion. The USB-C illustration uses a credited iPad Pro 2020 reference. A detected card switches the USB guide to a seated plug. The final check uses the live preview. Slim, Pro and Xbox One variants identify their family reference. Switch OLED, PC and generic HDMI use illustrative 3D port layouts.
+
 ## Current iPad QA evidence (2026-12-16)
 
 The completed whole-recipe Mac **run06 passed 702 tests**: 617 Dart/widget, 35 Python, 47 CaptureCore and three hosted Runner tests. Its five skips are three actual-Windows-only checks and two separately exercised opt-in native resource fixtures. Configured TDLib linking, unsigned arm64 device Release, locally ad hoc signed Simulator Debug, source/payload copies and unsigned IPA packaging all passed. The retained receipt binds historical source fingerprint `f31dd42b3eda931f10f3c98a1361e5dce4a45fb3589e2a31a60d981c682b7995`, 405 source files and exact build inputs/app bytes. API-bearing binaries and raw configured results remain private. No signed physical-device installation is established.
@@ -50,9 +96,9 @@ Run06 integration and the scoped live version-two publication/download/manual-re
 
 ## Validated explicit Telegram video presentation (2026-12-15; qualification pending)
 
-New explicit, nonsplit file shares to Telegram may now use `inputMessageVideo` after a real local MP4/H.264 probe. Eligibility requires one video track, zero or one AAC audio track, identity square-pixel uncropped presentation, bounded actual dimensions/duration, and stable source bytes/SHA across the complete probe. The optional check yields to capture, streaming, exports and other media work. Unsupported files, existing queued jobs without local video proof, recorded segments and split-file jobs keep ordinary document presentation. No file is silently transcoded.
+New explicit, nonsplit file shares to Telegram may now use `inputMessageVideo` after a real local MP4/H.264 probe. Eligibility requires one video track, zero or one AAC audio track, identity square-pixel uncropped presentation, bounded actual dimensions/duration, and stable source bytes/SHA across the complete probe. The optional check yields to capture, streaming, exports and other media work. Unsupported files, existing import jobs without local video proof and split-file jobs keep ordinary document presentation. Closed recording segments can qualify separately with up to eight AAC tracks. No file is silently transcoded.
 
-Presentation facts stay in the local durable outbox. The provider rejects a changed hash/length before preliminary upload, strips the private facts from outgoing indexes and rejects incoming indexes that try to supply them. Eligible new jobs consistently use `fileTypeVideo` and `inputMessageVideo`, with `supports_streaming=false`; playback after download is intended without asserting fast-start metadata. Caption tokens, generation hashes, delivery journals and ambiguous-send reconciliation remain unchanged. A previously acknowledged document is reused rather than resent to alter its presentation.
+Presentation facts stay in the local durable outbox. The provider rejects a changed hash/length before preliminary upload, strips the private facts from outgoing indexes and rejects incoming indexes that try to supply them. Eligible new jobs consistently use `fileTypeVideo` and `inputMessageVideo`, with the streaming flag enabled only after a local fast-start layout check. Older proofs keep their original flag. Uninterrupted Telegram Web playback remains unverified. Caption tokens, generation hashes, delivery journals and ambiguous-send reconciliation remain unchanged. A previously acknowledged document is reused rather than resent to alter its presentation.
 
 The probe has a short bounded wait and participates in shutdown cancellation. Optional native checks use unique operation IDs; cancellation targets only their owned Task and fresh AVURLAsset, cancelling property loads without changing ordinary validation behavior. Native validation remains structural, not a complete decode. The bounded MP4 metadata guard conservatively chooses documents for possible clean-aperture/compressed metadata or movie metadata exceeding 8 MiB.
 

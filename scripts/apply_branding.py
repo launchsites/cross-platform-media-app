@@ -91,7 +91,7 @@ def main():
             if item.get('filename'):
                 size=round(float(item['size'].split('x')[0])*float(item.get('scale','1x').removesuffix('x')))
                 (catalog/item['filename']).write_bytes(png(size,brand['accentColor']))
-    block='  # BEGIN GENERATED BRAND ASSETS\n  assets:\n    - assets/brand/\n'
+    block='  # BEGIN GENERATED BRAND ASSETS\n  assets:\n    - assets/brand/\n    - assets/guide/\n'
     fonts=brand.get('fontAssets',[])
     if fonts:
         if brand['fontFamily']=='system':raise ValueError('A custom font requires fontFamily')

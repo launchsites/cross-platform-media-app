@@ -493,8 +493,13 @@ class AccountConnections extends ChangeNotifier {
       }
       telegram = openedAccount;
       _telegramChanges = openedAccount.authorizationChanges.listen(
-        (_) {
-          if (!_disposed && identical(telegram, openedAccount)) _changed();
+        (state) {
+          if (!_disposed && identical(telegram, openedAccount)) {
+            if (state.stage == TelegramAuthorizationStage.ready) {
+              _write('connected.telegram', true);
+            }
+            _changed();
+          }
         },
         onError: (Object _) {
           if (!_disposed && identical(telegram, openedAccount)) {
@@ -504,7 +509,7 @@ class AccountConnections extends ChangeNotifier {
           }
         },
       );
-      _write('connected.telegram', true);
+      if (openedAccount.ready) _write('connected.telegram', true);
       telegramError = null;
       _changed();
     } catch (_) {
@@ -533,6 +538,19 @@ class AccountConnections extends ChangeNotifier {
     await operation.transport?.close();
   }
 
+  Future<void> switchTelegramToPhone() async {
+    _open();
+    final account = telegram;
+    if (account == null ||
+        account.authorization.stage !=
+            TelegramAuthorizationStage.otherDeviceConfirmation) {
+      return;
+    }
+    await account.cancelQr();
+    if (_disposed || !identical(telegram, account)) return;
+    await connectTelegram();
+  }
+
   Future<void> disconnectTelegram() async {
     _open();
     await _cancelTelegramOpening();
@@ -543,8 +561,13 @@ class AccountConnections extends ChangeNotifier {
     _telegramChanges = null;
     await subscription?.cancel();
     _write('connected.telegram', false);
+    _changed();
     try {
-      if (account?.ready == true) await account!.logOut();
+      if (account?.ready == true) {
+        await account!.logOut();
+      } else {
+        await account?.cancelQr();
+      }
     } finally {
       await account?.close();
       _changed();
@@ -574,13 +597,17 @@ class AccountConnections extends ChangeNotifier {
     _changed();
   }
 
-  StorageProvider telegramProvider(String id, int chatId) =>
-      _ConnectedTelegramProvider(
-        id: id,
-        account: () => telegram,
-        chatId: chatId,
-        work: Directory(p.join(support.path, 'telegram-work', id)),
-      );
+  StorageProvider telegramProvider(
+    String id,
+    int chatId, {
+    TelegramSegmentProbe? segmentProbe,
+  }) => _ConnectedTelegramProvider(
+    id: id,
+    account: () => telegram,
+    segmentProbe: segmentProbe,
+    chatId: chatId,
+    work: Directory(p.join(support.path, 'telegram-work', id)),
+  );
 
   Future<void> close() => _closeFuture ??= _close();
   Future<void> _close() async {
@@ -680,12 +707,14 @@ class _ConnectedTelegramProvider
     required this.account,
     required this.chatId,
     required this.work,
+    required this.segmentProbe,
   });
   @override
   final String id;
   final TelegramAccount? Function() account;
   final int chatId;
   final Directory work;
+  final TelegramSegmentProbe? segmentProbe;
   @override
   ProviderCapabilities get capabilities => const ProviderCapabilities(
     resumable: true,
@@ -706,6 +735,7 @@ class _ConnectedTelegramProvider
       account: current,
       chatId: chatId,
       workDirectory: work,
+      segmentProbe: segmentProbe,
     );
   }
 

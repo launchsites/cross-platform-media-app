@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:studio_app/account_connections.dart';
+import 'package:studio_app/gift_tag.dart';
 import 'package:studio_app/application_secrets.dart';
 import 'package:studio_app/workspace_controller.dart';
 import 'package:studio_database/studio_database.dart';
@@ -15,9 +16,15 @@ import '../../../packages/telegram/test/support.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  for (final firstScanPending in [false, true]) {
+  for (final (firstScanPending, retryProfile) in [
+    (false, false),
+    (true, false),
+    (true, true),
+  ]) {
     test(
-      'Telegram ready refreshes the selected library when the initial unavailable scan is ${firstScanPending ? 'pending' : 'complete'}',
+      retryProfile
+          ? 'missing Telegram profile retries on foreground and a nameless recipient gets a generic greeting'
+          : 'Telegram ready refreshes the selected library when the initial unavailable scan is ${firstScanPending ? 'pending' : 'complete'}',
       () async {
         final root = await Directory.systemTemp.createTemp(
           'studio-ready-index-',
@@ -56,6 +63,17 @@ void main() {
         final host = TestTdHost(
           Directory(p.join(support.path, 'td-test-session')),
         )..state = 'authorizationStateReady';
+        var offline = retryProfile;
+        host.responseOverride = (request) => request['@type'] == 'getMe'
+            ? offline
+                  ? {'@type': 'error', 'code': 500, 'message': 'TEST_FAILURE'}
+                  : {
+                      '@type': 'user',
+                      'id': 1234,
+                      'first_name': retryProfile ? '   ' : '  Taylor  ',
+                      'last_name': 'Private',
+                    }
+            : null;
         final model = WorkspaceController(
           applicationDirectory: support,
           recordingEngineFactory: (_) => UnsupportedRecordingEngine(),
@@ -83,10 +101,13 @@ void main() {
           if (!firstScanPending) {
             await _until(() => !model.indexing);
             expect(model.sharedIndexOffline, isTrue);
+            expect(model.sharedLibraryStatus, 'Connecting to Telegram…');
+            expect(model.notice, isNot(contains('sharing folder')));
           } else {
             expect(model.indexing, isTrue);
           }
           expect(model.sharedFiles, isEmpty);
+          if (firstScanPending) model.setCreator('My alias');
           opening.complete(host);
           await model.connections!.initialize();
           expect(model.connections!.telegram!.ready, isTrue);
@@ -108,9 +129,100 @@ void main() {
                 ? 'Unrelated guidance arriving during the refresh.'
                 : isNull,
           );
+          expect(model.creatorName, firstScanPending ? 'My alias' : 'Taylor');
+          expect(model.identity!.participant.displayName, model.creatorName);
           expect(provider.checks, 2);
           expect(model.jobs, isEmpty);
           expect(await sha256File(original), expected.sha256);
+
+          // Check both the targeted and the bystander account. The alias
+          // must not affect eligibility. The native player is replaced here.
+          final video = await File(
+            p.join(root.path, 'greeting.mp4'),
+          ).writeAsString('synthetic payload');
+          final tag = GiftTag.forRecipient(
+            telegramUserId: firstScanPending ? 1234 : 4321,
+            year: 2026,
+          );
+          await local.upload(
+            sourcePath: video.path,
+            key: 'shared-files/greeting/greeting.mp4',
+            cancellation: CancellationToken(),
+            onProgress: (_) {},
+            metadata: {
+              'schemaVersion': 1,
+              'kind': 'sharedFile',
+              'displayName': 'greeting.mp4',
+              'studioGift': tag.toJson(),
+            },
+          );
+          await model.synchronizeLibrary();
+          expect(model.jobs, isEmpty);
+          expect(model.preparedGift, isNull);
+          expect(model.sharedFiles, hasLength(2));
+          if (!firstScanPending) {
+            expect(model.availableGift, isNull);
+          } else {
+            if (retryProfile) {
+              expect(model.availableGift, isNull);
+              await model.setForeground(false);
+              offline = false;
+              await model.setForeground(true);
+              await _until(() => model.availableGift != null);
+              expect(model.creatorName, 'My alias');
+            }
+            final gift = model.availableGift!;
+            expect(gift.name, retryProfile ? '' : 'Taylor');
+            await model.prepareGift(gift);
+            expect(model.preparedGift?.file.sha256, gift.file.sha256);
+            var calls = 0;
+            Future<bool> play(String path, String name) async {
+              expect(name, retryProfile ? '' : 'Taylor');
+              expect(await sha256File(File(path)), gift.file.sha256);
+              calls++;
+              return true;
+            }
+
+            final early = DateTime(2026, 12, 25, 5, 59, 59);
+            final day = DateTime(2026, 12, 25, 6);
+            await model.showGift(
+              preview: false,
+              present: play,
+              clock: () => early,
+            );
+            expect(calls, 0);
+            await model.showGift(
+              preview: true,
+              present: play,
+              clock: () => early,
+            );
+            expect(calls, 1);
+            expect(model.giftOpened, isFalse);
+            await model.showGift(
+              preview: false,
+              present: (_, _) async => false,
+              clock: () => day,
+            );
+            expect(model.giftOpened, isFalse);
+            await model.showGift(
+              preview: false,
+              present: play,
+              clock: () => day,
+            );
+            expect(model.giftOpened, isTrue);
+            await model.showGift(
+              preview: false,
+              present: play,
+              clock: () => day,
+            );
+            expect(calls, 2);
+            await model.showGift(
+              preview: true,
+              present: play,
+              clock: () => day,
+            );
+            expect(calls, 3);
+          }
         } finally {
           if (!opening.isCompleted) opening.complete(host);
           if (!provider.release.isCompleted) provider.release.complete();

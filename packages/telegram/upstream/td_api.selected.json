@@ -113,6 +113,14 @@
       },
       "returnType": "FormattedText"
     },
+    "foundChatMessages": {
+      "fields": {
+        "total_count": "int32",
+        "messages": "vector<message>",
+        "next_from_message_id": "int53"
+      },
+      "returnType": "FoundChatMessages"
+    },
     "getAuthorizationState": {
       "fields": {},
       "returnType": "AuthorizationState"
@@ -392,6 +400,19 @@
         "paid_message_star_count": "int53"
       },
       "returnType": "Messages"
+    },
+    "searchChatMessages": {
+      "fields": {
+        "chat_id": "int53",
+        "topic_id": "MessageTopic",
+        "query": "string",
+        "sender_id": "MessageSender",
+        "from_message_id": "int53",
+        "offset": "int32",
+        "limit": "int32",
+        "filter": "SearchMessagesFilter"
+      },
+      "returnType": "FoundChatMessages"
     },
     "sendMessage": {
       "fields": {

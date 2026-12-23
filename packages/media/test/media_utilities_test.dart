@@ -102,6 +102,44 @@ void main() {
     },
   );
 
+  test(
+    'Gallery extracts the requested frame without ffprobe and falls back to the opening frame',
+    () async {
+      final thumbnailer = MediaThumbnailer(
+        MediaToolchain(
+          ffprobePath: p.join(folder.path, 'ffprobe-not-installed'),
+          timeout: const Duration(seconds: 5),
+        ),
+      );
+      final original = await File(video).stat();
+      Future<List<int>> preview(String name, Duration time) async {
+        final path = await thumbnailer.createPreview(
+          sourcePath: video,
+          destinationPath: p.join(folder.path, '$name.png'),
+          width: 160,
+          position: time,
+        );
+        return File(path).readAsBytes();
+      }
+
+      final atTwoSeconds = await preview(
+        'gallery-preview',
+        const Duration(seconds: 2),
+      );
+      final first = await preview('gallery-first', Duration.zero);
+      final fallback = await preview(
+        'gallery-fallback',
+        const Duration(seconds: 90),
+      );
+      expect(atTwoSeconds.take(8), [137, 80, 78, 71, 13, 10, 26, 10]);
+      expect(atTwoSeconds, isNot(first));
+      expect(fallback, first);
+      final current = await File(video).stat();
+      expect(current.size, original.size);
+      expect(current.modified, original.modified);
+    },
+  );
+
   test('silent, periodic and unrelated audio retain manual timing', () async {
     final aligner = WaveformAligner(tools);
     final silent = await aligner.alignPcm(

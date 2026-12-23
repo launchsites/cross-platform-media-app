@@ -42,7 +42,10 @@ void main() {
     accounts.clear();
     await root.delete(recursive: true);
   });
-  Future<Map<String, Object?>> metadata({bool video = true}) async => {
+  Future<Map<String, Object?>> metadata({
+    bool video = true,
+    bool streamable = false,
+  }) async => {
     'schemaVersion': 1,
     'kind': 'sharedFile',
     'displayName': 'Synthetic.mp4',
@@ -53,6 +56,7 @@ void main() {
         width: 64,
         height: 32,
         durationSeconds: 1,
+        supportsStreaming: streamable,
       ).toJson(),
   };
   Future<RemoteFile> upload(
@@ -66,6 +70,22 @@ void main() {
     metadata: metadata,
   );
 
+  test(
+    'verified progressive layout enables streaming without publishing local facts',
+    () async {
+      final facts = await metadata(streamable: true);
+      final remote = await upload(facts);
+      final send = host.requests.firstWhere((r) => r['@type'] == 'sendMessage');
+      expect(
+        (send['input_message_content'] as Map)['video'],
+        containsPair('supports_streaming', true),
+      );
+      expect(
+        remote.metadata.containsKey(telegramVideoPresentationKey),
+        isFalse,
+      );
+    },
+  );
   test(
     'video API preserves original bytes and publishes no private presentation hint',
     () async {
@@ -295,7 +315,7 @@ void main() {
   test(
     'paused durable video facts survive SQLite reopen and resume with original hash',
     () async {
-      final facts = await metadata();
+      final facts = await metadata(streamable: true);
       final path = p.join(root.path, 'queue.sqlite');
       var db = TransferDatabase.open(path);
       var queue = TransferQueue(
@@ -323,6 +343,13 @@ void main() {
         await queue.awaitCompleted([
           job.id,
         ], timeout: const Duration(seconds: 10));
+        final send = host.requests.firstWhere(
+          (r) => r['@type'] == 'sendMessage',
+        );
+        expect(
+          (send['input_message_content'] as Map)['video'],
+          containsPair('supports_streaming', true),
+        );
         expect(
           (host.cloud.messages.values.first['content'] as Map)['@type'],
           'messageVideo',

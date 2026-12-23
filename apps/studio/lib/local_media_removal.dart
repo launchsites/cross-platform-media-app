@@ -226,7 +226,10 @@ final class LocalMediaRemoval {
   /// Revalidates the entire batch before the first deletion. If any supplied
   /// file is unsafe or changed, none are removed. Actual deletion failures are
   /// reported with the exact count already removed; processing then stops.
-  Future<LocalMediaRemovalResult> remove(LocalMediaRemovalPlan plan) async {
+  Future<LocalMediaRemovalResult> remove(
+    LocalMediaRemovalPlan plan, {
+    bool Function()? stillSafe,
+  }) async {
     if (!identical(plan._owner, this)) {
       throw ArgumentError(
         'Use the same local removal owner that validated the request.',
@@ -254,7 +257,8 @@ final class LocalMediaRemoval {
     final refusals = <LocalMediaRemovalRefusal>[];
     for (final file in checked._validated) {
       try {
-        if (!_unchangedAncestors(file.root, file.parts) ||
+        if (stillSafe?.call() == false ||
+            !_unchangedAncestors(file.root, file.parts) ||
             !_sameStat(file.stat, File(file.canonicalPath).statSync())) {
           throw const FormatException(
             'A recording file changed before removal. Remaining files were preserved.',
