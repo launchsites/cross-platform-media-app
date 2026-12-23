@@ -169,12 +169,11 @@ final class NetworkClockProbe {
         request[0] = 0x23;
         request[2] = 6;
         request[3] = 236;
-        final sentUtc = DateTime.now().toUtc();
-        _writeTimestamp(request, 40, sentUtc);
-        // Unpredictable sub-microsecond fraction bits correlate this response;
-        // they do not authenticate NTP and do not alter our UTC clock sample.
-        request[47] = Random.secure().nextInt(256);
-        final watch = Stopwatch()..start();
+        // Prepare the nonce and listener before sampling either clock. Cold
+        // starts can otherwise look like a wall-clock jump on slower hosts.
+        final fraction = Random.secure().nextInt(256);
+        final watch = Stopwatch();
+        late final DateTime sentUtc;
         events = bound.listen(
           (event) {
             if (event == RawSocketEvent.read) {
@@ -186,6 +185,7 @@ final class NetworkClockProbe {
                     reply.port != port)
                   continue;
                 final receivedUtc = DateTime.now().toUtc();
+                watch.stop();
                 try {
                   result.complete(
                     _interpret(
@@ -218,6 +218,11 @@ final class NetworkClockProbe {
             ),
           ),
         );
+        watch.start();
+        sentUtc = DateTime.now().toUtc();
+        _writeTimestamp(request, 40, sentUtc);
+        // Random sub-microsecond bits correlate replies without authenticating NTP.
+        request[47] = fraction;
         if (bound.send(request, address, port) != request.length)
           throw const ClockProbeFailure(
             'send',
