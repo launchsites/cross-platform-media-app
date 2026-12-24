@@ -20,6 +20,7 @@ import 'discord_voice.dart';
 import 'gallery_thumbnail.dart';
 import 'gift_sender.dart';
 import 'gift_tag.dart';
+import 'present_code.dart';
 import 'moments.dart';
 import 'nearby_send.dart';
 import 'local_transfer.dart';
@@ -177,6 +178,7 @@ class _WorkspaceShellState extends State<WorkspaceShell>
   bool _showMoments = false;
   final _chosenMoments = <String>{};
   void _clipState(VoidCallback action) => setState(action);
+  void _refreshPresent() => setState(() {});
   Timer? _wake;
   DateTime? _wakeAt;
   String? _offeredGift;
@@ -197,6 +199,7 @@ class _WorkspaceShellState extends State<WorkspaceShell>
         mounted &&
         !m.loading &&
         !m.onboardingRequired) {
+      if (Platform.isIOS && m.presentAccess.enabled) setState(() {});
       _schedulePresent();
     }
   }
@@ -318,8 +321,54 @@ class _WorkspaceShellState extends State<WorkspaceShell>
           ),
         );
       }
+      if (Platform.isIOS && m.presentAccess.enabled) {
+        final now = DateTime.now();
+        if (!m.loading && m.awaitingPresentProfile(now)) {
+          return Scaffold(
+            body: Center(
+              child: TweenAnimationBuilder<double>(
+                duration: const Duration(seconds: 9),
+                tween: Tween(begin: 0, end: 1),
+                builder: (_, value, child) => value < 1
+                    ? const CircularProgressIndicator.adaptive()
+                    : FilledButton(
+                        onPressed: m.retryPresentProfile,
+                        child: const Text('Check connection and try again'),
+                      ),
+              ),
+            ),
+          );
+        }
+        if (m.loading) {
+          return const Scaffold(
+            body: Center(child: CircularProgressIndicator.adaptive()),
+          );
+        }
+        if (m.needsPresentCode(now)) {
+          return PresentCode(
+            accept: (value) => m.unlockPresent(value, DateTime.now()),
+          );
+        }
+        final gift = m.preparedGift;
+        if (gift != null &&
+            m.presentAccess.matches(gift) &&
+            gift.due(now) &&
+            !m.giftOpened) {
+          _schedulePresent();
+          return Scaffold(
+            body: Center(
+              child: m.giftWorking || _offeredGift == null
+                  ? const CircularProgressIndicator.adaptive()
+                  : FilledButton(
+                      onPressed: () => setState(() => _offeredGift = null),
+                      child: const Text('Continue'),
+                    ),
+            ),
+          );
+        }
+      }
       if (!m.loading && m.onboardingRequired) {
-        return OnboardingPage(model: m, chooseSharing: _chooseWorkspaceFolder);
+        return OnboardingPage(model: m);
       }
       if (!m.loading) _schedulePresent();
       final ipad = _usesIpadLayout;

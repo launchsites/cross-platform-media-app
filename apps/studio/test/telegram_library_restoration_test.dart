@@ -74,7 +74,16 @@ void main() {
                       'last_name': 'Private',
                     }
             : null;
+        final reference = PresentAccess.digest(
+          "${PresentAccess.digest('synthetic payload')}|shared-files/greeting/greeting.mp4|2026",
+        );
         final model = WorkspaceController(
+          presentAccess: retryProfile
+              ? PresentAccess(
+                  reference: reference,
+                  check: PresentAccess.digest('$reference|pearl'),
+                )
+              : const PresentAccess(),
           applicationDirectory: support,
           recordingEngineFactory: (_) => UnsupportedRecordingEngine(),
           storageProviderFactory: (_) => provider,
@@ -183,6 +192,7 @@ void main() {
               return true;
             }
 
+            model.completeOnboarding();
             final early = DateTime(2026, 12, 25, 5, 59, 59);
             final day = DateTime(2026, 12, 25, 6);
             await model.showGift(
@@ -197,6 +207,20 @@ void main() {
               clock: () => early,
             );
             expect(calls, 1);
+            expect(model.needsPresentCode(early), isFalse);
+            expect(model.needsPresentCode(day), retryProfile);
+            if (retryProfile) {
+              expect(model.unlockPresent('pearl', early), isFalse);
+              expect(model.unlockPresent('wrong', day), isFalse);
+              await model.showGift(
+                preview: false,
+                present: play,
+                clock: () => day,
+              );
+              expect(calls, 1);
+              expect(model.unlockPresent('pearl', day), isTrue);
+              expect(model.needsPresentCode(day), isFalse);
+            }
             expect(model.giftOpened, isFalse);
             await model.showGift(
               preview: false,
@@ -210,6 +234,10 @@ void main() {
               clock: () => day,
             );
             expect(model.giftOpened, isTrue);
+            expect(model.onboardingRequired, retryProfile);
+            expect(model.needsPresentCode(day), isFalse);
+            expect(model.workspace?.id, 'friends');
+            model.completeOnboarding();
             await model.showGift(
               preview: false,
               present: play,

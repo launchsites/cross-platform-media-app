@@ -52,7 +52,6 @@ bool isGuideUgreen(String name) =>
     RegExp(r'\bugreen[\s_-]*25773\b', caseSensitive: false).hasMatch(name);
 
 enum _Page {
-  intro,
   family,
   console,
   variant,
@@ -69,13 +68,13 @@ enum _Page {
 class CaptureGuide extends StatefulWidget {
   final WorkspaceController model;
   final VoidCallback onClose, onFinish;
-  final VoidCallback? onSkip;
+  final bool startAtPermissions;
   const CaptureGuide({
     super.key,
     required this.model,
     required this.onClose,
     required this.onFinish,
-    this.onSkip,
+    this.startAtPermissions = false,
   });
   @override
   State<CaptureGuide> createState() => _CaptureGuideState();
@@ -84,7 +83,7 @@ class CaptureGuide extends StatefulWidget {
 class _CaptureGuideState extends State<CaptureGuide> {
   final history = <(_Page, String, String, String)>[];
   String generation = '';
-  _Page page = _Page.intro;
+  late _Page page;
   String family = 'Nintendo', device = 'switch';
   String? _detectedCard;
   bool get ugreen => isGuideUgreen(_detectedCard ?? '');
@@ -105,6 +104,7 @@ class _CaptureGuideState extends State<CaptureGuide> {
   @override
   void initState() {
     super.initState();
+    page = widget.startAtPermissions ? _Page.access : _Page.family;
     final engine = m.recorder?.engine;
     if (engine is AppleRecordingEngine) {
       // Discovery only. Opening the guide must not prepare audio or request access.
@@ -467,29 +467,6 @@ class _CaptureGuideState extends State<CaptureGuide> {
         ? 'Use the Switch 2 dock, power supply and Ultra High Speed HDMI cable.'
         : 'Connect the dock’s power adapter to a wall socket.';
     switch (page) {
-      case _Page.intro:
-        return [
-          heading(
-            'Connect your capture card',
-            'Use your iPad to record the picture and sound from your console.',
-          ),
-          const _Diagram(film: 'intro'),
-          choice(
-            'Show me how',
-            Icons.cable_rounded,
-            () => go(_Page.family),
-            primary: true,
-          ),
-          choice(
-            'Already plugged in',
-            Icons.usb_rounded,
-            () => go(_Page.access),
-          ),
-          TextButton(
-            onPressed: () => showConsoleCredits(context),
-            child: const Text('Model credits'),
-          ),
-        ];
       case _Page.family:
         return [
           heading(
@@ -507,6 +484,10 @@ class _CaptureGuideState extends State<CaptureGuide> {
             'Other',
             Icons.devices_other_rounded,
             () => chooseFamily('Other'),
+          ),
+          TextButton(
+            onPressed: () => showConsoleCredits(context),
+            child: const Text('Model credits'),
           ),
         ];
       case _Page.console:
@@ -647,7 +628,7 @@ class _CaptureGuideState extends State<CaptureGuide> {
         return [
           heading(
             'Allow picture and sound',
-            'Turn on your console and open a game. Camera lets Studio see the picture. Microphone lets it hear game sound over USB. Tap Allow for both when asked.',
+            'Turn on your console. Tap Allow for Camera to see your game and Microphone to hear it through the capture card.',
           ),
           const _Diagram(film: 'access'),
           if (denied && Platform.isIOS)
@@ -713,7 +694,7 @@ class _CaptureGuideState extends State<CaptureGuide> {
             ),
           if (ready)
             choice(
-              widget.onSkip == null ? 'Looks good' : 'Continue',
+              'Looks good',
               Icons.check_rounded,
               widget.onFinish,
               primary: true,
@@ -759,16 +740,6 @@ class _CaptureGuideState extends State<CaptureGuide> {
                           tooltip: 'Back',
                           icon: const Icon(Icons.arrow_back_ios_new_rounded),
                         ),
-                        if (widget.onSkip != null)
-                          Expanded(
-                            child: Align(
-                              alignment: Alignment.centerRight,
-                              child: TextButton(
-                                onPressed: working ? null : widget.onSkip,
-                                child: const Text('Connect equipment later'),
-                              ),
-                            ),
-                          ),
                       ],
                     ),
                     const SizedBox(height: 12),

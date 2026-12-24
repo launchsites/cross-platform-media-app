@@ -342,11 +342,15 @@ void main() {
           'authorizationStateWaitOtherDeviceConfirmation',
           'tg://login?token=synthetic_switch_attempt',
         );
+        await tester.pumpAndSettle();
+        // The new card can be shorter than the previous large-text panel.
+        tester.state<ScrollableState>(list).position.jumpTo(0);
         await tester.pump();
         final usePhone = find.text('Use phone number instead');
         await _reveal(tester, usePhone, list);
         await tester.tap(usePhone);
         await _pumpAccount(tester, () => qrHost.sent('logOut'));
+        await tester.pump();
         expect(opens, 1);
         expect(find.byType(TelegramSignInCode), findsNothing);
 
@@ -411,11 +415,7 @@ void main() {
               .onPressed,
           isNull,
         );
-        await tester.scrollUntilVisible(
-          find.text('Twitch'),
-          180,
-          scrollable: scrollable,
-        );
+        await _reveal(tester, find.text('Twitch'), scrollable);
         await tester.tap(find.text('Twitch'));
         await tester.pumpAndSettle();
         await tester.scrollUntilVisible(

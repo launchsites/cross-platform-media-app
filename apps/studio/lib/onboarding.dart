@@ -1,32 +1,33 @@
+import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 import 'branding.dart';
-import 'capture_guide.dart';
 import 'connections_page.dart';
 import 'workspace_controller.dart';
 
 class OnboardingPage extends StatefulWidget {
+  const OnboardingPage({super.key, required this.model});
   final WorkspaceController model;
-  final Future<void> Function() chooseSharing;
-  const OnboardingPage({
-    super.key,
-    required this.model,
-    required this.chooseSharing,
-  });
   @override
   State<OnboardingPage> createState() => _OnboardingPageState();
 }
 
-enum _Step { welcome, guide, sharing }
+enum _Step { welcome, record, upload, clips, sync, sharing }
 
 class _OnboardingPageState extends State<OnboardingPage> {
   _Step step = _Step.welcome;
   bool working = false;
   String? failure;
+  bool forward = true;
 
-  void go(_Step next) => setState(() {
-    failure = null;
-    step = next;
-  });
+  void move(int delta) {
+    final next = step.index + delta;
+    if (working || next < 0 || next >= _Step.values.length) return;
+    setState(() {
+      forward = delta > 0;
+      step = _Step.values[next];
+      failure = null;
+    });
+  }
 
   Future<void> run(Future<void> Function() action) async {
     if (working) return;
@@ -45,227 +46,448 @@ class _OnboardingPageState extends State<OnboardingPage> {
 
   @override
   Widget build(BuildContext context) {
+    final m = widget.model;
     final theme = Theme.of(context);
     final ipad = theme.platform == TargetPlatform.iOS;
-    final welcome = step == _Step.welcome;
-    final connected = widget.model.connections?.telegram?.ready == true;
-    final signIn =
-        !connected && widget.model.connections?.telegramConfigured == true;
-    final next = ipad ? _Step.guide : _Step.sharing;
-    final workspace = widget.model.workspace;
-    final small = MediaQuery.sizeOf(context).width < 480;
     final reduced = MediaQuery.disableAnimationsOf(context);
-    final copy = theme.textTheme.bodyLarge?.copyWith(
-      fontSize: small ? 17 : 19,
-      height: 1.45,
-      color: theme.colorScheme.onSurfaceVariant,
-    );
-    final hint = theme.textTheme.bodyMedium?.copyWith(
-      height: 1.5,
-      color: theme.colorScheme.onSurfaceVariant,
-    );
-    final primary = FilledButton.styleFrom(
-      minimumSize: const Size(0, 56),
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-      textStyle: theme.textTheme.titleMedium,
-    );
-    return TweenAnimationBuilder<double>(
-      key: ValueKey(step),
-      tween: Tween(begin: 0, end: 1),
-      duration: reduced ? Duration.zero : const Duration(milliseconds: 260),
-      curve: Curves.easeOutCubic,
-      builder: (context, value, child) => Opacity(
-        opacity: value,
-        child: Transform.translate(
-          offset: Offset(0, reduced ? 0 : 14 * (1 - value)),
-          child: child,
-        ),
+    final welcome = step == _Step.welcome;
+    final last = step == _Step.sharing;
+    final connected = m.connections?.telegram?.ready == true;
+    final channel = connected && m.workspace?.storageProviderId == 'telegram';
+    final canLink = m.connections?.telegramConfigured == true;
+    final (title, description) = switch (step) {
+      _Step.welcome => ('Welcome to ${Brand.name}', ''),
+      _Step.record =>
+        ipad
+            ? (
+                'Record your gameplay',
+                'Connect your console to your iPad with a capture card. Tap Record and play on your TV as usual.',
+              )
+            : (
+                'Record your gameplay',
+                'Choose an open game or your whole screen. Then press Record.',
+              ),
+      _Step.upload => (
+        'One shared library',
+        'Turn on automatic uploads to save videos to a private Telegram channel. Friends can watch them there, and you can free up space on this device.',
       ),
-      child: step == _Step.guide
-          ? CaptureGuide(
-              model: widget.model,
-              onClose: () => go(_Step.welcome),
-              onSkip: () => go(_Step.sharing),
-              onFinish: () => go(_Step.sharing),
-            )
-          : Scaffold(
-              body: SafeArea(
-                child: Center(
-                  child: SingleChildScrollView(
-                    padding: EdgeInsets.symmetric(
-                      horizontal: small ? 24 : 40,
-                      vertical: 40,
+      _Step.clips => (
+        'Save the best bits',
+        'Something funny just happened? Tap Highlight to save the last few minutes. Find it later in Clips without searching the whole video.',
+      ),
+      _Step.sync => (
+        'Every angle, in sync',
+        'Choose Prepare for CapCut to line up everyone’s videos. Start them together in your editor and switch between players.',
+      ),
+      _Step.sharing when channel => (
+        'Your channel is ready',
+        'You can change where your videos go at any time in Settings.',
+      ),
+      _Step.sharing when connected => (
+        'Choose your channel',
+        'Pick a private Telegram channel for your shared library. Everyone in it can see the videos you upload.',
+      ),
+      _Step.sharing when canLink => (
+        'Share with friends',
+        'Sign in to Telegram to choose a private channel. Your first name appears on shared videos. You can change it in Settings.',
+      ),
+      _Step.sharing => (
+        'Ready to record',
+        'Your videos stay on this device. You can choose a shared folder later in Settings.',
+      ),
+    };
+    final more = last && !channel && (connected || canLink);
+    final action = !last
+        ? 'Next'
+        : channel || !more
+        ? 'Open Studio'
+        : connected
+        ? 'Choose private channel'
+        : 'Sign in with Telegram';
+    void finish() => m.completeOnboarding();
+    void primary() {
+      if (!last) return move(1);
+      if (!more) return finish();
+      run(
+        () => connected
+            ? chooseTelegramChannel(context, m)
+            : showTelegramSignIn(context, m),
+      );
+    }
+
+    return PopScope(
+      canPop: welcome && !working,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped) move(-1);
+      },
+      child: Scaffold(
+        body: SafeArea(
+          child: LayoutBuilder(
+            builder: (context, box) {
+              final compact = box.maxWidth < 540 || box.maxHeight < 630;
+              final height = box.maxHeight;
+              final artSize = math.min(
+                box.maxWidth * .65,
+                (height * .29).clamp(130.0, 285.0),
+              );
+              final card = Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ExcludeSemantics(
+                    child: switch (step) {
+                      _Step.welcome => ClipRRect(
+                        borderRadius: BorderRadius.circular(artSize * .14),
+                        child: Image.asset(
+                          Brand.logoAsset,
+                          fit: BoxFit.cover,
+                          width: artSize * .62,
+                          height: artSize * .62,
+                        ),
+                      ),
+                      _Step.record when ipad => SizedBox(
+                        height: artSize,
+                        width: artSize * 1.4,
+                        child: _Consoles(still: reduced),
+                      ),
+                      _ => Image.asset(
+                        'assets/guide/intro-${switch (step) {
+                          _Step.record => 'streaming',
+                          _Step.upload => 'saved_messages',
+                          _Step.clips => 'gallery',
+                          _Step.sync => 'schedule',
+                          _ => 'private',
+                        }}.png',
+                        width: artSize * .85,
+                        height: artSize * .85,
+                        fit: BoxFit.contain,
+                      ),
+                    },
+                  ),
+                  SizedBox(height: compact ? 24 : 40),
+                  Semantics(
+                    header: true,
+                    liveRegion: true,
+                    child: Text(
+                      title,
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.headlineLarge?.copyWith(
+                        fontSize: compact
+                            ? 34
+                            : welcome
+                            ? 54
+                            : 46,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -1.1,
+                        height: 1.12,
+                      ),
                     ),
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 480),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Center(
-                            child: welcome
-                                ? ClipRRect(
-                                    borderRadius: BorderRadius.circular(22),
-                                    child: Image.asset(
-                                      Brand.logoAsset,
-                                      width: 88,
-                                      height: 88,
-                                    ),
-                                  )
-                                : Icon(
-                                    Icons.video_library_outlined,
-                                    size: 64,
-                                    color: theme.colorScheme.primary,
-                                  ),
-                          ),
-                          const SizedBox(height: 32),
-                          Semantics(
-                            header: true,
-                            child: Text(
-                              welcome
-                                  ? 'Welcome to ${Brand.name}'
-                                  : 'Your recordings',
-                              textAlign: TextAlign.center,
-                              style: theme.textTheme.headlineLarge?.copyWith(
-                                fontSize: small ? 32 : 40,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: -.8,
+                  ),
+                  if (description.isNotEmpty) ...[
+                    SizedBox(height: compact ? 16 : 24),
+                    Text(
+                      description,
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.bodyLarge?.copyWith(
+                        fontSize: compact ? 18 : 23,
+                        height: 1.43,
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                  if (last && channel) ...[
+                    const SizedBox(height: 24),
+                    SwitchListTile.adaptive(
+                      title: const Text('Upload automatically'),
+                      subtitle: Text(m.workspace!.name),
+                      value: m.workspace!.autoShare,
+                      onChanged: working
+                          ? null
+                          : (value) => run(
+                              () => m.saveWorkspace(
+                                m.workspace!.copyWith(autoShare: value),
                               ),
                             ),
-                          ),
-                          const SizedBox(height: 18),
-                          Text(
-                            welcome
-                                ? ipad
-                                      ? 'Connect a capture card to record your console on this iPad.'
-                                      : 'Record a game or your whole screen. Choose what to capture when you’re ready.'
-                                : ipad
-                                ? 'Videos are saved on this iPad. You can also share them with friends.'
-                                : 'Videos are saved on this PC. You can also share them with friends.',
-                            textAlign: TextAlign.center,
-                            style: copy,
-                          ),
-                          const SizedBox(height: 40),
-                          if (welcome) ...[
-                            if (signIn) ...[
-                              FilledButton.icon(
-                                style: primary,
-                                onPressed: working
+                    ),
+                  ],
+                  if (failure != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 18),
+                      child: Text(
+                        failure!,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: theme.colorScheme.error),
+                      ),
+                    ),
+                ],
+              );
+              return GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onHorizontalDragEnd: (event) {
+                  final v = event.primaryVelocity ?? 0;
+                  if (v.abs() > 250) move(v < 0 ? 1 : -1);
+                },
+                child: SingleChildScrollView(
+                  key: PageStorageKey(step),
+                  padding: EdgeInsets.symmetric(horizontal: compact ? 22 : 44),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth: 560,
+                        minHeight: height,
+                      ),
+                      child: IntrinsicHeight(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            SizedBox(
+                              height: compact ? 58 : 80,
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: welcome
                                     ? null
-                                    : () => run(() async {
-                                        await showTelegramSignIn(
-                                          context,
-                                          widget.model,
-                                        );
-                                        if (mounted &&
-                                            widget
-                                                    .model
-                                                    .connections
-                                                    ?.telegram
-                                                    ?.ready ==
-                                                true) {
-                                          go(next);
-                                        }
-                                      }),
-                                icon: const Icon(Icons.send_rounded),
-                                label: const Text('Sign in with Telegram'),
+                                    : IconButton(
+                                        tooltip: 'Back',
+                                        icon: const Icon(
+                                          Icons.arrow_back_ios_new_rounded,
+                                        ),
+                                        onPressed: working
+                                            ? null
+                                            : () => move(-1),
+                                      ),
                               ),
-                              const SizedBox(height: 12),
-                              TextButton(
-                                onPressed: working ? null : () => go(next),
-                                child: const Text('Continue without Telegram'),
+                            ),
+                            Expanded(
+                              child: Center(
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 16,
+                                  ),
+                                  child: TweenAnimationBuilder<double>(
+                                    key: ValueKey(step),
+                                    duration: Duration(
+                                      milliseconds: reduced ? 0 : 390,
+                                    ),
+                                    curve: Curves.easeOutCubic,
+                                    tween: Tween(begin: 0, end: 1),
+                                    builder: (_, v, child) => Opacity(
+                                      opacity: v,
+                                      child: Transform.translate(
+                                        offset: Offset(
+                                          0,
+                                          (1 - v) * (forward ? 18 : -18),
+                                        ),
+                                        child: child,
+                                      ),
+                                    ),
+                                    child: card,
+                                  ),
+                                ),
                               ),
-                              const SizedBox(height: 24),
-                              Text(
-                                'Sign in to share videos in a private channel. Shared videos show your Telegram first name unless you change it in Settings.',
-                                style: hint,
+                            ),
+                            SizedBox(height: compact ? 16 : 32),
+                            if (!welcome)
+                              Semantics(
+                                label: 'Step ${step.index} of 5',
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    for (
+                                      int i = 1;
+                                      i < _Step.values.length;
+                                      i++
+                                    )
+                                      AnimatedContainer(
+                                        duration: Duration(
+                                          milliseconds: reduced ? 0 : 250,
+                                        ),
+                                        curve: Curves.easeOut,
+                                        margin: const EdgeInsets.symmetric(
+                                          horizontal: 4,
+                                        ),
+                                        height: 8,
+                                        width: step.index == i ? 26 : 8,
+                                        decoration: BoxDecoration(
+                                          borderRadius: BorderRadius.circular(
+                                            8,
+                                          ),
+                                          color: step.index == i
+                                              ? const Color(0xff0a84ff)
+                                              : theme.colorScheme.onSurface
+                                                    .withValues(alpha: .22),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            SizedBox(height: compact ? 22 : 34),
+                            FilledButton(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: const Color(0xff086edc),
+                                foregroundColor: Colors.white,
+                                minimumSize: Size(0, compact ? 58 : 72),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 24,
+                                  vertical: 16,
+                                ),
+                                textStyle: theme.textTheme.labelLarge?.copyWith(
+                                  fontSize: compact ? 19 : 23,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(22),
+                                ),
+                              ),
+                              onPressed: working ? null : primary,
+                              child: Text(
+                                working ? 'Please wait…' : action,
                                 textAlign: TextAlign.center,
                               ),
-                            ] else ...[
-                              if (connected) ...[
-                                Text(
-                                  'Telegram connected · ${widget.model.creatorName}',
-                                  textAlign: TextAlign.center,
-                                  style: hint,
-                                ),
-                                const SizedBox(height: 20),
-                              ],
-                              FilledButton(
-                                style: primary,
-                                onPressed: working ? null : () => go(next),
-                                child: const Text('Continue'),
-                              ),
-                            ],
-                          ] else ...[
-                            if (connected) ...[
-                              OutlinedButton.icon(
-                                onPressed: working
-                                    ? null
-                                    : () => run(() async {
-                                        await Navigator.of(context).push(
-                                          MaterialPageRoute<void>(
-                                            builder: (_) => ConnectionsPage(
-                                              model: widget.model,
-                                              sharingOnly: true,
-                                            ),
-                                          ),
-                                        );
-                                      }),
-                                icon: const Icon(Icons.send_rounded),
-                                label: const Text(
-                                  'Choose a private Telegram channel',
+                            ),
+                            if (more) ...[
+                              const SizedBox(height: 12),
+                              TextButton(
+                                onPressed: working ? null : finish,
+                                child: const Text(
+                                  'Set up later',
+                                  style: TextStyle(fontSize: 18),
                                 ),
                               ),
-                              const SizedBox(height: 16),
                             ],
-                            OutlinedButton.icon(
-                              onPressed: working
-                                  ? null
-                                  : () => run(widget.chooseSharing),
-                              icon: const Icon(Icons.folder_shared_outlined),
-                              label: const Text('Choose a shared folder'),
-                            ),
-                            const SizedBox(height: 20),
-                            Text(
-                              workspace?.autoShare == true
-                                  ? 'Automatic sharing is enabled for ${workspace!.name}.'
-                                  : 'Automatic sharing is off. You can enable it in Settings.',
-                              textAlign: TextAlign.center,
-                              style: hint,
-                            ),
-                            const SizedBox(height: 40),
-                            FilledButton(
-                              style: primary,
-                              onPressed: working
-                                  ? null
-                                  : () => run(() async {
-                                      widget.model.completeOnboarding();
-                                    }),
-                              child: const Text('Open your studio'),
-                            ),
-                            const SizedBox(height: 12),
-                            TextButton(
-                              onPressed: working
-                                  ? null
-                                  : () =>
-                                        go(ipad ? _Step.guide : _Step.welcome),
-                              child: const Text('Back'),
+                            SizedBox(
+                              height: compact
+                                  ? 26
+                                  : more
+                                  ? 32
+                                  : 68,
                             ),
                           ],
-                          if (failure != null) ...[
-                            const SizedBox(height: 20),
-                            Text(
-                              failure!,
-                              textAlign: TextAlign.center,
-                              style: TextStyle(color: theme.colorScheme.error),
-                            ),
-                          ],
-                        ],
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-            ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// These slots in the guide's two transparent turntables are Switch 2,
+// Series X, PS5 and Series S respectively. Never load the Switch 1 strip.
+class _Consoles extends StatefulWidget {
+  const _Consoles({required this.still});
+  final bool still;
+  @override
+  State<_Consoles> createState() => _ConsoleState();
+}
+
+class _ConsoleState extends State<_Consoles>
+    with SingleTickerProviderStateMixin {
+  static const models = [
+    ('family', 0),
+    ('family', 2),
+    ('family', 1),
+    ('Xbox', 1),
+  ];
+  late final controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 19200),
+  );
+  @override
+  void didUpdateWidget(_Consoles old) {
+    super.didUpdateWidget(old);
+    if (old.still != widget.still) animate();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    animate();
+  }
+
+  void animate() {
+    if (widget.still) {
+      controller.stop();
+      controller.value = 0;
+    } else {
+      controller.repeat();
+    }
+  }
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    const width = 896 / 3;
+    return FittedBox(
+      child: SizedBox(
+        width: width - 2,
+        height: 310,
+        child: Stack(
+          children: [
+            for (final (index, (film, slot)) in models.indexed)
+              if (!widget.still || index == 0)
+                AnimatedBuilder(
+                  animation: controller,
+                  child: ClipRect(
+                    child: SizedBox(
+                      width: width - 2,
+                      height: 310,
+                      child: Stack(
+                        children: [
+                          Positioned(
+                            left: -width * slot - 1,
+                            top: -97,
+                            width: 896,
+                            height: 504,
+                            child: Image.asset(
+                              'assets/guide/$film${widget.still ? '-still' : ''}.webp',
+                              filterQuality: FilterQuality.medium,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  builder: (context, child) {
+                    final position = (controller.value * 4 - index + 4) % 4;
+                    final t = Curves.easeInOutCubic.transform(
+                      ((position - .87) / .13).clamp(0, 1),
+                    );
+                    final incoming = position >= 3;
+                    if (position > 1 && position < 3.87) {
+                      return const SizedBox.shrink();
+                    }
+                    final fraction = incoming
+                        ? Curves.easeInOutCubic.transform(
+                            ((position - 3.87) / .13).clamp(0, 1),
+                          )
+                        : 1 - t;
+                    return Opacity(
+                      opacity: fraction,
+                      child: Transform.translate(
+                        offset: Offset(
+                          (1 - fraction) * (incoming ? 130 : -130),
+                          0,
+                        ),
+                        child: Transform.scale(
+                          scale: .84 + .16 * fraction,
+                          child: child,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+          ],
+        ),
+      ),
     );
   }
 }

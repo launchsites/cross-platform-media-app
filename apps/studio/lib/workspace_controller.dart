@@ -112,7 +112,9 @@ class WorkspaceController extends ChangeNotifier {
   telegramVideoInspectorFactory;
   final int maximumPendingTransfers;
   final RecordingEngine Function(Directory)? recordingEngineFactory;
+  final PresentAccess presentAccess;
   WorkspaceController({
+    this.presentAccess = const PresentAccess(),
     this.ffmpegExecutable,
     this.ffprobeExecutable,
     this.applicationDirectory,

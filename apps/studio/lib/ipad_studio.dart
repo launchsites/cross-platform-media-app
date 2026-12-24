@@ -300,12 +300,13 @@ class _IpadRecordPageState extends State<_IpadRecordPage> {
   Timer? _previewTimer;
   bool _showPreview = false;
 
-  void _setup() {
+  void _setup({bool guide = false}) {
     if (_showPreview) _togglePreview();
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         fullscreenDialog: true,
         builder: (c) => CaptureGuide(
+          startAtPermissions: !guide,
           model: widget.model,
           onClose: () => Navigator.of(c).pop(),
           onFinish: () => Navigator.of(c).pop(),
@@ -624,7 +625,16 @@ class _IpadRecordPageState extends State<_IpadRecordPage> {
                               textAlign: TextAlign.center,
                             ),
                           ),
-                          if (!awaitingEquipment) ...[
+                          if (awaitingEquipment) ...[
+                            const SizedBox(height: 16),
+                            TextButton.icon(
+                              onPressed: controlsLocked
+                                  ? null
+                                  : () => _setup(guide: true),
+                              icon: const Icon(Icons.help_outline_rounded),
+                              label: const Text('Help me connect'),
+                            ),
+                          ] else ...[
                             const SizedBox(height: 22),
                             signalStatus,
                           ],

@@ -45,20 +45,16 @@ void main() {
   ) async {
     final model = WorkspaceController()..loading = false;
     addTearDown(model.dispose);
-    await tester.pumpWidget(
-      MaterialApp(
-        home: OnboardingPage(model: model, chooseSharing: () async {}),
-      ),
-    );
+    await tester.pumpWidget(MaterialApp(home: OnboardingPage(model: model)));
     expect(find.byType(TextField), findsNothing);
-    await tester.tap(find.text('Continue'));
+    await tester.tap(find.text('Next'));
     await tester.pumpAndSettle();
-    expect(find.text('Your recordings'), findsOneWidget);
+    expect(find.text('Record your gameplay'), findsOneWidget);
     expect(find.text('Connect your equipment'), findsNothing);
-    await tester.ensureVisible(find.text('Back'));
-    await tester.tap(find.text('Back'));
+    await tester.ensureVisible(find.byTooltip('Back'));
+    await tester.tap(find.byTooltip('Back'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('game or your whole screen'), findsOneWidget);
+    expect(find.textContaining('Welcome to'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

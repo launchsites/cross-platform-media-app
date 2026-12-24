@@ -113,7 +113,7 @@ void main() {
   );
 
   testWidgets(
-    'iPad onboarding chooses 1080p60 directly and Settings allows manual 30 fps',
+    'iPad Record setup chooses 1080p60 directly and Settings allows manual 30 fps',
     (tester) async {
       tester.view.physicalSize = const Size(1024, 910);
       tester.view.devicePixelRatio = 1;
@@ -149,14 +149,23 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      await tap(find.text('Continue'));
-      await tap(find.text('Already plugged in'));
+      expect(find.text('Welcome to Studio'), findsOneWidget);
+      await tester.tap(find.text('Next'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 450));
+      expect(find.text('Record your gameplay'), findsOneWidget);
+      expect(find.text('Already plugged in'), findsNothing);
+      for (var i = 0; i < 4; i++) {
+        await tap(find.text('Next'));
+      }
+      await tap(find.text('Open Studio'));
+      expect(find.text('Help me connect'), findsOneWidget);
+      await tap(find.text('Set up capture card'));
       await tap(find.text('Allow camera and microphone'));
       expect(find.text('Choose capture format'), findsNothing);
       expect(model.fps, 60);
       expect(find.text('1920 × 1080 · 60 FPS'), findsOneWidget);
-      await tap(find.text('Continue'));
-      await tap(find.text('Open your studio'));
+      await tap(find.text('Looks good'));
 
       await tap(find.text('Settings'));
       final settingsList = find

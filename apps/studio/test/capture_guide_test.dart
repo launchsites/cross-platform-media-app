@@ -59,7 +59,11 @@ class _Controller extends WorkspaceController {
 
 void main() {
   late _Controller model;
-  Future<void> mount(WidgetTester t, {bool reduced = false}) async {
+  Future<void> mount(
+    WidgetTester t, {
+    bool reduced = false,
+    bool permissions = false,
+  }) async {
     model = _Controller();
     addTearDown(model.dispose);
     addTearDown(model.engine.changes.close);
@@ -83,7 +87,7 @@ void main() {
             model: model,
             onClose: () {},
             onFinish: () {},
-            onSkip: () {},
+            startAtPermissions: permissions,
           ),
         ),
       ),
@@ -99,11 +103,24 @@ void main() {
     expect(t.takeException(), isNull);
   }
 
+  testWidgets('Permissions shortcut allows cable help without prompting', (
+    t,
+  ) async {
+    await mount(t, permissions: true);
+    expect(find.text('Allow camera and microphone'), findsOneWidget);
+    await tap(t, 'Check the cables');
+    expect(find.text('What are you playing on?'), findsOneWidget);
+    expect(model.requests, 0);
+    await t.tap(find.byTooltip('Back'));
+    await t.pumpAndSettle();
+    expect(find.text('Allow camera and microphone'), findsOneWidget);
+    expect(model.requests, 0);
+  });
+
   testWidgets(
     'USB discovery follows hotplug and never asks for a model or permissions',
     (t) async {
       await mount(t);
-      await tap(t, 'Show me how');
       await tap(t, 'Nintendo');
       await tap(t, 'Nintendo Switch');
       await tap(t, 'Regular');
@@ -161,12 +178,7 @@ void main() {
   );
   testWidgets('Switch Lite avoids unsupported wiring', (t) async {
     await mount(t);
-    for (final title in [
-      'Show me how',
-      'Nintendo',
-      'Nintendo Switch',
-      'Lite',
-    ]) {
+    for (final title in ['Nintendo', 'Nintendo Switch', 'Lite']) {
       await tap(t, title);
     }
     expect(find.text('Switch Lite has no TV output'), findsOneWidget);
@@ -183,7 +195,6 @@ void main() {
     testWidgets('Large text and reduced motion for ${pair.key}', (t) async {
       await mount(t, reduced: true);
       for (final title in [
-        'Show me how',
         pair.key,
         if (pair.value.isNotEmpty) pair.value,
         if (pair.key == 'PlayStation') 'Pro',
@@ -210,7 +221,6 @@ void main() {
       t,
     ) async {
       await mount(t);
-      await tap(t, 'Show me how');
       await tap(t, pair.key);
       expect(find.text('Earlier PlayStations'), findsNothing);
       expect(find.text('PS3'), findsNothing);
@@ -257,7 +267,7 @@ void main() {
       t,
     ) async {
       await mount(t);
-      for (final title in ['Show me how', family, generation, variant]) {
+      for (final title in [family, generation, variant]) {
         await tap(t, title);
       }
       expect(find.textContaining('Your $name'), findsOneWidget);
@@ -274,7 +284,6 @@ void main() {
     'Large text stacks the console cards and the image selects the right model',
     (t) async {
       await mount(t, reduced: true);
-      await tap(t, 'Show me how');
       await tap(t, 'Nintendo');
       final first = find.byKey(const ValueKey('console-card-switch2'));
       final second = find.byKey(const ValueKey('console-card-switch'));
@@ -301,7 +310,7 @@ void main() {
     model.engine.cards = [card('UGREEN 25773')];
     model.engine.changes.add(const EngineEvent('sourcesChanged'));
     await t.pumpAndSettle();
-    for (final item in ['Show me how', 'Nintendo', 'Nintendo Switch', 'OLED']) {
+    for (final item in ['Nintendo', 'Nintendo Switch', 'OLED']) {
       await tap(t, item);
     }
     final art = t.widgetList<ConsoleFilm>(find.byType(ConsoleFilm));
@@ -319,8 +328,7 @@ void main() {
   testWidgets('Switch 2 has one loop per choice and cable step', (t) async {
     await mount(t);
     for (final (label, film) in [
-      ('', 'intro'),
-      ('Show me how', 'family'),
+      ('', 'family'),
       ('Nintendo', 'Nintendo'),
       ('Nintendo Switch 2', 'kit'),
       ('I have everything', 'usb'),

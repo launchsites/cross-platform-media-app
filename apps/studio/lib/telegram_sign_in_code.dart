@@ -16,6 +16,7 @@ class TelegramSignInCode extends StatelessWidget {
       ),
     );
     return Semantics(
+      container: true,
       image: true,
       label: 'Telegram sign-in QR code',
       child: ConstrainedBox(

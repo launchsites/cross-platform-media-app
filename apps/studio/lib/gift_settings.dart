@@ -61,10 +61,11 @@ extension _GiftSettings on _WorkspaceShellState {
       _wake?.cancel();
       _wake = Timer(wait, () {
         _wakeAt = null;
-        if (mounted) _schedulePresent();
+        if (mounted) _refreshPresent();
       });
       return;
     }
+    if (m.needsPresentCode(DateTime.now())) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted ||
           m.giftWorking ||

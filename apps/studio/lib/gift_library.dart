@@ -10,7 +10,60 @@ class ChannelGift {
   bool due(DateTime now) => !now.isBefore(unlock);
 }
 
+/// Optional surprise prompt. The media itself stays accessible to channel members.
+class PresentAccess {
+  const PresentAccess({
+    this.reference = const String.fromEnvironment('STUDIO_PRESENT'),
+    this.check = const String.fromEnvironment('STUDIO_PRESENT_CHECK'),
+  });
+  final String reference, check;
+  bool get enabled => reference.length == 64 && check.length == 64;
+  static String digest(String text) =>
+      sha256.convert(utf8.encode(text)).toString();
+  bool matches(ChannelGift gift) =>
+      enabled &&
+      digest('${gift.file.sha256}|${gift.file.key}|${gift.tag.year}') ==
+          reference;
+  bool accepts(String code) => enabled && digest('$reference|$code') == check;
+}
+
 extension GiftLibrary on WorkspaceController {
+  String get _armedKey => workspaceSettingKey(
+    'pendingPresent',
+    jsonEncode([
+      workspace?.id,
+      workspace?.storageDestinationId,
+      presentAccess.reference,
+    ]),
+  );
+
+  void retryPresentProfile() => _ensureTelegramProfile();
+
+  // Cover the workspace during startup while Telegram resolves the recipient.
+  bool awaitingPresentProfile(DateTime now) {
+    if (!presentAccess.enabled || _giftProfile != null || workspace == null) {
+      return false;
+    }
+    final year = database?.readSetting(_armedKey);
+    return year is int && !now.isBefore(DateTime(year, 12, 25, 6));
+  }
+
+  bool needsPresentCode(DateTime now) {
+    if (!presentAccess.enabled || giftOpened) return false;
+    final gift = preparedGift;
+    return gift != null &&
+        presentAccess.matches(gift) &&
+        gift.due(now) &&
+        database!.readSetting('unlocked.$_giftKey') != presentAccess.reference;
+  }
+
+  bool unlockPresent(String code, DateTime now) {
+    if (!needsPresentCode(now) || !presentAccess.accepts(code)) return false;
+    database!.writeSetting('unlocked.$_giftKey', presentAccess.reference);
+    notifyListeners();
+    return true;
+  }
+
   bool get giftWorking => _giftWorking;
   bool get giftIdle =>
       !_shuttingDown &&
@@ -112,6 +165,9 @@ extension GiftLibrary on WorkspaceController {
         'file': gift.file.toJson(),
         'relative': relative,
       });
+      if (presentAccess.matches(gift) && !giftOpened) {
+        database!.writeSetting(_armedKey, gift.tag.year);
+      }
     } finally {
       _setGiftWorking(false);
     }
@@ -125,10 +181,12 @@ extension GiftLibrary on WorkspaceController {
     DateTime Function()? clock,
   }) async {
     final gift = preparedGift;
+    final now = (clock ?? DateTime.now)();
+    if (needsPresentCode(now)) return;
     if (gift == null ||
         !giftIdle ||
         giftWorking ||
-        (!preview && (giftOpened || !gift.due((clock ?? DateTime.now)())))) {
+        (!preview && (giftOpened || !gift.due(now)))) {
       return;
     }
     final generation = _profileGeneration;
@@ -151,12 +209,21 @@ extension GiftLibrary on WorkspaceController {
             p.join(support.path, relative),
             gift.file,
           )) {
-        if (current()) database!.writeSetting(key, null);
+        if (current()) {
+          database!.writeSetting(key, null);
+          if (presentAccess.matches(gift)) {
+            database!.writeSetting(_armedKey, null);
+          }
+        }
         throw StateError('Download your present again in Settings.');
       }
       if (!current() || !giftIdle) return;
       final watched = await present(p.join(support.path, relative), gift.name);
       if (watched && !preview && current()) {
+        if (presentAccess.matches(gift)) {
+          database!.writeSetting('onboardingComplete', false);
+          database!.writeSetting(_armedKey, null);
+        }
         database!.writeSetting('opened.$key', gift.file.sha256);
       }
     } finally {

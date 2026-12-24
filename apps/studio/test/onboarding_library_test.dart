@@ -266,17 +266,22 @@ void main() {
         await mount(tester, harness.model);
         expect(find.textContaining('Welcome to'), findsOneWidget);
         expect(find.byType(TextField), findsNothing);
-        await tester.ensureVisible(find.text('Continue'));
-        await tester.tap(find.text('Continue'));
-        await tester.pumpAndSettle();
-        expect(find.text('Connect your equipment'), findsNothing);
-        expect(find.text('Your recordings'), findsOneWidget);
-        expect(
-          find.text('Automatic sharing is off. You can enable it in Settings.'),
-          findsOneWidget,
-        );
-        await tester.ensureVisible(find.text('Open your studio'));
-        await tester.tap(find.text('Open your studio'));
+        for (final title in [
+          'Record your gameplay',
+          'One shared library',
+          'Save the best bits',
+          'Every angle, in sync',
+          'Ready to record',
+        ]) {
+          await tester.ensureVisible(find.text('Next'));
+          await tester.tap(find.text('Next'));
+          await tester.pumpAndSettle();
+          expect(find.text(title), findsOneWidget);
+          expect(find.text('Already plugged in'), findsNothing);
+          expect(find.text('Connect your equipment'), findsNothing);
+        }
+        await tester.ensureVisible(find.text('Open Studio'));
+        await tester.tap(find.text('Open Studio'));
         await tester.pumpAndSettle();
         expect(harness.model.onboardingRequired, isFalse);
         expect(harness.model.database!.readSetting('creatorName'), isNull);

@@ -28,6 +28,38 @@ Future<void> showTelegramSignIn(
   }
 }
 
+/// Pick a private channel without changing anything on cancellation.
+Future<void> chooseTelegramChannel(
+  BuildContext context,
+  WorkspaceController model,
+) async {
+  final account = model.connections?.telegram;
+  if (account == null || !account.ready) {
+    throw StateError('Connect your Telegram account first.');
+  }
+  final workspace = model.workspace?.id;
+  final destinations = await account.listPrivateDestinations();
+  if (!context.mounted) return;
+  void requireSameSession() {
+    if (!identical(account, model.connections?.telegram) ||
+        !account.ready ||
+        model.workspace?.id != workspace) {
+      throw StateError(
+        'Your account or workspace changed. Choose a channel again.',
+      );
+    }
+  }
+
+  requireSameSession();
+  final selected = await showDialog<TelegramDestination>(
+    context: context,
+    builder: (context) => PrivateChannelPicker(destinations: destinations),
+  );
+  if (!context.mounted || selected == null) return;
+  requireSameSession();
+  await model.selectTelegramDestination(selected);
+}
+
 /// User-facing account consent and authentication, outside ordinary recording.
 class ConnectionsPage extends StatefulWidget {
   const ConnectionsPage({
@@ -242,11 +274,12 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
         ),
       ),
       body: Align(
-        alignment: Alignment.topCenter,
+        alignment: widget.sharingOnly ? Alignment.center : Alignment.topCenter,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 680),
+          constraints: BoxConstraints(maxWidth: widget.sharingOnly ? 552 : 680),
           child: ListView(
-            padding: const EdgeInsets.all(24),
+            shrinkWrap: widget.sharingOnly,
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 36),
             children: [
               if (error != null)
                 Padding(
@@ -258,57 +291,72 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
                     ),
                   ),
                 ),
-              if (!widget.streamsOnly) ...[
-                if (!widget._telegramOnly) ...[
-                  if (!widget.sharingOnly)
-                    Text(
-                      'Telegram sharing',
-                      style: Theme.of(context).textTheme.titleLarge,
+              if (!widget.streamsOnly)
+                Material(
+                  color: Theme.of(context).colorScheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(28),
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: MediaQuery.sizeOf(context).width < 450
+                          ? 20
+                          : 36,
+                      vertical: 36,
                     ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    'Choose a private channel for your recordings. You can turn on automatic uploads in Uploads and sharing.',
-                  ),
-                  const SizedBox(height: 16),
-                ],
-                if (connections == null)
-                  const Text('Finish opening the workspace first.')
-                else if (!connections.telegramConfigured) ...[
-                  _unavailable(
-                    'Telegram sharing is unavailable in this build. Local recording and workspace folders remain available.',
-                  ),
-                  const Align(
-                    alignment: Alignment.centerLeft,
-                    child: FilledButton(
-                      onPressed: null,
-                      child: Text('Connect Telegram'),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (connections == null)
+                          const Text('Finish opening the workspace first.')
+                        else if (!connections.telegramConfigured) ...[
+                          _unavailable(
+                            'Telegram sharing is unavailable in this build. Local recording and workspace folders remain available.',
+                          ),
+                          const SizedBox(height: 20),
+                          FilledButton(
+                            style: _primary,
+                            onPressed: null,
+                            child: const Text('Connect Telegram'),
+                          ),
+                        ] else if (connections.telegramConnecting) ...[
+                          const Text(
+                            'Connecting to Telegram…',
+                            textAlign: TextAlign.center,
+                          ),
+                          const SizedBox(height: 20),
+                          TextButton(
+                            onPressed: () => _cancelSignIn(connections),
+                            child: const Text('Cancel Telegram sign-in'),
+                          ),
+                        ] else if (connections.telegram == null) ...[
+                          ..._intro(
+                            Icons.send_rounded,
+                            'Share with friends',
+                            'Sign in to share recordings with friends in a private channel.',
+                          ),
+                          FilledButton(
+                            style: _primary,
+                            onPressed: busy
+                                ? null
+                                : () {
+                                    _phoneSignIn = false;
+                                    _qrFailed = false;
+                                    unawaited(run(connections.connectTelegram));
+                                  },
+                            child: const Text('Connect Telegram'),
+                          ),
+                        ] else
+                          ..._telegram(connections.telegram!),
+                        if (connections?.telegramError != null) ...[
+                          const SizedBox(height: 16),
+                          Text(
+                            connections!.telegramError!,
+                            textAlign: TextAlign.center,
+                          ),
+                        ],
+                      ],
                     ),
                   ),
-                ] else if (connections.telegramConnecting) ...[
-                  const Text('Connecting to Telegram…'),
-                  TextButton(
-                    onPressed: () => _cancelSignIn(connections),
-                    child: const Text('Cancel Telegram sign-in'),
-                  ),
-                ] else if (connections.telegram == null)
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: FilledButton(
-                      onPressed: busy
-                          ? null
-                          : () {
-                              _phoneSignIn = false;
-                              _qrFailed = false;
-                              unawaited(run(connections.connectTelegram));
-                            },
-                      child: const Text('Connect Telegram'),
-                    ),
-                  )
-                else
-                  ..._telegram(connections.telegram!),
-                if (connections?.telegramError != null)
-                  Text(connections!.telegramError!),
-              ],
+                ),
               if (!widget.sharingOnly) ...[
                 if (!widget.streamsOnly) ...[
                   const SizedBox(height: 32),
@@ -342,83 +390,110 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
     );
   }
 
+  ButtonStyle get _primary => FilledButton.styleFrom(
+    minimumSize: const Size(0, 56),
+    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+    textStyle: Theme.of(context).textTheme.titleMedium,
+  );
+
+  List<Widget> _intro(IconData icon, String title, String message) {
+    final theme = Theme.of(context);
+    return [
+      Icon(icon, color: theme.colorScheme.primary, size: 56),
+      const SizedBox(height: 20),
+      Text(
+        title,
+        textAlign: TextAlign.center,
+        style: theme.textTheme.headlineSmall?.copyWith(
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+      const SizedBox(height: 16),
+      Text(
+        message,
+        textAlign: TextAlign.center,
+        style: theme.textTheme.bodyLarge?.copyWith(
+          height: 1.5,
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
+      ),
+      const SizedBox(height: 28),
+    ];
+  }
+
   List<Widget> _telegram(TelegramAccount account) {
     final state = account.authorization;
     if (account.ready) {
       if (widget._telegramOnly) {
         return [const Text('Connected to your personal account.')];
       }
+      final model = widget.model;
+      final ws = model.workspace;
+      final chosen =
+          ws != null &&
+          ws.storageProviderId == 'telegram' &&
+          model.sharingConfigured(ws);
       return [
-        const Text('Connected to your personal account.'),
-        Wrap(
-          spacing: 12,
-          children: [
-            FilledButton(
-              onPressed: busy
-                  ? null
-                  : () => run(() async {
-                      final destinations = await account
-                          .listPrivateDestinations();
-                      if (!mounted) return;
-                      final selected = await showDialog<TelegramDestination>(
-                        context: context,
-                        builder: (context) => SimpleDialog(
-                          title: const Text('Choose a private channel'),
-                          children: [
-                            if (destinations.isEmpty)
-                              const Padding(
-                                padding: EdgeInsets.all(24),
-                                child: Text(
-                                  'No writable private destinations were found. Set up a private channel in Telegram, then try again.',
-                                ),
-                              ),
-                            for (final destination in destinations.where(
-                              (d) => d.canPost,
-                            ))
-                              SimpleDialogOption(
-                                onPressed: () =>
-                                    Navigator.pop(context, destination),
-                                child: Text(destination.title),
-                              ),
-                          ],
+        ..._intro(
+          Icons.check_circle_rounded,
+          'Telegram connected',
+          chosen
+              ? 'Your recordings are linked to'
+              : 'Choose a private channel for your videos. Everyone in it can watch what you share.',
+        ),
+        if (chosen) ...[
+          Text(
+            model.sharingDestination,
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.titleLarge,
+          ),
+          const SizedBox(height: 16),
+          Text(
+            ws.autoShare
+                ? 'Automatic uploads are on.'
+                : 'Turn on automatic uploads in Uploads and sharing.',
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 28),
+        ],
+        FilledButton(
+          style: _primary,
+          onPressed: busy
+              ? null
+              : () => run(() => chooseTelegramChannel(context, model)),
+          child: Text(
+            chosen ? 'Change private channel' : 'Choose private channel',
+          ),
+        ),
+        const SizedBox(height: 16),
+        TextButton(
+          onPressed: busy
+              ? null
+              : () => run(() async {
+                  final accepted = await showDialog<bool>(
+                    context: context,
+                    builder: (c) => AlertDialog(
+                      title: const Text('Disconnect Telegram?'),
+                      content: const Text(
+                        'Pending sharing will wait for you to reconnect. Local recordings and already shared files are kept.',
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(c, false),
+                          child: const Text('Keep connected'),
                         ),
-                      );
-                      if (selected != null && mounted) {
-                        await widget.model.selectTelegramDestination(selected);
-                      }
-                    }),
-              child: const Text('Choose private channel'),
-            ),
-            TextButton(
-              onPressed: busy
-                  ? null
-                  : () => run(() async {
-                      final accepted = await showDialog<bool>(
-                        context: context,
-                        builder: (c) => AlertDialog(
-                          title: const Text('Disconnect Telegram?'),
-                          content: const Text(
-                            'Pending sharing will wait for you to reconnect. Local recordings and already shared files are kept.',
-                          ),
-                          actions: [
-                            TextButton(
-                              onPressed: () => Navigator.pop(c, false),
-                              child: const Text('Keep connected'),
-                            ),
-                            FilledButton(
-                              onPressed: () => Navigator.pop(c, true),
-                              child: const Text('Disconnect'),
-                            ),
-                          ],
+                        FilledButton(
+                          onPressed: () => Navigator.pop(c, true),
+                          child: const Text('Disconnect'),
                         ),
-                      );
-                      if (accepted == true && mounted) {
-                        await widget.model.connections!.disconnectTelegram();
-                      }
-                    }),
-              child: const Text('Disconnect'),
-            ),
-          ],
+                      ],
+                    ),
+                  );
+                  if (accepted == true && mounted) {
+                    await widget.model.connections!.disconnectTelegram();
+                  }
+                }),
+          child: const Text('Disconnect Telegram'),
         ),
       ];
     }
@@ -442,6 +517,12 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
       if (showQr)
         ..._qrSignIn(state)
       else if (prompt != null) ...[
+        Text(
+          prompt,
+          textAlign: TextAlign.center,
+          style: Theme.of(context).textTheme.titleLarge,
+        ),
+        const SizedBox(height: 24),
         TextField(
           controller: input,
           autofocus: true,
@@ -453,19 +534,19 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
           autocorrect: false,
           enableSuggestions: false,
           decoration: InputDecoration(
-            labelText: prompt,
+            counterText: '',
+            helperMaxLines: 4,
             helperText: state.stage == TelegramAuthorizationStage.password
                 ? state.passwordHint
                 : state.emailPattern,
           ),
           onSubmitted: (_) => busy ? null : run(() => _submit(account)),
         ),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: FilledButton(
-            onPressed: busy ? null : () => run(() => _submit(account)),
-            child: const Text('Continue'),
-          ),
+        const SizedBox(height: 24),
+        FilledButton(
+          style: _primary,
+          onPressed: busy ? null : () => run(() => _submit(account)),
+          child: const Text('Continue'),
         ),
         if (state.canResend)
           TextButton(
@@ -494,6 +575,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
               : () => run(widget.model.connections!.connectTelegram),
           child: const Text('Reconnect Telegram'),
         ),
+      const SizedBox(height: 12),
       TextButton(
         onPressed: busy
             ? null
@@ -509,20 +591,20 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
     final waitingForConfirmation =
         state.stage == TelegramAuthorizationStage.otherDeviceConfirmation;
     return [
-      const SizedBox(height: 16),
-      Center(
-        child: Text(
-          'Scan with your phone',
-          style: Theme.of(context).textTheme.headlineSmall,
-        ),
+      Text(
+        'Scan with your phone',
+        textAlign: TextAlign.center,
+        style: Theme.of(
+          context,
+        ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700),
       ),
-      const SizedBox(height: 16),
-      const Text(
-        'Open Telegram on your phone. Go to Settings → Devices → Link Desktop Device.',
+      const SizedBox(height: 20),
+      Text(
+        'Open Telegram on your phone.\nSettings → Devices → Link Desktop Device',
+        style: Theme.of(context).textTheme.bodyLarge?.copyWith(height: 1.6),
         textAlign: TextAlign.center,
       ),
-      const SizedBox(height: 16),
-      const SizedBox(height: 12),
+      const SizedBox(height: 28),
       if (code != null)
         Align(
           alignment: Alignment.center,
@@ -537,12 +619,11 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
           onPressed: busy ? null : _retryQr,
           child: const Text('Try QR code again'),
         ),
-      Align(
-        alignment: Alignment.center,
-        child: TextButton(
-          onPressed: busy ? null : _usePhoneNumber,
-          child: const Text('Use phone number instead'),
-        ),
+      const SizedBox(height: 28),
+      OutlinedButton(
+        style: OutlinedButton.styleFrom(minimumSize: const Size(0, 52)),
+        onPressed: busy ? null : _usePhoneNumber,
+        child: const Text('Use phone number instead'),
       ),
     ];
   }
@@ -782,4 +863,87 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
       ),
     ],
   );
+}
+
+/// Only offer private destinations in which this account can post.
+class PrivateChannelPicker extends StatelessWidget {
+  const PrivateChannelPicker({super.key, required this.destinations});
+  final List<TelegramDestination> destinations;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final channels = destinations.where((d) => d.canPost).toList();
+    return Dialog(
+      insetPadding: const EdgeInsets.all(20),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 496),
+        child: ListView.separated(
+          shrinkWrap: true,
+          padding: const EdgeInsets.symmetric(vertical: 26, horizontal: 20),
+          itemCount: channels.length + 2,
+          separatorBuilder: (_, _) => const SizedBox(height: 12),
+          itemBuilder: (context, index) {
+            if (index == 0) {
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(8, 4, 8, 12),
+                child: Column(
+                  children: [
+                    Text(
+                      channels.isEmpty
+                          ? 'No channels available'
+                          : 'Choose a private channel',
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.headlineSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Text(
+                      channels.isEmpty
+                          ? 'Create a private channel in Telegram or ask an admin to let you post. Then come back and try again.'
+                          : 'Only channels where you can post are shown.',
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.bodyLarge?.copyWith(
+                        height: 1.5,
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }
+            if (index > channels.length) {
+              return TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Cancel'),
+              );
+            }
+            final channel = channels[index - 1];
+            return Material(
+              color: theme.colorScheme.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(18),
+              clipBehavior: Clip.antiAlias,
+              child: ListTile(
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 12,
+                ),
+                leading: Icon(
+                  Icons.lock_outline_rounded,
+                  color: theme.colorScheme.primary,
+                ),
+                title: Text(
+                  channel.title,
+                  style: theme.textTheme.titleMedium?.copyWith(height: 1.35),
+                ),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () => Navigator.pop(context, channel),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
 }
