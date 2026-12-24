@@ -64,6 +64,29 @@ void main() {
     },
   );
 
+  test('accept an H.264 replay without a pixel aspect ratio tag', () async {
+    final file = File(p.join(root.path, 'untagged.mp4'));
+    await _ffmpeg([
+      '-i',
+      original.path,
+      '-vf',
+      'setsar=0',
+      '-c:v',
+      'libx264',
+      '-threads',
+      '1',
+      '-c:a',
+      'copy',
+      file.path,
+    ]);
+    const tools = MediaToolchain();
+    final media = await MediaProbe(tools).inspect(file.path, fullDecode: false);
+    expect(media.video.single.raw['sample_aspect_ratio'], isNull);
+    final info = await TelegramVideoInspector(tools: tools).inspect(file.path);
+    expect(info?.width, 64);
+    expect(info?.height, 48);
+  });
+
   test(
     'fast-start proof survives metadata serialization for imports and recordings',
     () async {

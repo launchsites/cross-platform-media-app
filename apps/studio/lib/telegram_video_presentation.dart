@@ -137,7 +137,10 @@ final class TelegramVideoInspector {
           // these originals as documents until display transforms are supported.
           final sideData = video.raw['side_data_list'];
           final tags = video.raw['tags'];
-          if (video.raw['sample_aspect_ratio'] != '1:1' ||
+          // Twitch HLS remuxes often omit pixel aspect ratio entirely.
+          // Accept the default geometry but reject explicit non-square pixels.
+          final ratio = video.raw['sample_aspect_ratio'];
+          if ((ratio != null && ratio != '1:1') ||
               (sideData is List && sideData.isNotEmpty) ||
               (tags is Map &&
                   tags.containsKey('rotate') &&
