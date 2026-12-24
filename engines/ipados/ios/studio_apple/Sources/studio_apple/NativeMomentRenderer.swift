@@ -67,7 +67,7 @@ struct NativeMomentRenderer {
         try fm.createDirectory(at: stage, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: stage) }
         let silence = stage.appendingPathComponent("silence.caf")
-        try Self.writeSilence(to: silence)
+        try Self.writeSilence(to: silence, duration: lanes[0].reduce(CMTime.zero) { $0 + $1.duration })
         let blank = AVURLAsset(url: silence, options: LocalMP4Asset.options)
         var manifest: [[String: String]] = []
         for (index, lane) in lanes.enumerated() {
@@ -161,7 +161,7 @@ struct NativeMomentRenderer {
         guard position == duration else { throw failure }
     }
 
-    private static func writeSilence(to url: URL) throws {
+    private static func writeSilence(to url: URL, duration: CMTime) throws {
         guard let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2),
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48_000),
               let samples = buffer.floatChannelData else {
@@ -171,7 +171,10 @@ struct NativeMomentRenderer {
         for channel in 0..<2 { samples[channel].update(repeating: 0, count: 48_000) }
         var settings = format.settings
         settings[AVLinearPCMIsNonInterleaved] = false
-        try AVAudioFile(forWriting: url, settings: settings).write(from: buffer)
+        let file = try AVAudioFile(forWriting: url, settings: settings)
+        for _ in 0..<min(30, Int(ceil(duration.seconds))) {
+            try file.write(from: buffer)
+        }
     }
 
     private func renderLane(_ lane: [Slice], silence: AVURLAsset, output: URL) async throws {
@@ -187,6 +190,7 @@ struct NativeMomentRenderer {
         var frameRate = 30
         let canvas = CGSize(width: 1920, height: 1080)
         var hasPicture = false
+        var hasAudio = false
         for slice in lane {
             try Task.checkCancellation()
             let end = cursor + slice.duration
@@ -234,6 +238,7 @@ struct NativeMomentRenderer {
                     let overlap = CMTimeRangeGetIntersection(range, otherRange: try await audio.load(.timeRange))
                     if overlap.isValid && !overlap.isEmpty {
                         try sound.insertTimeRange(overlap, of: audio, at: cursor + (overlap.start - start))
+                        hasAudio = true
                     }
                 }
             }
@@ -245,9 +250,21 @@ struct NativeMomentRenderer {
         guard let bed = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
             throw CaptureFailure.unavailable("Couldn’t prepare the audio timeline.")
         }
-        let one = CMTimeRange(start: .zero, duration: CMTime(value: 1, timescale: 1))
-        try bed.insertTimeRange(one, of: silentTrack, at: .zero)
-        bed.scaleTimeRange(one, toDuration: cursor)
+        // Reuse unscaled samples. Time stretching a short silent track can
+        // leave the audio render shorter than a long or mostly empty lane.
+        let block = try await silentTrack.load(.timeRange)
+        guard block.duration.isNumeric, block.duration >= CMTime(value: 1, timescale: 2) else {
+            throw CaptureFailure.unavailable("Couldn’t prepare silent audio.")
+        }
+        var position = CMTime.zero
+        while position < cursor {
+            try Task.checkCancellation()
+            let length = min(block.duration, cursor - position)
+            try bed.insertTimeRange(CMTimeRange(start: block.start, duration: length),
+                                    of: silentTrack, at: position)
+            position = position + length
+        }
+        if !hasAudio { composition.removeTrack(sound) }
         if video.timeRange.end < cursor {
             video.insertEmptyTimeRange(CMTimeRange(start: video.timeRange.end, end: cursor))
         }
@@ -260,11 +277,12 @@ struct NativeMomentRenderer {
             throw CaptureFailure.unavailable("This device cannot export the selected clips.")
         }
         let mix = AVMutableAudioMix()
-        mix.inputParameters = [sound, bed].map { track in
+        mix.inputParameters = (hasAudio ? [sound, bed] : [bed]).map { track in
             let input = AVMutableAudioMixInputParameters(track: track)
             input.setVolume(1, at: .zero)
             return input
         }
+        writer.timeRange = CMTimeRange(start: .zero, duration: cursor)
         writer.audioMix = mix
         writer.videoComposition = plan
         writer.outputURL = output
@@ -275,10 +293,16 @@ struct NativeMomentRenderer {
             throw writer.error ?? CaptureFailure.unavailable("The clips couldn’t be saved.")
         }
         let check = try LocalMP4Asset.open(output)
-        guard let picture = try await check.loadTracks(withMediaType: .video).first,
-              let audio = try await check.loadTracks(withMediaType: .audio).first,
-              abs(try await picture.load(.timeRange).duration.seconds - cursor.seconds) < 0.06,
-              abs(try await audio.load(.timeRange).duration.seconds - cursor.seconds) < 0.06 else {
+        let picture = try await check.loadTracks(withMediaType: .video).first?.load(.timeRange)
+        let audio = try await check.loadTracks(withMediaType: .audio).first?.load(.timeRange)
+        guard [picture, audio].allSatisfy({ range in
+            guard let range else { return false }
+            return abs(range.start.seconds) < 0.06 && abs(range.end.seconds - cursor.seconds) < 0.06
+                && abs(range.duration.seconds - cursor.seconds) < 0.06
+        }) else {
+            #if DEBUG
+            print("Highlight expected seconds", cursor.seconds, "picture", picture as Any, "audio", audio as Any)
+            #endif
             throw CaptureFailure.unavailable("This export did not preserve clip timing. The originals are safe.")
         }
     }

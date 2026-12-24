@@ -161,8 +161,12 @@ final class NativeEditingExporterTests: XCTestCase {
             let sound = try await movie.loadTracks(withMediaType: .audio)
             XCTAssertEqual(pictures.count, 1)
             XCTAssertEqual(sound.count, 1)
-            let length = try await pictures.first?.load(.timeRange).duration.seconds
-            XCTAssertEqual(try XCTUnwrap(length), 1.5, accuracy: 0.04)
+            for track in pictures + sound {
+                let range = try await track.load(.timeRange)
+                XCTAssertEqual(range.start.seconds, 0, accuracy: 0.04)
+                XCTAssertEqual(range.end.seconds, 1.5, accuracy: 0.04)
+                XCTAssertEqual(range.duration.seconds, 1.5, accuracy: 0.04)
+            }
         }
         do {
             _ = try await renderer.render(["lanes": [["slices": [clip]], ["slices": [clip, gap]]]])
