@@ -14,7 +14,7 @@ base="$PROJECT_DIR/StudioReplay/Python.xcframework/$SLICE"
 out="$CODESIGNING_FOLDER_PATH/Frameworks"
 mkdir -p "$out/StudioReplay.framework" "$CODESIGNING_FOLDER_PATH/python/packages"
 cp StudioReplay/yt-dlp.zip "$CODESIGNING_FOLDER_PATH/python/"
-cp StudioReplay/studio_replay.py "$CODESIGNING_FOLDER_PATH/python/packages/"
+cp StudioReplay/studio_replay.py StudioReplay/studio_ts.py "$CODESIGNING_FOLDER_PATH/python/packages/"
 ditto StudioReplay/packages "$CODESIGNING_FOLDER_PATH/python/packages"
 rsync -a --exclude Headers "$base/Python.framework/" "$out/Python.framework/"
 if [[ "$PLATFORM_NAME" == iphonesimulator ]]; then

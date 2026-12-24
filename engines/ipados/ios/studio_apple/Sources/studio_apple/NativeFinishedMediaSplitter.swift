@@ -287,6 +287,13 @@ final class NativeFinishedMediaSplitter {
     }
 
     private func sampleTime(_ sample: CMSampleBuffer, at index: Int) throws -> CMTime {
+        // A movie edit can shift a sync frame by its composition offset.
+        // AVAssetExportSession takes the edited presentation timeline.
+        if index == 0, CMSampleBufferGetNumSamples(sample) == 1 {
+            let output = CMSampleBufferGetOutputPresentationTimeStamp(sample)
+            guard output.isNumeric, output.seconds.isFinite else { throw SplitFailure.invalid }
+            return output
+        }
         var timing = CMSampleTimingInfo()
         guard CMSampleBufferGetSampleTimingInfo(sample, at: index, timingInfoOut: &timing) == noErr,
               timing.presentationTimeStamp.isNumeric,
