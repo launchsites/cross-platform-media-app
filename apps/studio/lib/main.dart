@@ -15,6 +15,7 @@ import 'package:studio_storage/studio_storage.dart';
 import 'package:timezone/timezone.dart' as tz;
 import 'package:uuid/uuid.dart';
 import 'playback.dart';
+import 'windows_source_picker.dart';
 import 'discord_voice.dart';
 import 'gallery_thumbnail.dart';
 import 'gift_sender.dart';
@@ -156,6 +157,21 @@ class WorkspaceShell extends StatefulWidget {
   State<WorkspaceShell> createState() => _WorkspaceShellState();
 }
 
+enum _SettingsPage {
+  discord('Discord voices'),
+  stream('Streaming'),
+  sharing('Uploads and sharing'),
+  recording('Recording'),
+  storage('Storage'),
+  appearance('Appearance'),
+  workspace('Workspace'),
+  sync('Sync and timing'),
+  support('Help and diagnostics');
+
+  const _SettingsPage(this.title);
+  final String title;
+}
+
 class _WorkspaceShellState extends State<WorkspaceShell>
     with WidgetsBindingObserver {
   bool _showMoments = false;
@@ -217,7 +233,10 @@ class _WorkspaceShellState extends State<WorkspaceShell>
 
   void _navigateTo(int destination) {
     final shouldRefresh = destination == 1 && (!_usesIpadLayout || page != 2);
-    setState(() => page = destination);
+    setState(() {
+      page = destination;
+      _section = null;
+    });
     if (shouldRefresh) run(m.synchronizeLibrary);
   }
 
@@ -300,12 +319,7 @@ class _WorkspaceShellState extends State<WorkspaceShell>
         );
       }
       if (!m.loading && m.onboardingRequired) {
-        return OnboardingPage(
-          model: m,
-          chooseSource: _chooseSource,
-          chooseSharing: _chooseWorkspaceFolder,
-          audioControls: Platform.isWindows ? _audioControls() : null,
-        );
+        return OnboardingPage(model: m, chooseSharing: _chooseWorkspaceFolder);
       }
       if (!m.loading) _schedulePresent();
       final ipad = _usesIpadLayout;
@@ -322,6 +336,8 @@ class _WorkspaceShellState extends State<WorkspaceShell>
         onBack: () {
           if (page == 1 && (selected.isNotEmpty || selectedClips.isNotEmpty)) {
             setState(_clearSelection);
+          } else if (page == 3 && _section != null) {
+            setState(() => _section = null);
           } else if (page != 0) {
             _navigateTo(page == 2 && ipad ? 1 : 0);
           }
@@ -454,7 +470,10 @@ class _WorkspaceShellState extends State<WorkspaceShell>
                                   chooseSource: () => run(_chooseSource),
                                   reconnect: () => run(m.prepareEquipment),
                                   chooseQuality: () => run(_chooseQuality),
-                                  chooseSharing: () => _navigateTo(3),
+                                  chooseSharing: () => setState(() {
+                                    page = 3;
+                                    _section = _SettingsPage.sharing;
+                                  }),
                                   openTransfers: () => _navigateTo(2),
                                   toggleStreaming: () => run(_streamAction),
                                   setAutoShare: (value) => run(() async {
@@ -682,172 +701,258 @@ class _WorkspaceShellState extends State<WorkspaceShell>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            LayoutBuilder(
-              builder: (context, constraints) => SizedBox(
-                height: math.max(
-                  constraints.maxWidth * 9 / 16,
-                  300 * MediaQuery.textScalerOf(context).scale(1),
+            if (Platform.isWindows &&
+                (m.recording ||
+                    m.broadcastHealth.active ||
+                    m.recorder?.source == null))
+              QuietPanel(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 24,
+                  vertical: 48,
                 ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(24),
-                  child: ColoredBox(
-                    color: const Color(0xff101116),
-                    child: Stack(
-                      children: [
-                        Positioned.fill(child: CapturePreview(model: m)),
-                        Positioned(
-                          left: 20,
-                          right: 20,
-                          top: 20,
-                          child: Align(
-                            alignment: Alignment.topLeft,
-                            child: Semantics(
-                              liveRegion: true,
-                              child: DecoratedBox(
-                                decoration: BoxDecoration(
-                                  color: Colors.black54,
-                                  borderRadius: BorderRadius.circular(30),
-                                ),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
-                                    vertical: 8,
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        Icons.circle,
-                                        size: 8,
-                                        color: m.recording
-                                            ? Colors.redAccent
-                                            : Colors.white54,
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Flexible(
-                                        child: Text(
-                                          m.recording
-                                              ? 'Recording  ${_duration(m.duration)}'
-                                              : m.captureStatus,
-                                          style: const TextStyle(
-                                            color: Colors.white,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
+                child: Column(
+                  children: [
+                    if (m.recording || m.broadcastHealth.active) ...[
+                      Icon(
+                        m.recording ? Icons.fiber_manual_record : Icons.sensors,
+                        size: 38,
+                        color: const Color(0xffff505e),
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        m.recording ? 'Recording' : 'Live',
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                      if (m.recording)
+                        Text(
+                          _duration(m.duration),
+                          style: Theme.of(context).textTheme.displayMedium
+                              ?.copyWith(
+                                fontFeatures: const [
+                                  ui.FontFeature.tabularFigures(),
+                                ],
                               ),
-                            ),
+                        ),
+                      if (m.recorder?.source case final source?)
+                        Text(
+                          windowsSourceLabel(source),
+                          textAlign: TextAlign.center,
+                        ),
+                    ] else ...[
+                      Icon(
+                        Icons.desktop_windows_rounded,
+                        color: Theme.of(context).colorScheme.primary,
+                        size: 56,
+                      ),
+                      const SizedBox(height: 22),
+                      Text(
+                        'What do you want to record?',
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.headlineSmall,
+                      ),
+                      const SizedBox(height: 24),
+                      FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 26,
+                            vertical: 20,
                           ),
                         ),
-                        if (!Platform.isIOS && m.recorder?.source != null)
+                        onPressed: m.busy ? null : () => run(_chooseSource),
+                        icon: const Icon(Icons.add_rounded),
+                        label: Text(
+                          m.busy ? 'Please wait…' : 'Choose screen or game',
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              )
+            else
+              LayoutBuilder(
+                builder: (context, constraints) => SizedBox(
+                  height: math.max(
+                    constraints.maxWidth * 9 / 16,
+                    300 * MediaQuery.textScalerOf(context).scale(1),
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(24),
+                    child: ColoredBox(
+                      color: const Color(0xff101116),
+                      child: Stack(
+                        children: [
+                          Positioned.fill(child: CapturePreview(model: m)),
                           Positioned(
+                            left: 20,
                             right: 20,
-                            bottom: 18,
-                            child: Text(
-                              m.recording || m.broadcastHealth.active
-                                  ? 'Live source preview · recording takes priority'
-                                  : 'Source preview',
-                              style: TextStyle(
-                                color: Colors.white60,
-                                fontSize: 12,
+                            top: 20,
+                            child: Align(
+                              alignment: Alignment.topLeft,
+                              child: Semantics(
+                                liveRegion: true,
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    color: Colors.black54,
+                                    borderRadius: BorderRadius.circular(30),
+                                  ),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 8,
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.circle,
+                                          size: 8,
+                                          color: m.recording
+                                              ? Colors.redAccent
+                                              : Colors.white54,
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Flexible(
+                                          child: Text(
+                                            m.recording
+                                                ? 'Recording  ${_duration(m.duration)}'
+                                                : m.captureStatus,
+                                            style: const TextStyle(
+                                              color: Colors.white,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
                               ),
                             ),
                           ),
-                      ],
+                          if (!Platform.isIOS &&
+                              !m.recording &&
+                              !m.broadcastHealth.active &&
+                              m.recorder?.source != null)
+                            Positioned(
+                              right: 20,
+                              bottom: 18,
+                              child: Text(
+                                'Source preview',
+                                style: TextStyle(
+                                  color: Colors.white60,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
             if (m.recording) _highlightButton(context, m),
             if (m.recording && m.highlightShortcuts != null)
               HighlightHint(m.highlightShortcuts!),
             if (voiceTrial && Platform.isWindows) VoicePanel(m.discordVoice),
             const SizedBox(height: 16),
-            QuietPanel(
-              padding: const EdgeInsets.all(12),
-              child: Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                alignment: WrapAlignment.center,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  FilledButton.icon(
-                    onPressed: m.busy
-                        ? null
-                        : m.recording
-                        ? () => run(
-                            () => m.stopAndNameRecording(_chooseRecordingName),
-                          )
-                        : m.canRecord
-                        ? () => run(_startWithStorage)
-                        : null,
-                    style: FilledButton.styleFrom(
-                      backgroundColor: const Color(0xffcf2439),
-                      foregroundColor: Colors.white,
-                    ),
-                    icon: Icon(
-                      m.recording
-                          ? Icons.stop_rounded
-                          : Icons.radio_button_checked_rounded,
-                      size: 18,
-                    ),
-                    label: Text(
-                      m.busy
-                          ? 'Please wait…'
+            if (!Platform.isWindows ||
+                m.recorder?.source != null ||
+                m.recording ||
+                m.broadcastHealth.active)
+              QuietPanel(
+                padding: const EdgeInsets.all(12),
+                child: Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  alignment: WrapAlignment.center,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    FilledButton.icon(
+                      onPressed: m.busy
+                          ? null
                           : m.recording
-                          ? 'Stop recording'
-                          : 'Record',
-                    ),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed:
-                        m.streamingBusy || (m.busy && !m.broadcastHealth.active)
-                        ? null
-                        : () => run(_streamAction),
-                    icon: const Icon(Icons.sensors),
-                    label: Text(
-                      m.streamingBusy
-                          ? 'Connecting…'
-                          : m.broadcastHealth.active
-                          ? 'Stop streaming'
-                          : m.broadcastDestinationName == null
-                          ? 'Set up streaming'
-                          : 'Go live',
-                    ),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: m.recording || m.busy || m.broadcastHealth.active
-                        ? null
-                        : () => run(_chooseSource),
-                    icon: const Icon(Icons.videocam_outlined),
-                    label: Text(
-                      m.recorder?.source?.name ?? 'Select video source',
-                    ),
-                  ),
-                  if (m.phase == CapturePhase.disconnected)
-                    OutlinedButton.icon(
-                      onPressed: m.busy ? null : () => run(m.prepareEquipment),
-                      icon: const Icon(Icons.refresh),
+                          ? () => run(
+                              () =>
+                                  m.stopAndNameRecording(_chooseRecordingName),
+                            )
+                          : m.canRecord
+                          ? () => run(_startWithStorage)
+                          : null,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xffcf2439),
+                        foregroundColor: Colors.white,
+                      ),
+                      icon: Icon(
+                        m.recording
+                            ? Icons.stop_rounded
+                            : Icons.radio_button_checked_rounded,
+                        size: 18,
+                      ),
                       label: Text(
-                        Platform.isWindows
-                            ? 'Prepare equipment'
-                            : 'Connect equipment',
+                        m.busy
+                            ? 'Please wait…'
+                            : m.recording
+                            ? 'Stop recording'
+                            : 'Record',
                       ),
                     ),
-                  if (!m.recording)
                     OutlinedButton.icon(
-                      onPressed: m.recording || m.broadcastHealth.active
+                      onPressed:
+                          m.streamingBusy ||
+                              (m.busy && !m.broadcastHealth.active)
                           ? null
-                          : () => run(_chooseQuality),
-                      icon: const Icon(Icons.high_quality_outlined),
-                      label: Text('Quality · ${m.recordingQuality}'),
+                          : () => run(_streamAction),
+                      icon: const Icon(Icons.sensors),
+                      label: Text(
+                        m.streamingBusy
+                            ? 'Connecting…'
+                            : m.broadcastHealth.active
+                            ? 'Stop streaming'
+                            : m.broadcastDestinationName == null
+                            ? 'Set up streaming'
+                            : 'Go live',
+                      ),
                     ),
-                ],
+                    if (!m.recording && !m.broadcastHealth.active)
+                      OutlinedButton.icon(
+                        onPressed:
+                            m.recording || m.busy || m.broadcastHealth.active
+                            ? null
+                            : () => run(_chooseSource),
+                        icon: Icon(
+                          Platform.isWindows
+                              ? Icons.desktop_windows_outlined
+                              : Icons.videocam_outlined,
+                        ),
+                        label: Text(
+                          Platform.isWindows
+                              ? switch (m.recorder?.source) {
+                                  null => 'Choose screen or game',
+                                  final source => windowsSourceLabel(source),
+                                }
+                              : m.recorder?.source?.name ??
+                                    'Select video source',
+                        ),
+                      ),
+                    if (!Platform.isWindows &&
+                        m.phase == CapturePhase.disconnected)
+                      OutlinedButton.icon(
+                        onPressed: m.busy
+                            ? null
+                            : () => run(m.prepareEquipment),
+                        icon: const Icon(Icons.refresh),
+                        label: const Text('Connect equipment'),
+                      ),
+                    if (!m.recording && !m.broadcastHealth.active)
+                      OutlinedButton.icon(
+                        onPressed: m.recording || m.broadcastHealth.active
+                            ? null
+                            : () => run(_chooseQuality),
+                        icon: const Icon(Icons.high_quality_outlined),
+                        label: Text('Quality · ${m.recordingQuality}'),
+                      ),
+                  ],
+                ),
               ),
-            ),
             const SizedBox(height: 18),
             Wrap(
               alignment: WrapAlignment.center,
@@ -885,7 +990,7 @@ class _WorkspaceShellState extends State<WorkspaceShell>
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodyMedium,
             ),
-            if (Platform.isWindows) ...[
+            if (Platform.isWindows && m.recorder?.source != null) ...[
               const SizedBox(height: 24),
               _audioControls(),
             ],
@@ -904,20 +1009,14 @@ class _WorkspaceShellState extends State<WorkspaceShell>
                   semanticsLabel: 'Capture audio activity',
                 ),
             ],
-            const SizedBox(height: 20),
-            Text(
-              Platform.isIOS
-                  ? 'HDMI audio depends on your capture card and the active audio route. Test a short recording before a long session.'
-                  : 'Speech uses gentle compression and limiting. Game audio stays separate for editing.',
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              'Let everyone in the conversation know when audio is being recorded or shared.',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 12),
-            ),
+            if (Platform.isIOS || m.recorder?.source != null) ...[
+              const SizedBox(height: 18),
+              const Text(
+                'Let everyone in the conversation know when audio is being recorded or shared.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 12),
+              ),
+            ],
           ],
         ),
       ),
@@ -927,52 +1026,92 @@ class _WorkspaceShellState extends State<WorkspaceShell>
     final automaticFormat = _usesIpadLayout && !manualFormat;
     if (m.phase != CapturePhase.ready) {
       await m.reconnect();
-      if (m.phase != CapturePhase.ready) return;
+      if (Platform.isWindows &&
+          mounted &&
+          m.phase == CapturePhase.disconnected) {
+        final prepare = await showDialog<bool>(
+          context: context,
+          builder: (dialog) => AlertDialog(
+            title: const Text('Set up recording on this PC?'),
+            content: const Text(
+              'Studio needs OBS to capture your screen or game. Setup downloads OBS and Windows will ask for administrator approval to secure the connection.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialog, false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dialog, true),
+                child: const Text('Set up recording'),
+              ),
+            ],
+          ),
+        );
+        if (prepare != true || !mounted) return;
+        await m.prepareEquipment();
+      }
+      if (m.phase != CapturePhase.ready ||
+          m.recorder?.state.streaming == true ||
+          m.error != null) {
+        return;
+      }
+    } else {
+      await m.refreshSources();
     }
-    await m.refreshSources();
     if (!mounted) return;
+    var refresh = false;
     final selectedSource = await showDialog<CaptureSource>(
       context: context,
-      builder: (c) => SimpleDialog(
-        title: const Text('Choose video source'),
-        children: [
-          if (m.sources.isEmpty)
-            const Padding(
-              padding: EdgeInsets.all(24),
-              child: Text(
-                'No compatible sources found. Connect your equipment, then try again.',
-              ),
-            ),
-          for (final s in m.sources)
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(c, s),
-              child: ListTile(
-                leading: Icon(
-                  s.kind == SourceKind.testCamera
-                      ? Icons.science_outlined
-                      : Icons.videocam_outlined,
+      builder: (c) => Platform.isWindows
+          ? WindowsSourcePicker(
+              sources: m.sources,
+              onRefresh: () {
+                refresh = true;
+                Navigator.pop(c);
+              },
+            )
+          : SimpleDialog(
+              title: const Text('Choose video source'),
+              children: [
+                if (m.sources.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Text(
+                      'No compatible sources found. Connect your equipment, then try again.',
+                    ),
+                  ),
+                for (final s in m.sources)
+                  SimpleDialogOption(
+                    onPressed: () => Navigator.pop(c, s),
+                    child: ListTile(
+                      leading: Icon(
+                        s.kind == SourceKind.testCamera
+                            ? Icons.science_outlined
+                            : Icons.videocam_outlined,
+                      ),
+                      title: Text(s.name),
+                      subtitle: Text(
+                        s.kind == SourceKind.testCamera
+                            ? 'Development camera · explicitly selected'
+                            : switch (s.kind) {
+                                SourceKind.game => 'Game',
+                                SourceKind.window => 'App window',
+                                SourceKind.display => 'Screen',
+                                SourceKind.captureCard => 'Capture device',
+                                SourceKind.testCamera => 'Development camera',
+                              },
+                      ),
+                    ),
+                  ),
+                SimpleDialogOption(
+                  onPressed: () => Navigator.pop(c),
+                  child: const Text('Cancel'),
                 ),
-                title: Text(s.name),
-                subtitle: Text(
-                  s.kind == SourceKind.testCamera
-                      ? 'Development camera · explicitly selected'
-                      : switch (s.kind) {
-                          SourceKind.game => 'Game',
-                          SourceKind.window => 'App window',
-                          SourceKind.display => 'Screen',
-                          SourceKind.captureCard => 'Capture device',
-                          SourceKind.testCamera => 'Development camera',
-                        },
-                ),
-              ),
+              ],
             ),
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(c),
-            child: const Text('Cancel'),
-          ),
-        ],
-      ),
     );
+    if (refresh && mounted) return _chooseSource(manualFormat: manualFormat);
     if (selectedSource == null) return;
     final source = await m.sourceDetails(selectedSource);
     if (Platform.isIOS && source.kind == SourceKind.captureCard) {
@@ -2325,15 +2464,202 @@ class _WorkspaceShellState extends State<WorkspaceShell>
     if (file != null) await m.shareFile(file.path);
   }
 
-  Widget _settings() => ListView(
-    key: const ValueKey('workspace-settings'),
-    padding: const EdgeInsets.all(24),
-    children: [
-      ..._giftControls(),
-      _storageSettings(),
-      if (voiceTrial) VoicePanel(m.discordVoice, settings: true),
-      Text('Make it yours', style: Theme.of(context).textTheme.headlineSmall),
-      const SizedBox(height: 20),
+  _SettingsPage? _section;
+
+  Widget _settings() {
+    final section = _section;
+    final theme = Theme.of(context);
+    final motion = !MediaQuery.disableAnimationsOf(context);
+    final gifts = _giftControls();
+    Widget group(List<Widget> entries) => Material(
+      color: theme.colorScheme.surfaceContainerLow,
+      borderRadius: BorderRadius.circular(22),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        children: [
+          for (final (i, entry) in entries.indexed) ...[
+            if (i > 0)
+              Divider(
+                height: 1,
+                indent: 72,
+                color: theme.dividerColor.withValues(alpha: .13),
+              ),
+            entry,
+          ],
+        ],
+      ),
+    );
+    Widget item(
+      IconData icon,
+      Color color,
+      _SettingsPage? target, {
+      String? value,
+      String? name,
+      VoidCallback? action,
+    }) => ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 7),
+      leading: DecoratedBox(
+        decoration: BoxDecoration(
+          color: color,
+          borderRadius: BorderRadius.circular(11),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(8),
+          child: Icon(icon, size: 21, color: Colors.white),
+        ),
+      ),
+      title: Text(name ?? target!.title, style: theme.textTheme.titleMedium),
+      subtitle: value == null
+          ? null
+          : Text(value, maxLines: 2, overflow: TextOverflow.ellipsis),
+      trailing: const Icon(Icons.chevron_right_rounded),
+      onTap: action ?? () => setState(() => _section = target),
+    );
+    final linked = m.connections?.telegram?.ready == true;
+    final children = section == null
+        ? <Widget>[
+            group([
+              item(
+                Icons.send_rounded,
+                const Color(0xff2089d4),
+                null,
+                name: 'Telegram',
+                value: linked ? 'Connected' : 'Sign in to share recordings',
+                action: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) =>
+                        ConnectionsPage(model: m, sharingOnly: true),
+                  ),
+                ),
+              ),
+              if (voiceTrial)
+                item(
+                  Icons.headset_mic_rounded,
+                  const Color(0xff5965de),
+                  _SettingsPage.discord,
+                  value: m.discordVoice.connected
+                      ? 'Connected'
+                      : 'Optional call audio',
+                ),
+              item(
+                Icons.sensors_rounded,
+                const Color(0xffd54360),
+                _SettingsPage.stream,
+              ),
+            ]),
+            if (gifts.isNotEmpty) group(gifts),
+            group([
+              item(
+                Icons.videocam_rounded,
+                const Color(0xff268663),
+                _SettingsPage.recording,
+              ),
+              item(
+                Icons.cloud_upload_rounded,
+                const Color(0xff357bd8),
+                _SettingsPage.sharing,
+              ),
+              item(
+                Icons.storage_rounded,
+                const Color(0xff697585),
+                _SettingsPage.storage,
+                value: m.availableBytes == null
+                    ? null
+                    : '${_bytes(m.availableBytes!)} free',
+              ),
+            ]),
+            group([
+              item(
+                Icons.palette_rounded,
+                const Color(0xff9461ce),
+                _SettingsPage.appearance,
+              ),
+              item(
+                Icons.people_alt_rounded,
+                const Color(0xff347ead),
+                _SettingsPage.workspace,
+                value: m.workspace?.name,
+              ),
+            ]),
+            group([
+              item(
+                Icons.schedule_rounded,
+                const Color(0xff627390),
+                _SettingsPage.sync,
+              ),
+              item(
+                Icons.help_outline_rounded,
+                const Color(0xff737983),
+                _SettingsPage.support,
+              ),
+            ]),
+          ]
+        : <Widget>[
+            Row(
+              children: [
+                IconButton(
+                  tooltip: 'Back to settings',
+                  icon: const Icon(Icons.arrow_back_ios_new_rounded),
+                  onPressed: () => setState(() => _section = null),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    section.title,
+                    style: theme.textTheme.headlineSmall,
+                  ),
+                ),
+              ],
+            ),
+            Material(
+              color: theme.colorScheme.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(22),
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: _settingsControls(section),
+                ),
+              ),
+            ),
+          ];
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 720),
+        child: AnimatedSwitcher(
+          duration: Duration(milliseconds: motion ? 220 : 0),
+          switchInCurve: Curves.easeOutCubic,
+          transitionBuilder: (child, animation) => FadeTransition(
+            opacity: animation,
+            child: SlideTransition(
+              position: Tween<Offset>(
+                begin: const Offset(.035, 0),
+                end: Offset.zero,
+              ).animate(animation),
+              child: child,
+            ),
+          ),
+          child: KeyedSubtree(
+            key: ValueKey(section),
+            child: ListView.separated(
+              key: const ValueKey('workspace-settings'),
+              padding: const EdgeInsets.fromLTRB(18, 14, 18, 120),
+              itemCount: children.length,
+              separatorBuilder: (_, _) => const SizedBox(height: 22),
+              itemBuilder: (_, i) => children[i],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _settingsControls(_SettingsPage section) => switch (section) {
+    _SettingsPage.discord => [
+      VoicePanel(m.discordVoice, settings: true, standalone: true),
+    ],
+    _SettingsPage.storage => [_storageSettings()],
+    _SettingsPage.appearance => <Widget>[
       DropdownButtonFormField<ThemeMode>(
         isExpanded: true,
         initialValue: widget.appearance,
@@ -2367,6 +2693,8 @@ class _WorkspaceShellState extends State<WorkspaceShell>
               },
       ),
       const SizedBox(height: 16),
+    ],
+    _SettingsPage.workspace => <Widget>[
       TextFormField(
         initialValue: m.creatorName,
         decoration: const InputDecoration(labelText: 'Your display name'),
@@ -2413,12 +2741,27 @@ class _WorkspaceShellState extends State<WorkspaceShell>
             ),
         ],
       ),
-      const SizedBox(height: 32),
-      Text(
-        'Workspace sharing',
-        style: Theme.of(context).textTheme.headlineSmall,
+      ListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Workspace timezone'),
+        subtitle: Text(
+          (m.workspace?.timeZone ?? 'UTC')
+              .replaceAll('_', ' ')
+              .replaceAll('/', ' · '),
+        ),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => run(_chooseTimezone),
       ),
-      const SizedBox(height: 12),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton.icon(
+          onPressed: m.recording ? null : () => run(_newWorkspace),
+          icon: const Icon(Icons.add),
+          label: const Text('Create workspace'),
+        ),
+      ),
+    ],
+    _SettingsPage.sharing => <Widget>[
       Text(
         m.workspace == null || !m.sharingConfigured(m.workspace!)
             ? 'No sharing destination selected. Recordings are local.'
@@ -2437,33 +2780,10 @@ class _WorkspaceShellState extends State<WorkspaceShell>
           ),
         ),
       ),
-      ListTile(
-        contentPadding: EdgeInsets.zero,
-        title: const Text('Connect a sharing or streaming account'),
-        subtitle: const Text('Telegram, YouTube and Twitch'),
-        leading: const Icon(Icons.link),
-        onTap: () => Navigator.of(context).push(
-          MaterialPageRoute<void>(builder: (_) => ConnectionsPage(model: m)),
-        ),
-      ),
-      const SizedBox(height: 16),
-      ListTile(
-        contentPadding: EdgeInsets.zero,
-        title: const Text('Workspace timezone'),
-        subtitle: Text(
-          (m.workspace?.timeZone ?? 'UTC')
-              .replaceAll('_', ' ')
-              .replaceAll('/', ' · '),
-        ),
-        trailing: const Icon(Icons.chevron_right),
-        onTap: () => run(_chooseTimezone),
-      ),
       SwitchListTile(
         contentPadding: EdgeInsets.zero,
         title: const Text('Automatically share completed footage'),
-        subtitle: const Text(
-          'Only to the workspace shown before recording. No originals are deleted.',
-        ),
+        subtitle: const Text('Keep the original on this device.'),
         value: m.workspace?.autoShare ?? false,
         onChanged:
             m.workspace == null ||
@@ -2475,15 +2795,78 @@ class _WorkspaceShellState extends State<WorkspaceShell>
                 await m.saveWorkspace(w.copyWith(autoShare: value));
               }),
       ),
-      Align(
-        alignment: Alignment.centerLeft,
-        child: TextButton.icon(
-          onPressed: m.recording ? null : () => run(_newWorkspace),
-          icon: const Icon(Icons.add),
-          label: const Text('Create workspace'),
+      SwitchListTile.adaptive(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Wait until I stop recording'),
+        subtitle: const Text(
+          'Pause transfers while you play. Keep Studio open afterwards to finish sharing.',
+        ),
+        value: m.waitUntilStopped,
+        onChanged: m.setWaitUntilStopped,
+      ),
+      DropdownButtonFormField<int>(
+        isExpanded: true,
+        initialValue:
+            m.database?.readSetting('uploadBytesPerSecond') as int? ?? 0,
+        decoration: const InputDecoration(
+          labelText: 'Transfer speed',
+          helperText: 'Applies to new uploads. Retries may be faster.',
+          helperMaxLines: 2,
+        ),
+        items: const [
+          DropdownMenuItem(
+            value: 0,
+            child: Text(
+              'Automatic · prioritise streams and calls',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          DropdownMenuItem(value: 500000, child: Text('Slow · 4 Mbps')),
+          DropdownMenuItem(value: 750000, child: Text('Shared Wi-Fi · 6 Mbps')),
+          DropdownMenuItem(value: 1250000, child: Text('Gaming · 10 Mbps')),
+          DropdownMenuItem(value: 2000000, child: Text('Fast · 16 Mbps')),
+          DropdownMenuItem(value: 5000000, child: Text('Very fast · 40 Mbps')),
+        ],
+        onChanged: (v) {
+          if (v != null) m.setBandwidthLimit(v == 0 ? null : v);
+        },
+      ),
+      const SizedBox(height: 16),
+    ],
+    _SettingsPage.stream => <Widget>[
+      ListTile(
+        title: const Text('Streaming destination'),
+        subtitle: Text(
+          m.broadcastDestinationName ??
+              'YouTube, Twitch or a custom RTMP destination',
+        ),
+        leading: const Icon(Icons.sensors),
+        onTap: () => run(_configureStream),
+      ),
+      if (Platform.isWindows || Platform.isIOS)
+        ListTile(
+          title: const Text('Stream overlays'),
+          subtitle: Text(
+            Platform.isIOS
+                ? 'Layers, video, browser, live chat and counters. Saved gameplay stays clean.'
+                : 'Text, images, video and browser sources.',
+          ),
+          leading: const Icon(Icons.layers_outlined),
+          onTap: () => run(_configureOverlay),
+        ),
+      ListTile(
+        leading: const Icon(Icons.link),
+        title: const Text('Streaming accounts'),
+        subtitle: const Text('YouTube and Twitch'),
+        onTap: () => Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => ConnectionsPage(model: m, streamsOnly: true),
+          ),
         ),
       ),
-      const SizedBox(height: 24),
+    ],
+    _SettingsPage.recording => <Widget>[
       if (Platform.isWindows)
         ListTile(
           title: const Text('Microphone'),
@@ -2530,292 +2913,208 @@ class _WorkspaceShellState extends State<WorkspaceShell>
                   if (folder != null) await m.chooseRecordingDirectory(folder);
                 }),
         ),
-      ListTile(
-        title: const Text('Streaming destination'),
-        subtitle: Text(
-          m.broadcastDestinationName ??
-              'YouTube, Twitch or a custom RTMP destination',
-        ),
-        leading: const Icon(Icons.sensors),
-        onTap: () => run(_configureStream),
-      ),
-      SwitchListTile.adaptive(
-        contentPadding: EdgeInsets.zero,
-        title: const Text('Wait until I stop recording'),
-        subtitle: const Text(
-          'Pause transfers while you play. Keep Studio open afterwards to finish sharing.',
-        ),
-        value: m.waitUntilStopped,
-        onChanged: m.setWaitUntilStopped,
-      ),
       DropdownButtonFormField<int>(
         isExpanded: true,
-        initialValue:
-            m.database?.readSetting('uploadBytesPerSecond') as int? ?? 0,
-        decoration: const InputDecoration(
-          labelText: 'Transfer speed',
-          helperText:
-              'A target for new transfers. Telegram retries can run faster.',
-          helperMaxLines: 2,
-        ),
+        initialValue: m.segmentSeconds,
+        decoration: const InputDecoration(labelText: 'Split recordings every'),
         items: const [
+          DropdownMenuItem(value: 60, child: Text('About one minute')),
+          DropdownMenuItem(value: 120, child: Text('About two minutes')),
           DropdownMenuItem(
-            value: 0,
-            child: Text(
-              'Automatic · prioritise streams and calls',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
+            value: 300,
+            child: Text('About five minutes · recommended'),
           ),
-          DropdownMenuItem(value: 500000, child: Text('Slow · 4 Mbps')),
-          DropdownMenuItem(value: 750000, child: Text('Shared Wi-Fi · 6 Mbps')),
-          DropdownMenuItem(value: 1250000, child: Text('Gaming · 10 Mbps')),
-          DropdownMenuItem(value: 2000000, child: Text('Fast · 16 Mbps')),
-          DropdownMenuItem(value: 5000000, child: Text('Very fast · 40 Mbps')),
         ],
-        onChanged: (v) {
-          if (v != null) m.setBandwidthLimit(v == 0 ? null : v);
-        },
+        onChanged: m.recording || m.broadcastHealth.active
+            ? null
+            : (v) {
+                if (v != null) run(() => m.setSegmentDuration(v));
+              },
       ),
-      const SizedBox(height: 16),
-      ExpansionTile(
-        tilePadding: EdgeInsets.zero,
-        title: const Text('Advanced'),
-        children: [
-          DropdownButtonFormField<int>(
-            isExpanded: true,
-            initialValue: m.segmentSeconds,
-            decoration: const InputDecoration(
-              labelText: 'Completed part duration',
-            ),
-            items: const [
-              DropdownMenuItem(value: 60, child: Text('About one minute')),
-              DropdownMenuItem(value: 120, child: Text('About two minutes')),
-              DropdownMenuItem(
-                value: 300,
-                child: Text('About five minutes · recommended'),
-              ),
-            ],
-            onChanged: m.recording || m.broadcastHealth.active
-                ? null
-                : (v) {
-                    if (v != null) run(() => m.setSegmentDuration(v));
-                  },
-          ),
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 12),
-            child: Text(
-              'Footage stays continuous. Parts also close before reaching the safe sharing size.',
-            ),
-          ),
-          if (_usesIpadLayout)
-            ListTile(
-              leading: const Icon(Icons.tune_rounded),
-              title: const Text('Manual capture format'),
-              subtitle: const Text(
-                'Choose the source, resolution and frame rate.',
-              ),
-              onTap: m.busy || m.recording || m.broadcastHealth.active
-                  ? null
-                  : () => run(() => _chooseSource(manualFormat: true)),
-            ),
-          if (Platform.isIOS)
-            SwitchListTile(
-              title: const Text('Development camera source'),
-              subtitle: const Text(
-                'List internal cameras for testing. Never selected automatically.',
-              ),
-              value: m.includeTestCamera,
-              onChanged: m.recording
-                  ? null
-                  : (v) => run(() async {
-                      m.includeTestCamera = v;
-                      await m.refreshSources();
-                    }),
-            ),
-          SwitchListTile(
-            title: const Text('Align common audio automatically'),
-            subtitle: const Text(
-              'Use a reliable waveform match when available. Keep clock/manual timing when audio is uncertain.',
-            ),
-            value: m.database?.readSetting('waveformAlignment') != false,
-            onChanged: (v) => setState(
-              () => m.database?.writeSetting('waveformAlignment', v),
+      const Padding(
+        padding: EdgeInsets.symmetric(vertical: 12),
+        child: Text(
+          'You’ll see one video in Gallery, even when Studio uploads it in parts.',
+        ),
+      ),
+      if (_usesIpadLayout)
+        ListTile(
+          leading: const Icon(Icons.tune_rounded),
+          title: const Text('Manual capture format'),
+          subtitle: const Text('Choose the source, resolution and frame rate.'),
+          onTap: m.busy || m.recording || m.broadcastHealth.active
+              ? null
+              : () => run(() => _chooseSource(manualFormat: true)),
+        ),
+      if (Platform.isWindows)
+        SwitchListTile(
+          title: const Text('Lower game audio during speech'),
+          value:
+              (m.database?.readSetting('audioProcessing') is Map) &&
+              ((m.database!.readSetting('audioProcessing') as Map)['duck'] ==
+                  true),
+          onChanged: (v) => run(
+            () => m.setAudioProcessing(
+              duck: v,
+              noiseSuppression:
+                  (m.database!.readSetting('audioProcessing')
+                      as Map?)?['noiseSuppression'] ==
+                  true,
             ),
           ),
-          SwitchListTile(
-            title: const Text('Correct reliably measured clock drift'),
-            subtitle: const Text(
-              'Keep matching footage aligned during long sessions. Original files are preserved; uncertain measurements are ignored.',
+        ),
+      if (Platform.isWindows)
+        SwitchListTile(
+          title: const Text('Microphone noise suppression'),
+          value:
+              (m.database?.readSetting('audioProcessing') is Map) &&
+              ((m.database!.readSetting('audioProcessing')
+                      as Map)['noiseSuppression'] ==
+                  true),
+          onChanged: (v) => run(
+            () => m.setAudioProcessing(
+              duck:
+                  (m.database!.readSetting('audioProcessing')
+                      as Map?)?['duck'] ==
+                  true,
+              noiseSuppression: v,
             ),
-            value: m.database?.readSetting('driftCorrection') != false,
-            onChanged: (v) =>
-                setState(() => m.database?.writeSetting('driftCorrection', v)),
           ),
-          if (Platform.isWindows)
-            SwitchListTile(
-              title: const Text('Lower game audio during speech'),
-              value:
-                  (m.database?.readSetting('audioProcessing') is Map) &&
-                  ((m.database!.readSetting('audioProcessing')
-                          as Map)['duck'] ==
-                      true),
-              onChanged: (v) => run(
-                () => m.setAudioProcessing(
-                  duck: v,
-                  noiseSuppression:
-                      (m.database!.readSetting('audioProcessing')
-                          as Map?)?['noiseSuppression'] ==
-                      true,
-                ),
+        ),
+      if (Platform.isWindows) ...[
+        ExpansionTile(
+          title: const Text('Audio levels and additional sources'),
+          children: [
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: Text(
+                'Conservative levels, compression and limiting preserve clear speech. Additional sources create tracks only when selected.',
               ),
             ),
-          if (Platform.isWindows)
-            SwitchListTile(
-              title: const Text('Microphone noise suppression'),
-              value:
-                  (m.database?.readSetting('audioProcessing') is Map) &&
-                  ((m.database!.readSetting('audioProcessing')
-                          as Map)['noiseSuppression'] ==
-                      true),
-              onChanged: (v) => run(
-                () => m.setAudioProcessing(
-                  duck:
-                      (m.database!.readSetting('audioProcessing')
-                          as Map?)?['duck'] ==
-                      true,
-                  noiseSuppression: v,
-                ),
-              ),
-            ),
-          if (Platform.isWindows) ...[
-            ExpansionTile(
-              title: const Text('Audio levels and additional sources'),
-              children: [
-                const Padding(
-                  padding: EdgeInsets.all(16),
-                  child: Text(
-                    'Conservative levels, compression and limiting preserve clear speech. Additional sources create tracks only when selected.',
-                  ),
-                ),
-                for (final slot in ['game', 'microphone', 'voiceChat'])
-                  _audioGainControl(slot),
-                Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: _audioControls(const ['additional1', 'additional2']),
-                ),
-              ],
+            for (final slot in ['game', 'microphone', 'voiceChat'])
+              _audioGainControl(slot),
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: _audioControls(const ['additional1', 'additional2']),
             ),
           ],
-          if (Platform.isWindows || Platform.isIOS)
-            ListTile(
-              title: const Text('Stream overlays'),
-              subtitle: Text(
-                Platform.isIOS
-                    ? 'Layers, video, browser, live chat and counters. Saved gameplay stays clean.'
-                    : 'Text, images, video and browser sources.',
-              ),
-              leading: const Icon(Icons.layers_outlined),
-              onTap: () => run(_configureOverlay),
-            ),
-          if (Platform.isWindows)
-            ListTile(
-              title: const Text('Close recording engine'),
-              subtitle: const Text(
-                'Available only while recording and streaming are stopped.',
-              ),
-              leading: const Icon(Icons.power_settings_new),
-              onTap: () => run(m.closeIdleEngine),
-            ),
-          ListTile(
-            title: const Text('Check clock accuracy'),
-            subtitle: const Text(
-              'Optional one-time check with a time server you choose.',
-            ),
-            leading: const Icon(Icons.schedule),
-            onTap: () => run(_measureClock),
-          ),
-          SwitchListTile(
-            title: const Text('Apply a fresh network clock estimate'),
-            subtitle: const Text(
-              'Off by default. Stale or uncertain estimates are ignored. No background server checks.',
-            ),
-            value: m.database?.readSetting('useNetworkClock') == true,
-            onChanged: (v) =>
-                setState(() => m.database?.writeSetting('useNetworkClock', v)),
-          ),
-          ListTile(
-            title: const Text('Export diagnostics'),
-            subtitle: const Text(
-              'Includes technical status, with credentials and private paths removed.',
-            ),
-            leading: const Icon(Icons.bug_report_outlined),
-            onTap: () => run(_exportDiagnostics),
-          ),
-          ListTile(
-            title: const Text('Recover recording library'),
-            subtitle: const Text(
-              'Restore metadata from saved recording manifests.',
-            ),
-            leading: const Icon(Icons.restore),
-            onTap: () => run(m.recoverLibrary),
-          ),
-          ListTile(
-            title: const Text('Connected accounts'),
-            subtitle: const Text(
-              'Private Telegram sharing, YouTube and Twitch.',
-            ),
-            leading: const Icon(Icons.link),
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => ConnectionsPage(model: m),
-              ),
-            ),
-          ),
-          const ListTile(
-            title: Text('Media engine qualification'),
-            subtitle: Text(
-              'This source build still requires native builds and physical capture-card verification.',
-            ),
-          ),
-          ListTile(
-            title: const Text('Reconnect recording engine'),
-            leading: const Icon(Icons.refresh),
-            onTap: () => run(m.reconnect),
-          ),
-          ListTile(
-            title: const Text('About'),
-            leading: const Icon(Icons.info_outline),
-            onTap: () => showAboutDialog(
-              context: context,
-              applicationName: Brand.name,
-              applicationVersion: applicationVersion,
-              applicationLegalese:
-                  'Open source · GPL-2.0-or-later\nNo analytics. No advertising.',
-              children: [
-                for (final entry in {
-                  'Website': Brand.website,
-                  'Source code': Brand.repository,
-                }.entries)
-                  if (entry.value.isNotEmpty)
-                    TextButton(
-                      onPressed: () => run(() async {
-                        if (!await launchUrl(
-                          Uri.parse(entry.value),
-                          mode: LaunchMode.externalApplication,
-                        )) {
-                          throw StateError('This link could not be opened.');
-                        }
-                      }),
-                      child: Text(entry.key),
-                    ),
-              ],
-            ),
-          ),
-        ],
+        ),
+      ],
+    ],
+    _SettingsPage.sync => <Widget>[
+      SwitchListTile(
+        title: const Text('Align common audio automatically'),
+        subtitle: const Text(
+          'Use a reliable waveform match when available. Keep clock/manual timing when audio is uncertain.',
+        ),
+        value: m.database?.readSetting('waveformAlignment') != false,
+        onChanged: (v) =>
+            setState(() => m.database?.writeSetting('waveformAlignment', v)),
+      ),
+      SwitchListTile(
+        title: const Text('Correct reliably measured clock drift'),
+        subtitle: const Text(
+          'Keep matching footage aligned during long sessions. Original files are preserved; uncertain measurements are ignored.',
+        ),
+        value: m.database?.readSetting('driftCorrection') != false,
+        onChanged: (v) =>
+            setState(() => m.database?.writeSetting('driftCorrection', v)),
+      ),
+      ListTile(
+        title: const Text('Check clock accuracy'),
+        subtitle: const Text(
+          'Optional one-time check with a time server you choose.',
+        ),
+        leading: const Icon(Icons.schedule),
+        onTap: () => run(_measureClock),
+      ),
+      SwitchListTile(
+        title: const Text('Apply a fresh network clock estimate'),
+        subtitle: const Text(
+          'Off by default. Stale or uncertain estimates are ignored. No background server checks.',
+        ),
+        value: m.database?.readSetting('useNetworkClock') == true,
+        onChanged: (v) =>
+            setState(() => m.database?.writeSetting('useNetworkClock', v)),
       ),
     ],
-  );
+    _SettingsPage.support => <Widget>[
+      if (Platform.isIOS)
+        SwitchListTile(
+          title: const Text('Development camera source'),
+          subtitle: const Text(
+            'List internal cameras for testing. Never selected automatically.',
+          ),
+          value: m.includeTestCamera,
+          onChanged: m.recording
+              ? null
+              : (v) => run(() async {
+                  m.includeTestCamera = v;
+                  await m.refreshSources();
+                }),
+        ),
+
+      ListTile(
+        title: const Text('Export diagnostics'),
+        subtitle: const Text(
+          'Includes technical status, with credentials and private paths removed.',
+        ),
+        leading: const Icon(Icons.bug_report_outlined),
+        onTap: () => run(_exportDiagnostics),
+      ),
+      ListTile(
+        title: const Text('Recover recording library'),
+        subtitle: const Text(
+          'Restore metadata from saved recording manifests.',
+        ),
+        leading: const Icon(Icons.restore),
+        onTap: () => run(m.recoverLibrary),
+      ),
+      if (Platform.isWindows)
+        ListTile(
+          title: const Text('Close recording engine'),
+          subtitle: const Text(
+            'Available only while recording and streaming are stopped.',
+          ),
+          leading: const Icon(Icons.power_settings_new),
+          onTap: () => run(m.closeIdleEngine),
+        ),
+      ListTile(
+        title: const Text('Reconnect recording engine'),
+        leading: const Icon(Icons.refresh),
+        onTap: () => run(m.reconnect),
+      ),
+      ListTile(
+        title: const Text('About'),
+        leading: const Icon(Icons.info_outline),
+        onTap: () => showAboutDialog(
+          context: context,
+          applicationName: Brand.name,
+          applicationVersion: applicationVersion,
+          applicationLegalese:
+              'Open source · GPL-2.0-or-later\nNo analytics. No advertising.',
+          children: [
+            for (final entry in {
+              'Website': Brand.website,
+              'Source code': Brand.repository,
+            }.entries)
+              if (entry.value.isNotEmpty)
+                TextButton(
+                  onPressed: () => run(() async {
+                    if (!await launchUrl(
+                      Uri.parse(entry.value),
+                      mode: LaunchMode.externalApplication,
+                    )) {
+                      throw StateError('This link could not be opened.');
+                    }
+                  }),
+                  child: Text(entry.key),
+                ),
+          ],
+        ),
+      ),
+    ],
+  };
   Future<void> _chooseWorkspaceFolder() async {
     final w = m.workspace!;
     if (Platform.isIOS) {

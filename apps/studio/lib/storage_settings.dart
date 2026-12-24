@@ -66,15 +66,8 @@ extension _StorageSettings on _WorkspaceShellState {
 
   Widget _storageSettings() {
     final policy = m.storagePolicy;
-    return ExpansionTile(
-      tilePadding: EdgeInsets.zero,
-      leading: const Icon(Icons.storage_rounded),
-      title: const Text('Storage'),
-      subtitle: Text(
-        m.availableBytes == null
-            ? 'Manage downloaded recordings'
-            : '${_bytes(m.availableBytes!)} free',
-      ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _MediaUsage(m, key: ValueKey(m.storageRevision)),
         ListTile(

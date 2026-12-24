@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -22,6 +24,74 @@ void main() {
     ).writeAsBytes([4, 5, 6]);
   });
   tearDown(() async => root.delete(recursive: true));
+
+  testWidgets(
+    'iPad hold boosts across parts and releases on lift or cancellation',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      try {
+        final players = <_Player>[];
+        await _mount(
+          tester,
+          [
+            PlaybackPart(first.path, const Duration(hours: 2)),
+            PlaybackPart(second.path, const Duration(hours: 2)),
+          ],
+          (file) {
+            final player = _Player(file);
+            players.add(player);
+            return player;
+          },
+        );
+        await _settle(tester, () => _ready(tester));
+        final edge = find.byKey(const ValueKey('playback-boost'));
+        final point = tester.getCenter(edge);
+        await tester.longPressAt(point);
+        expect(players.first.rates, isEmpty);
+        await tester.tap(find.byTooltip('Play'));
+        await _settle(tester, () => players.first.value.isPlaying);
+        await tester.tapAt(point);
+        expect(players.first.rates, isEmpty);
+        Future<TestGesture> hold() async {
+          final gesture = await tester.startGesture(point);
+          await tester.pump(const Duration(milliseconds: 650));
+          await tester.pump();
+          return gesture;
+        }
+
+        final gesture = await hold();
+        expect(players.first.rates, [2]);
+        await gesture.moveBy(const Offset(60, 0));
+        await tester.pump();
+        expect(players.first.rates, [2, 2.5]);
+        players.first.value = players.first.value.copyWith(
+          isCompleted: true,
+          position: players.first.value.duration,
+        );
+        await _settle(
+          tester,
+          () => players.length == 2 && players.last.rates.isNotEmpty,
+        );
+        expect(players.last.rates, [2.5]);
+        await gesture.up();
+        await tester.pump();
+        expect(players.last.rates.last, 1);
+        final cancelled = await hold();
+        expect(players.last.rates.last, 2);
+        await cancelled.cancel();
+        await tester.pump();
+        expect(players.last.rates.last, 1);
+        final scrub = await hold();
+        tester.widget<Slider>(find.byType(Slider)).onChangeStart!(0);
+        await tester.pump();
+        expect(players.last.rates.last, 1);
+        await scrub.up();
+        await tester.pumpWidget(const SizedBox.shrink());
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    },
+  );
 
   for (final failure in ['initialize', 'seek']) {
     testWidgets(
@@ -278,6 +348,13 @@ final class _Player extends VideoPlayerController {
   final Duration duration;
   Completer<void>? initialization, playAcknowledgement;
   bool failInitialize = false, failSeek = false, failPlay = false;
+  final rates = <double>[];
+  @override
+  Future<void> setPlaybackSpeed(double speed) async {
+    rates.add(speed);
+    value = value.copyWith(playbackSpeed: speed);
+  }
+
   int initializations = 0, disposals = 0, plays = 0, seeks = 0;
   @override
   Future<void> initialize() async {

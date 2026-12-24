@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show PointerDeviceKind;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 import 'package:video_player/video_player.dart';
 
@@ -85,7 +87,132 @@ class PlaybackPage extends StatefulWidget {
   State<PlaybackPage> createState() => _PlaybackPageState();
 }
 
-class _PlaybackPageState extends State<PlaybackPage> {
+class _PlaybackPageState extends State<PlaybackPage>
+    with WidgetsBindingObserver {
+  double _speed = 1;
+  VideoPlayerController? _applyingSpeed;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) _stopBoost();
+  }
+
+  void _stopBoost() => _changeSpeed(1);
+
+  void _changeSpeed(double speed) {
+    if (!mounted || speed == _speed) return;
+    if (speed != 1 &&
+        (_dragging ||
+            _toggling ||
+            error != null ||
+            (_speed == 1 &&
+                (changing || controller?.value.isPlaying != true)))) {
+      return;
+    }
+    setState(() => _speed = speed);
+    final player = controller;
+    if (player != null && !changing) unawaited(_applySpeed(player));
+  }
+
+  // Coalesce changes while a native rate request is in flight. Release must
+  // always win, even when the next file takes over while the finger is down.
+  Future<void> _applySpeed(VideoPlayerController player) async {
+    if (identical(_applyingSpeed, player)) return;
+    _applyingSpeed = player;
+    try {
+      while (mounted && identical(controller, player) && !changing) {
+        final requested = _speed;
+        try {
+          await player.setPlaybackSpeed(requested);
+        } catch (_) {
+          if (!mounted || !identical(controller, player) || changing) return;
+          if (requested == 1) {
+            // Reopen at the current position if normal speed cannot be restored.
+            await _open(
+              index,
+              player.value.position,
+              play: player.value.isPlaying,
+            );
+            return;
+          }
+          setState(() => _speed = 1);
+          continue;
+        }
+        if (_speed == requested) return;
+      }
+    } finally {
+      if (identical(_applyingSpeed, player)) _applyingSpeed = null;
+    }
+  }
+
+  Widget _videoSurface(Widget video) {
+    if (defaultTargetPlatform != TargetPlatform.iOS) return video;
+    final active = _speed != 1;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        video,
+        FractionallySizedBox(
+          alignment: Alignment.centerRight,
+          widthFactor: .45,
+          child: Semantics(
+            button: true,
+            label: active ? 'Return to normal speed' : 'Play at double speed',
+            onTap: active
+                ? _stopBoost
+                : controller?.value.isPlaying == true
+                ? () => _changeSpeed(2)
+                : null,
+            child: Listener(
+              onPointerCancel: (_) => _stopBoost(),
+              child: GestureDetector(
+                key: const ValueKey('playback-boost'),
+                excludeFromSemantics: true,
+                behavior: HitTestBehavior.opaque,
+                supportedDevices: const {PointerDeviceKind.touch},
+                onLongPressStart: (_) => _changeSpeed(2),
+                onLongPressMoveUpdate: (details) {
+                  if (_speed == 1) return;
+                  final steps = (details.offsetFromOrigin.dx / 12)
+                      .round()
+                      .clamp(0, 5);
+                  _changeSpeed(2 + steps / 10);
+                },
+                onLongPressEnd: (_) => _stopBoost(),
+              ),
+            ),
+          ),
+        ),
+        if (active)
+          IgnorePointer(
+            child: SafeArea(
+              child: Align(
+                alignment: Alignment.topCenter,
+                child: Container(
+                  margin: const EdgeInsets.only(top: 16),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.black87,
+                    borderRadius: BorderRadius.circular(28),
+                  ),
+                  child: Text(
+                    _speed == 2 ? '2×' : '${_speed.toStringAsFixed(1)}×',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
   late final PlaybackTimeline timeline;
   VideoPlayerController? controller;
   int index = 0, generation = 0;
@@ -238,6 +365,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     timeline = PlaybackTimeline(widget.parts);
     _open(0, Duration.zero, play: _autoPlay);
   }
@@ -248,6 +376,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
     bool current() => mounted && currentGeneration == generation;
     void fail(String message) {
       if (!current()) return;
+      _speed = 1;
       error = message;
       _failedOpen = (next, position);
       changing = false;
@@ -328,6 +457,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
       error = null;
       player.addListener(_changed);
       changing = false;
+      if (_speed != 1) unawaited(_applySpeed(player));
     } catch (_) {
       fail(
         'This recording could not be played. Your saved footage has been kept.',
@@ -355,6 +485,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
     final player = controller;
     if (!mounted || changing || player == null) return;
     if (player.value.hasError) {
+      _speed = 1;
       _failedOpen ??= (index, _lastGood);
       setState(
         () => error =
@@ -371,11 +502,13 @@ class _PlaybackPageState extends State<PlaybackPage> {
       _open(index + 1, Duration.zero, play: true);
       return;
     }
+    if (player.value.isCompleted && _speed != 1) _stopBoost();
     setState(() {});
   }
 
   Future<void> _seek(Duration position) async {
     if (changing || controller == null || error != null) return;
+    _stopBoost();
     final (next, offset) = timeline.locate(position);
     final playing = controller?.value.isPlaying ?? false;
     widget.onSeekTarget?.call(next, offset);
@@ -393,6 +526,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
 
   Future<void> _togglePlayback(Duration position) async {
     if (changing || _toggling || controller == null || error != null) return;
+    _stopBoost();
     if (position >= timeline.duration) {
       await _open(0, Duration.zero, play: true);
       return;
@@ -431,6 +565,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     generation++;
     _previewTimer?.cancel();
     _warm?.discard();
@@ -453,45 +588,47 @@ class _PlaybackPageState extends State<PlaybackPage> {
       body: Column(
         children: [
           Expanded(
-            child: ColoredBox(
-              color: Colors.black,
-              child: Center(
-                child: error != null
-                    ? Padding(
-                        padding: const EdgeInsets.all(32),
-                        child: Text(
-                          error!,
-                          style: const TextStyle(color: Colors.white),
-                        ),
-                      )
-                    : player == null
-                    ? Stack(
-                        alignment: Alignment.center,
-                        children: [
-                          if (widget.cover != null) widget.cover!,
-                          if (widget.cover == null &&
-                              !_prepared &&
-                              widget.prepare != null)
-                            const Text(
-                              'Checking recording parts…',
-                              style: TextStyle(color: Colors.white),
-                            ),
-                          const _DelayedSpinner(),
-                        ],
-                      )
-                    : Stack(
-                        alignment: Alignment.center,
-                        children: [
-                          AspectRatio(
-                            aspectRatio: player.value.aspectRatio,
-                            child: VideoPlayer(player),
+            child: _videoSurface(
+              ColoredBox(
+                color: Colors.black,
+                child: Center(
+                  child: error != null
+                      ? Padding(
+                          padding: const EdgeInsets.all(32),
+                          child: Text(
+                            error!,
+                            style: const TextStyle(color: Colors.white),
                           ),
-                          if (_drag != null)
-                            Positioned.fill(child: _scrubView(_drag!))
-                          else if (player.value.isBuffering || changing)
+                        )
+                      : player == null
+                      ? Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            if (widget.cover != null) widget.cover!,
+                            if (widget.cover == null &&
+                                !_prepared &&
+                                widget.prepare != null)
+                              const Text(
+                                'Checking recording parts…',
+                                style: TextStyle(color: Colors.white),
+                              ),
                             const _DelayedSpinner(),
-                        ],
-                      ),
+                          ],
+                        )
+                      : Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            AspectRatio(
+                              aspectRatio: player.value.aspectRatio,
+                              child: VideoPlayer(player),
+                            ),
+                            if (_drag != null)
+                              Positioned.fill(child: _scrubView(_drag!))
+                            else if (player.value.isBuffering || changing)
+                              const _DelayedSpinner(),
+                          ],
+                        ),
+                ),
               ),
             ),
           ),
@@ -508,7 +645,10 @@ class _PlaybackPageState extends State<PlaybackPage> {
                     ),
                     max: timeline.duration.inMilliseconds.toDouble(),
                     label: _time(position),
-                    onChangeStart: (_) => _dragging = true,
+                    onChangeStart: (_) {
+                      _stopBoost();
+                      _dragging = true;
+                    },
                     onChangeEnd: (v) {
                       if (!mounted) return;
                       _previewTimer?.cancel();

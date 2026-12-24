@@ -238,9 +238,16 @@ void main() {
     await _pad(tester, 'nextTab');
     expect(find.text('Nothing waiting to share'), findsOneWidget);
     await _pad(tester, 'back');
-    expect(find.text('Choose what you want to record'), findsOneWidget);
+    expect(
+      find.text(
+        Platform.isWindows
+            ? 'Choose screen or game'
+            : 'Choose what you want to record',
+      ),
+      findsOneWidget,
+    );
     await _pad(tester, 'previousTab');
-    expect(find.text('Make it yours'), findsOneWidget);
+    expect(find.text('Telegram'), findsOneWidget);
   });
 
   test(
@@ -372,6 +379,9 @@ void main() {
 
       await tester.tap(tab('Settings'));
       await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Appearance'));
+      await tester.tap(find.text('Appearance'));
+      await tester.pumpAndSettle();
       final seasonal = find.widgetWithText(SwitchListTile, 'December accents');
       expect(tester.widget<SwitchListTile>(seasonal).value, isTrue);
       await tester.tap(seasonal);
@@ -491,7 +501,10 @@ void main() {
       expect(find.text('Nothing waiting to share'), findsOneWidget);
       expect(find.byType(LinearProgressIndicator), findsNothing);
       await navigate(tester, 'Settings');
-      expect(find.text('Make it yours'), findsOneWidget);
+      expect(find.text('Telegram'), findsOneWidget);
+      expect(find.text('Transfer speed'), findsNothing);
+      await tester.tap(find.text('Uploads and sharing'));
+      await tester.pumpAndSettle();
       expect(
         find.text('No sharing destination selected. Recordings are local.'),
         findsOneWidget,
@@ -503,16 +516,28 @@ void main() {
   testWidgets('disconnected equipment never enables recording', (tester) async {
     final controller = await _mountShell(tester);
     expect(controller.recording, isFalse);
-    expect(find.text('Not connected'), findsOneWidget);
-    expect(find.text('Choose what you want to record'), findsOneWidget);
+    if (!Platform.isWindows) expect(find.text('Not connected'), findsOneWidget);
+    expect(
+      find.text(
+        Platform.isWindows
+            ? 'Choose screen or game'
+            : 'Choose what you want to record',
+      ),
+      findsOneWidget,
+    );
     expect(
       find.text('Your recording stays on this device. Sharing is off.'),
       findsOneWidget,
     );
-    final record = tester.widget<FilledButton>(
-      find.widgetWithText(FilledButton, 'Record'),
-    );
-    expect(record.onPressed, isNull);
+    if (Platform.isWindows) {
+      expect(find.text('Choose screen or game'), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, 'Record'), findsNothing);
+    } else {
+      final record = tester.widget<FilledButton>(
+        find.widgetWithText(FilledButton, 'Record'),
+      );
+      expect(record.onPressed, isNull);
+    }
     expect(find.text('Stop recording'), findsNothing);
     expect(tester.takeException(), isNull);
   });
@@ -522,6 +547,8 @@ void main() {
   ) async {
     await _mountShell(tester);
     await navigate(tester, 'Settings');
+    await tester.tap(find.text('Uploads and sharing'));
+    await tester.pumpAndSettle();
     final tile = find.widgetWithText(
       SwitchListTile,
       'Automatically share completed footage',

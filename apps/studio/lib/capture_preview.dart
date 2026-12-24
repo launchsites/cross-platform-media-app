@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 import 'package:studio_platform_bridge/studio_platform_bridge.dart';
 import 'workspace_controller.dart';
+import 'windows_source_picker.dart';
 
 /// A display surface only. Capture and source selection stay in the engine.
 class CapturePreview extends StatelessWidget {
@@ -54,8 +55,13 @@ class CapturePreview extends StatelessWidget {
               ),
               const SizedBox(height: 16),
               Text(
-                model.recorder?.source?.name ??
-                    'Choose what you want to record',
+                switch (model.recorder?.source) {
+                  null => 'Choose what you want to record',
+                  final source =>
+                    Platform.isWindows
+                        ? windowsSourceLabel(source)
+                        : source.name,
+                },
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: Colors.white, fontSize: 18),
               ),

@@ -156,7 +156,7 @@ class ObsClient {
       if (expectedObsVersion != null &&
           capabilities!.obsVersion != expectedObsVersion) {
         throw const ObsException(
-          'The managed recording engine version changed. Prepare equipment with the tested engine version.',
+          'The managed recording engine version changed. Set up recording again to use the tested engine version.',
         );
       }
       for (final required in ['GetRecordStatus', 'GetStreamStatus']) {

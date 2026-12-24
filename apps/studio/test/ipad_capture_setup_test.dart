@@ -165,6 +165,7 @@ void main() {
             matching: find.byType(Scrollable),
           )
           .first;
+      await tap(find.text('Uploads and sharing'));
       final wait = find.text('Wait until I stop recording');
       await tester.scrollUntilVisible(
         wait.hitTestable(),
@@ -174,13 +175,8 @@ void main() {
       await tester.tap(wait);
       await tester.pumpAndSettle();
       expect(model.waitUntilStopped, isTrue);
-      final advanced = find.text('Advanced');
-      await tester.scrollUntilVisible(
-        advanced.hitTestable(),
-        180,
-        scrollable: settingsList,
-      );
-      await tap(advanced);
+      await tap(find.byTooltip('Back to settings'));
+      await tap(find.text('Recording'));
       final manual = find.text('Manual capture format');
       await tester.scrollUntilVisible(
         manual.hitTestable(),

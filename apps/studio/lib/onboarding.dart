@@ -1,32 +1,35 @@
-import 'dart:io';
-import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 import 'branding.dart';
 import 'capture_guide.dart';
 import 'connections_page.dart';
-import 'capture_preview.dart';
 import 'workspace_controller.dart';
 
 class OnboardingPage extends StatefulWidget {
   final WorkspaceController model;
-  final Future<void> Function() chooseSource, chooseSharing;
-  final Widget? audioControls;
+  final Future<void> Function() chooseSharing;
   const OnboardingPage({
     super.key,
     required this.model,
-    required this.chooseSource,
     required this.chooseSharing,
-    this.audioControls,
   });
   @override
   State<OnboardingPage> createState() => _OnboardingPageState();
 }
 
+enum _Step { welcome, guide, sharing }
+
 class _OnboardingPageState extends State<OnboardingPage> {
-  int step = 0;
+  _Step step = _Step.welcome;
   bool working = false;
   String? failure;
+
+  void go(_Step next) => setState(() {
+    failure = null;
+    step = next;
+  });
+
   Future<void> run(Future<void> Function() action) async {
+    if (working) return;
     setState(() {
       working = true;
       failure = null;
@@ -42,260 +45,227 @@ class _OnboardingPageState extends State<OnboardingPage> {
 
   @override
   Widget build(BuildContext context) {
-    if (step == 1 && Theme.of(context).platform == TargetPlatform.iOS) {
-      return CaptureGuide(
-        model: widget.model,
-        onClose: () => setState(() => step = 0),
-        onSkip: () => setState(() => step = 2),
-        onFinish: () => setState(() => step = 2),
-      );
-    }
-    return Scaffold(
-      body: SafeArea(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 640),
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(32),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Image.asset(Brand.logoAsset, width: 56, height: 56),
-                  const SizedBox(height: 32),
-                  Text(switch (step) {
-                    0 => 'Welcome to ${Brand.name}',
-                    1 => 'Connect your equipment',
-                    _ => 'Choose where footage goes',
-                  }, style: Theme.of(context).textTheme.headlineLarge),
-                  const SizedBox(height: 16),
-                  Text(switch (step) {
-                    0 =>
-                      widget.model.connections?.telegramConfigured == true
-                          ? 'Sign in to share videos with friends. You can also record without an account.'
-                          : 'Record your gameplay and keep your videos together.',
-                    1 =>
-                      Platform.isIOS
-                          ? 'Connect your HDMI capture card, then choose its video and USB audio input. You can test an internal camera in advanced settings.'
-                          : 'We’ll prepare an isolated recording engine. Your existing recording software and settings stay separate.',
-                    _ =>
-                      'Record locally now, or choose a folder shared with your workspace. Automatic sharing is always your choice.',
-                  }),
-                  const SizedBox(height: 24),
-                  LinearProgressIndicator(value: (step + 1) / 3),
-                  const SizedBox(height: 32),
-                  if (step == 0 &&
-                      widget.model.connections?.telegramConfigured == true) ...[
-                    if (widget.model.connections?.telegram?.ready == true)
-                      Text('Telegram connected · ${widget.model.creatorName}')
-                    else ...[
-                      FilledButton.icon(
-                        onPressed: working
-                            ? null
-                            : () => run(() async {
-                                await showTelegramSignIn(context, widget.model);
-                                if (mounted &&
-                                    widget.model.connections?.telegram?.ready ==
-                                        true) {
-                                  setState(() => step = 1);
-                                }
-                              }),
-                        icon: const Icon(Icons.send_rounded),
-                        label: const Text('Sign in with Telegram'),
-                      ),
-                      const SizedBox(height: 12),
-                      const Text(
-                        'Studio uses your Telegram first name on videos you share. You can change it in Settings.',
-                      ),
-                    ],
-                  ],
-                  if (step == 1) ...[
-                    if (widget.model.notice != null) Text(widget.model.notice!),
-                    if (widget.model.error != null)
-                      Text(
-                        widget.model.error!,
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.error,
-                        ),
-                      ),
-                    const SizedBox(height: 16),
-                    OutlinedButton.icon(
-                      onPressed: working
-                          ? null
-                          : () => run(widget.model.prepareEquipment),
-                      icon: const Icon(Icons.usb),
-                      label: Text(
-                        Platform.isWindows
-                            ? 'Prepare recording equipment'
-                            : 'Check permissions and equipment',
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    OutlinedButton.icon(
-                      onPressed: working
-                          ? null
-                          : () => run(widget.chooseSource),
-                      icon: const Icon(Icons.videocam_outlined),
-                      label: Text(
-                        widget.model.recorder?.source?.name ??
-                            'Choose and preview video source',
-                      ),
-                    ),
-                    if (widget.model.recorder?.source != null) ...[
-                      if ((widget.model.format, widget.model.fps)
-                          case (final format?, final rate?)
-                          when Theme.of(context).platform ==
-                              TargetPlatform.iOS) ...[
-                        const SizedBox(height: 8),
-                        Text(
-                          '${format.label} · ${rate.toStringAsFixed(rate % 1 == 0 ? 0 : 2)} FPS',
-                        ),
-                      ],
-                      const SizedBox(height: 20),
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(12),
-                        child: LayoutBuilder(
-                          builder: (context, constraints) => SizedBox(
-                            height: math.max(
-                              constraints.maxWidth * 9 / 16,
-                              220 * MediaQuery.textScalerOf(context).scale(1),
-                            ),
-                            child: ColoredBox(
-                              color: const Color(0xff101116),
-                              child: CapturePreview(model: widget.model),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                      if (widget.audioControls != null) widget.audioControls!,
-                      if (Platform.isIOS) ...[
-                        Text(
-                          widget.model.audioNames['game'] ??
-                              'No audio input selected',
-                        ),
-                        if (widget.model.audioMeters.any(
-                          (m) => m['slot'] == 'game',
-                        ))
-                          LinearProgressIndicator(
-                            value:
-                                ((widget.model.audioMeters.firstWhere(
-                                              (m) => m['slot'] == 'game',
-                                            )['peak']
-                                            as num)
-                                        .toDouble())
-                                    .clamp(0, 1),
-                            semanticsLabel: 'Capture audio activity',
-                          ),
-                      ],
-                    ],
-                    const SizedBox(height: 16),
-                    const Text(
-                      'Let everyone in your conversation know when audio is recorded or shared.',
-                    ),
-                  ],
-                  if (step == 2) ...[
-                    if (widget.model.connections?.telegram?.ready == true) ...[
-                      FilledButton.icon(
-                        onPressed: working
-                            ? null
-                            : () => run(() async {
-                                await Navigator.of(context).push(
-                                  MaterialPageRoute<void>(
-                                    builder: (_) =>
-                                        ConnectionsPage(model: widget.model),
-                                  ),
-                                );
-                              }),
-                        icon: const Icon(Icons.send_rounded),
-                        label: const Text('Choose a private Telegram channel'),
-                      ),
-                      const SizedBox(height: 12),
-                    ],
-                    OutlinedButton.icon(
-                      onPressed: working
-                          ? null
-                          : () => run(widget.chooseSharing),
-                      icon: const Icon(Icons.folder_shared_outlined),
-                      label: const Text('Choose workspace sharing folder'),
-                    ),
-                    const SizedBox(height: 12),
-                    Text(
-                      widget.model.workspace?.autoShare == true
-                          ? 'Automatic sharing is enabled for ${widget.model.workspace!.name}.'
-                          : 'Automatic sharing is off. You can enable it in Settings.',
-                    ),
-                  ],
-                  if (failure != null) ...[
-                    const SizedBox(height: 16),
-                    Text(
-                      failure!,
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.error,
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 32),
-                  Wrap(
-                    spacing: 16,
-                    runSpacing: 12,
-                    children: [
-                      if (step > 0)
-                        TextButton(
-                          onPressed: working
-                              ? null
-                              : () => setState(() => step--),
-                          child: const Text('Back'),
-                        ),
-                      FilledButton(
-                        onPressed: working
-                            ? null
-                            : () => run(() async {
-                                if (step < 2) {
-                                  setState(() => step++);
-                                } else {
-                                  widget.model.completeOnboarding();
-                                }
-                              }),
-                        child: Text(
-                          working
-                              ? 'Preparing…'
-                              : step == 2
-                              ? 'Open your studio'
-                              : step == 0 &&
-                                    widget
-                                            .model
-                                            .connections
-                                            ?.telegramConfigured ==
-                                        true &&
-                                    widget.model.connections?.telegram?.ready !=
-                                        true
-                              ? 'Continue without Telegram'
-                              : 'Continue',
-                        ),
-                      ),
-                      if (step == 1)
-                        TextButton(
-                          onPressed: working
-                              ? null
-                              : () => setState(() => step = 2),
-                          child: const Text('Connect equipment later'),
-                        ),
-                    ],
-                  ),
-                  if (step == 2) ...[
-                    const SizedBox(height: 20),
-                    Text(
-                      widget.model.canRecord
-                          ? 'Your selected source is ready for a short test recording.'
-                          : 'Your studio is set up. Choose your recording equipment when you are ready.',
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
+    final theme = Theme.of(context);
+    final ipad = theme.platform == TargetPlatform.iOS;
+    final welcome = step == _Step.welcome;
+    final connected = widget.model.connections?.telegram?.ready == true;
+    final signIn =
+        !connected && widget.model.connections?.telegramConfigured == true;
+    final next = ipad ? _Step.guide : _Step.sharing;
+    final workspace = widget.model.workspace;
+    final small = MediaQuery.sizeOf(context).width < 480;
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    final copy = theme.textTheme.bodyLarge?.copyWith(
+      fontSize: small ? 17 : 19,
+      height: 1.45,
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    final hint = theme.textTheme.bodyMedium?.copyWith(
+      height: 1.5,
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    final primary = FilledButton.styleFrom(
+      minimumSize: const Size(0, 56),
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+      textStyle: theme.textTheme.titleMedium,
+    );
+    return TweenAnimationBuilder<double>(
+      key: ValueKey(step),
+      tween: Tween(begin: 0, end: 1),
+      duration: reduced ? Duration.zero : const Duration(milliseconds: 260),
+      curve: Curves.easeOutCubic,
+      builder: (context, value, child) => Opacity(
+        opacity: value,
+        child: Transform.translate(
+          offset: Offset(0, reduced ? 0 : 14 * (1 - value)),
+          child: child,
         ),
       ),
+      child: step == _Step.guide
+          ? CaptureGuide(
+              model: widget.model,
+              onClose: () => go(_Step.welcome),
+              onSkip: () => go(_Step.sharing),
+              onFinish: () => go(_Step.sharing),
+            )
+          : Scaffold(
+              body: SafeArea(
+                child: Center(
+                  child: SingleChildScrollView(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: small ? 24 : 40,
+                      vertical: 40,
+                    ),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 480),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Center(
+                            child: welcome
+                                ? ClipRRect(
+                                    borderRadius: BorderRadius.circular(22),
+                                    child: Image.asset(
+                                      Brand.logoAsset,
+                                      width: 88,
+                                      height: 88,
+                                    ),
+                                  )
+                                : Icon(
+                                    Icons.video_library_outlined,
+                                    size: 64,
+                                    color: theme.colorScheme.primary,
+                                  ),
+                          ),
+                          const SizedBox(height: 32),
+                          Semantics(
+                            header: true,
+                            child: Text(
+                              welcome
+                                  ? 'Welcome to ${Brand.name}'
+                                  : 'Your recordings',
+                              textAlign: TextAlign.center,
+                              style: theme.textTheme.headlineLarge?.copyWith(
+                                fontSize: small ? 32 : 40,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: -.8,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 18),
+                          Text(
+                            welcome
+                                ? ipad
+                                      ? 'Connect a capture card to record your console on this iPad.'
+                                      : 'Record a game or your whole screen. Choose what to capture when you’re ready.'
+                                : ipad
+                                ? 'Videos are saved on this iPad. You can also share them with friends.'
+                                : 'Videos are saved on this PC. You can also share them with friends.',
+                            textAlign: TextAlign.center,
+                            style: copy,
+                          ),
+                          const SizedBox(height: 40),
+                          if (welcome) ...[
+                            if (signIn) ...[
+                              FilledButton.icon(
+                                style: primary,
+                                onPressed: working
+                                    ? null
+                                    : () => run(() async {
+                                        await showTelegramSignIn(
+                                          context,
+                                          widget.model,
+                                        );
+                                        if (mounted &&
+                                            widget
+                                                    .model
+                                                    .connections
+                                                    ?.telegram
+                                                    ?.ready ==
+                                                true) {
+                                          go(next);
+                                        }
+                                      }),
+                                icon: const Icon(Icons.send_rounded),
+                                label: const Text('Sign in with Telegram'),
+                              ),
+                              const SizedBox(height: 12),
+                              TextButton(
+                                onPressed: working ? null : () => go(next),
+                                child: const Text('Continue without Telegram'),
+                              ),
+                              const SizedBox(height: 24),
+                              Text(
+                                'Sign in to share videos in a private channel. Shared videos show your Telegram first name unless you change it in Settings.',
+                                style: hint,
+                                textAlign: TextAlign.center,
+                              ),
+                            ] else ...[
+                              if (connected) ...[
+                                Text(
+                                  'Telegram connected · ${widget.model.creatorName}',
+                                  textAlign: TextAlign.center,
+                                  style: hint,
+                                ),
+                                const SizedBox(height: 20),
+                              ],
+                              FilledButton(
+                                style: primary,
+                                onPressed: working ? null : () => go(next),
+                                child: const Text('Continue'),
+                              ),
+                            ],
+                          ] else ...[
+                            if (connected) ...[
+                              OutlinedButton.icon(
+                                onPressed: working
+                                    ? null
+                                    : () => run(() async {
+                                        await Navigator.of(context).push(
+                                          MaterialPageRoute<void>(
+                                            builder: (_) => ConnectionsPage(
+                                              model: widget.model,
+                                              sharingOnly: true,
+                                            ),
+                                          ),
+                                        );
+                                      }),
+                                icon: const Icon(Icons.send_rounded),
+                                label: const Text(
+                                  'Choose a private Telegram channel',
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+                            ],
+                            OutlinedButton.icon(
+                              onPressed: working
+                                  ? null
+                                  : () => run(widget.chooseSharing),
+                              icon: const Icon(Icons.folder_shared_outlined),
+                              label: const Text('Choose a shared folder'),
+                            ),
+                            const SizedBox(height: 20),
+                            Text(
+                              workspace?.autoShare == true
+                                  ? 'Automatic sharing is enabled for ${workspace!.name}.'
+                                  : 'Automatic sharing is off. You can enable it in Settings.',
+                              textAlign: TextAlign.center,
+                              style: hint,
+                            ),
+                            const SizedBox(height: 40),
+                            FilledButton(
+                              style: primary,
+                              onPressed: working
+                                  ? null
+                                  : () => run(() async {
+                                      widget.model.completeOnboarding();
+                                    }),
+                              child: const Text('Open your studio'),
+                            ),
+                            const SizedBox(height: 12),
+                            TextButton(
+                              onPressed: working
+                                  ? null
+                                  : () =>
+                                        go(ipad ? _Step.guide : _Step.welcome),
+                              child: const Text('Back'),
+                            ),
+                          ],
+                          if (failure != null) ...[
+                            const SizedBox(height: 20),
+                            Text(
+                              failure!,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: theme.colorScheme.error),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
     );
   }
 }

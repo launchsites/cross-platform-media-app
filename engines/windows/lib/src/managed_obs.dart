@@ -190,7 +190,7 @@ class ManagedObs {
     );
     if (!await executable.exists()) {
       throw const ObsException(
-        'Select Prepare equipment to set up recording on this PC.',
+        'Choose a screen or game to set up recording on this PC.',
       );
     }
   }

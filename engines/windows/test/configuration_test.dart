@@ -622,21 +622,28 @@ void main() {
     },
   );
   test(
-    'preview continues with a bounded smaller image during active outputs',
+    'preview avoids screenshots during either output and resumes after both stop',
     () async {
-      peer.recording = true;
-      peer.streaming = true;
       final preview = ObsSourcePreview(client, onError: (e) => fail('$e'));
       addTearDown(preview.dispose);
-      expect(await preview.capture(), [1, 2, 3]);
-      final call = peer.calls.lastWhere(
-        (c) => c['type'] == 'GetSourceScreenshot',
+      peer.calls.clear();
+      for (final (record, stream) in [
+        (true, false),
+        (true, true),
+        (false, true),
+      ]) {
+        peer.recording = record;
+        peer.streaming = stream;
+        expect(await preview.capture(), isNull);
+        expect(peer.recording, record);
+        expect(peer.streaming, stream);
+      }
+      expect(
+        peer.calls.where((c) => c['type'] == 'GetSourceScreenshot'),
+        isEmpty,
       );
-      expect(call['data']['imageWidth'], 640);
-      expect(call['data']['imageHeight'], 360);
-      expect(await preview.capture(), isNull);
-      expect(peer.recording, isTrue);
-      expect(peer.streaming, isTrue);
+      peer.streaming = false;
+      expect(await preview.capture(), [1, 2, 3]);
     },
   );
   test(

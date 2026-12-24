@@ -47,17 +47,18 @@ void main() {
     addTearDown(model.dispose);
     await tester.pumpWidget(
       MaterialApp(
-        home: OnboardingPage(
-          model: model,
-          chooseSource: () async {},
-          chooseSharing: () async {},
-        ),
+        home: OnboardingPage(model: model, chooseSharing: () async {}),
       ),
     );
     expect(find.byType(TextField), findsNothing);
     await tester.tap(find.text('Continue'));
     await tester.pumpAndSettle();
-    expect(find.text('Connect your equipment'), findsOneWidget);
+    expect(find.text('Your recordings'), findsOneWidget);
+    expect(find.text('Connect your equipment'), findsNothing);
+    await tester.ensureVisible(find.text('Back'));
+    await tester.tap(find.text('Back'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('game or your whole screen'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

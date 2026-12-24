@@ -4,8 +4,8 @@ import 'dart:typed_data';
 import 'obs_client.dart';
 import 'sources.dart';
 
-/// A real, deliberately low-cadence source preview. Active outputs use a smaller
-/// image at most once every two seconds to bound GPU readback/PNG overhead.
+/// Only request screenshots before recording or streaming, so active games
+/// avoid the cost of GPU readback and PNG encoding.
 /// Single-flight requests never queue a backlog or mutate capture outputs.
 class ObsSourcePreview {
   final ObsClient client;
@@ -34,15 +34,13 @@ class ObsSourcePreview {
     try {
       final state = await client.refreshState();
       if (_disposed || generation != _generation) return null;
-      final active = state.recording || state.streaming;
-      if (_clock.elapsedMilliseconds - _lastCapture < (active ? 2000 : 1000))
-        return null;
+      if (state.recording || state.streaming) return null;
       _lastCapture = _clock.elapsedMilliseconds;
       final response = await client.request('GetSourceScreenshot', {
         'sourceName': sourceName,
         'imageFormat': 'png',
-        'imageWidth': active ? 640 : 960,
-        'imageHeight': active ? 360 : 540,
+        'imageWidth': 960,
+        'imageHeight': 540,
       });
       if (_disposed || generation != _generation) return null;
       final data = response['imageData'] as String;

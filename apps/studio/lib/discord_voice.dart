@@ -239,9 +239,14 @@ class VoiceController extends ChangeNotifier {
 }
 
 class VoicePanel extends StatefulWidget {
-  const VoicePanel(this.voice, {super.key, this.settings = false});
+  const VoicePanel(
+    this.voice, {
+    super.key,
+    this.settings = false,
+    this.standalone = false,
+  });
   final VoiceController voice;
-  final bool settings;
+  final bool settings, standalone;
   @override
   State<VoicePanel> createState() => _VoicePanelState();
 }
@@ -305,24 +310,36 @@ class _VoicePanelState extends State<VoicePanel> {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.headset_mic_outlined),
-            title: const Text('Discord voices'),
-            subtitle: Text(v.status),
-            trailing: Icon(expanded ? Icons.expand_less : Icons.expand_more),
-            onTap: () => setState(() => expanded = !expanded),
-          ),
-          if (expanded && v.available) ...[
+          if (!widget.standalone)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.headset_mic_outlined),
+              title: const Text('Discord voices'),
+              subtitle: Text(v.status),
+              trailing: Icon(expanded ? Icons.expand_less : Icons.expand_more),
+              onTap: () => setState(() => expanded = !expanded),
+            ),
+          if (widget.standalone) ...[
+            Text(v.status),
+            const SizedBox(height: 20),
+          ],
+          if ((widget.standalone || expanded) && v.available) ...[
             if (!v.connected) ...[
               const Text(
-                'Use a personal Discord bot. In Discord, choose New Application, then Bot → Reset Token. Leave privileged intents off.',
+                '1. Open Discord and choose New Application. Give your bot a name.',
               ),
               TextButton(
                 onPressed: () =>
                     openLink('https://discord.com/developers/applications'),
                 child: const Text('Create my bot'),
               ),
+              const SizedBox(height: 16),
+              const Text(
+                '2. Open Bot → Reset Token and copy the token. Leave privileged intents off.',
+              ),
+              const SizedBox(height: 20),
+              const Text('3. Paste the token here. Keep it private.'),
+              const SizedBox(height: 12),
               TextField(
                 controller: input,
                 obscureText: true,
@@ -332,6 +349,7 @@ class _VoicePanelState extends State<VoicePanel> {
                   labelText: 'Personal bot token',
                 ),
               ),
+              const SizedBox(height: 16),
               FilledButton(
                 onPressed: locked
                     ? null

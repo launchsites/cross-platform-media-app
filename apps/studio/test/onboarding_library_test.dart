@@ -269,10 +269,8 @@ void main() {
         await tester.ensureVisible(find.text('Continue'));
         await tester.tap(find.text('Continue'));
         await tester.pumpAndSettle();
-        expect(find.text('Connect your equipment'), findsOneWidget);
-        await tester.ensureVisible(find.text('Connect equipment later'));
-        await tester.tap(find.text('Connect equipment later'));
-        await tester.pumpAndSettle();
+        expect(find.text('Connect your equipment'), findsNothing);
+        expect(find.text('Your recordings'), findsOneWidget);
         expect(
           find.text('Automatic sharing is off. You can enable it in Settings.'),
           findsOneWidget,
@@ -283,13 +281,21 @@ void main() {
         expect(harness.model.onboardingRequired, isFalse);
         expect(harness.model.database!.readSetting('creatorName'), isNull);
         expect(harness.model.workspace!.autoShare, isFalse);
-        expect(find.text('Not connected'), findsOneWidget);
-        expect(
-          tester
-              .widget<FilledButton>(find.widgetWithText(FilledButton, 'Record'))
-              .onPressed,
-          isNull,
-        );
+        if (Platform.isWindows) {
+          expect(find.text('Choose screen or game'), findsOneWidget);
+          expect(find.widgetWithText(FilledButton, 'Record'), findsNothing);
+        } else {
+          expect(find.text('Not connected'), findsOneWidget);
+          expect(
+            tester
+                .widget<FilledButton>(
+                  find.widgetWithText(FilledButton, 'Record'),
+                )
+                .onPressed,
+            isNull,
+          );
+        }
+
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.runAsync(() async {
           await harness.close();
@@ -311,6 +317,9 @@ void main() {
         harness.model.database!.writeSetting('onboardingComplete', true);
         await mount(tester, harness.model);
         await navigateTo(tester, 'Settings');
+        await tester.ensureVisible(find.text('Workspace'));
+        await tester.tap(find.text('Workspace'));
+        await tester.pumpAndSettle();
         await tester.scrollUntilVisible(
           find.text('Workspace timezone'),
           200,

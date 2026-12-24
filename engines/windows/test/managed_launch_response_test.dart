@@ -15,7 +15,7 @@ void main() {
         isA<ObsException>().having(
           (e) => e.message,
           'instructions',
-          contains('Prepare equipment'),
+          contains('Choose a screen or game'),
         ),
       ),
     );
