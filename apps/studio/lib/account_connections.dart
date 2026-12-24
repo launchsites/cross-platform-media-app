@@ -93,9 +93,11 @@ class AccountConnections extends ChangeNotifier {
   String? telegramError;
   static const _telegramId = int.fromEnvironment('TELEGRAM_API_ID');
   static const _telegramHash = String.fromEnvironment('TELEGRAM_API_HASH');
+  static final _packagedTelegram = WindowsTelegramRegistration.load();
   bool get telegramConfigured =>
       _telegramConfigurationFactory != null ||
-      (_telegramId > 0 && _telegramHash.isNotEmpty);
+      (_telegramId > 0 && _telegramHash.isNotEmpty) ||
+      _packagedTelegram != null;
 
   String clientId(StreamPlatform platform) =>
       _publicClientIds?[platform] ??
@@ -470,8 +472,8 @@ class AccountConnections extends ChangeNotifier {
       final configuration =
           _telegramConfigurationFactory?.call(support) ??
           TelegramConfiguration(
-            apiId: _telegramId,
-            apiHash: _telegramHash,
+            apiId: _packagedTelegram?.apiId ?? _telegramId,
+            apiHash: _packagedTelegram?.apiHash ?? _telegramHash,
             sessionDirectory: Directory(
               p.join(support.path, 'telegram-account'),
             ),

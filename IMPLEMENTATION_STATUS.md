@@ -241,3 +241,7 @@ The eight-second **naïve AAC copy-concat baseline** preserves 240 video frames 
 9. Complete target accessibility/usability review and fix all issues discovered by the physical checklist. Optional account/overlay features need not block a dependable offline recording workflow.
 
 See [TESTING.md](TESTING.md), [hardware validation](docs/HARDWARE_VALIDATION.md), [distribution](docs/DISTRIBUTION.md), [Windows engine](docs/WINDOWS_ENGINE.md), [iPad engine](docs/IPADOS_ENGINE.md), [native editing export](docs/IPADOS_EXPORT.md), and [storage/transfers](docs/TRANSFERS.md).
+
+## Private Windows packaging
+
+Windows can load a local distributor registration beside the packaged TDLib library when neither Telegram build setting is defined. Keep this file out of source control and public artifacts. Anyone with the private installer can extract the application registration. User sign-in is still required.

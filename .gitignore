@@ -26,3 +26,5 @@ engines/ipados/ios/studio_apple/Frameworks/
 
 __pycache__/
 *.py[cod]
+
+studio-registration.json

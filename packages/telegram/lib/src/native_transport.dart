@@ -5,6 +5,8 @@ import 'dart:io';
 
 import 'package:ffi/ffi.dart';
 
+import 'windows_registration.dart';
+
 /// JSON requests/responses in TDLib receive order. Implementations used in tests
 /// must be explicitly test-only; production opens the actual native library.
 abstract interface class TdJsonTransport {
@@ -79,11 +81,8 @@ final class NativeTdJsonTransport implements TdJsonTransport {
       } else if (Platform.isIOS) {
         library = DynamicLibrary.process();
       } else if (Platform.isWindows) {
-        final base = File(Platform.resolvedExecutable).parent.path;
-        final path =
-            '$base${Platform.pathSeparator}tools${Platform.pathSeparator}tdlib${Platform.pathSeparator}tdjson.dll';
-        if (FileSystemEntity.typeSync(path, followLinks: false) !=
-            FileSystemEntityType.file) {
+        final path = packagedTdlibPath(Platform.resolvedExecutable);
+        if (path == null) {
           throw const TdNativeUnavailable(
             'Telegram support is not installed. Install the application package containing TDLib.',
           );
