@@ -11,6 +11,23 @@ import 'package:studio_database/studio_database.dart';
 import 'package:studio_design_system/studio_design_system.dart';
 import 'package:studio_storage/studio_storage.dart';
 
+// The player opens the actual media later. Preparation may inspect the
+// container with random access, but streaming the entire file is a regression.
+class _MetadataOnlyFile extends Fake implements File {
+  _MetadataOnlyFile(this.file);
+  final File file;
+
+  @override
+  String get path => file.path;
+
+  @override
+  Future<int> length() => file.length();
+
+  @override
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) =>
+      file.open(mode: mode);
+}
+
 void main() {
   late Directory root;
   late StudioDatabase database;
@@ -55,9 +72,30 @@ void main() {
       ),
     );
     for (final (sequence, start, end) in parts) {
-      final file = await File(
-        p.join(root.path, '$id-$sequence.mp4'),
-      ).writeAsBytes([1, 2, sequence]);
+      final file = await File(p.join(root.path, '$id-$sequence.mp4'))
+          .writeAsBytes([
+            0,
+            0,
+            0,
+            16,
+            ...'ftypisom'.codeUnits,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            9,
+            ...'moov'.codeUnits,
+            1,
+            0,
+            0,
+            0,
+            9,
+            ...'mdat'.codeUnits,
+            sequence,
+          ]);
       await database.addReadySegment(
         SegmentRecord(
           id: '$id-$sequence',
@@ -165,6 +203,49 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  testWidgets('Playback checks part metadata without streaming file contents', (
+    tester,
+  ) async {
+    await tester.runAsync(() async {
+      await save('local', 'Local recording', [
+        (0, 0, 1000000),
+        (1, 1000000, 2000000),
+      ], expectedCount: 2);
+    });
+    await openGallery(tester);
+    await details(tester, 'local');
+    await tester.tap(find.text('Play recording'));
+    await tester.pump();
+    final prepare = tester
+        .widget<PlaybackPage>(find.byType(PlaybackPage, skipOffstage: false))
+        .prepare!;
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.runAsync(() async {
+      final files = {
+        for (final part in database.segments('local'))
+          part.path: File(part.path),
+      };
+      final inspected = <String>[];
+      final result = await IOOverrides.runZoned(
+        () => prepare(() => true),
+        createFile: (path) {
+          inspected.add(path);
+          return _MetadataOnlyFile(files[path]!);
+        },
+      );
+      expect(result, isNull);
+      expect(inspected, files.keys.toList());
+      final second = files.values.last;
+      await second.writeAsBytes(List.filled(await second.length(), 0));
+      expect(await prepare(() => true), startsWith('Part 2 could not be read'));
+      await second.writeAsBytes([1, 2]);
+      expect(await prepare(() => true), startsWith('Part 2 has changed size'));
+      await second.delete();
+      expect(await prepare(() => true), startsWith('Part 2 is missing'));
+      expect(await prepare(() => false), isNull);
+    });
+  });
 
   testWidgets(
     'Gallery blocks a discontinuous timeline and labels a contiguous recovered portion',

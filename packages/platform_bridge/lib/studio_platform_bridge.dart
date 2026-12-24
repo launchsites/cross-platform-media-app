@@ -98,17 +98,43 @@ class AppleRecordingEngine
       (throw StateError('The native exporter returned no output.'));
   static Future<void> cancelEditingExport(String operationId) => channel
       .invokeMethod<void>('cancelEditingExport', {'operationId': operationId});
+  static Future<Uint8List?> recentGameFrame(
+    String recordingId,
+    Duration position,
+  ) async {
+    if (recordingId.isEmpty || position.isNegative) return null;
+    final bytes = await channel.invokeMethod<Uint8List>('recentGameFrame', {
+      'recordingId': recordingId,
+      'timeSeconds': position.inMicroseconds / Duration.microsecondsPerSecond,
+    });
+    return bytes == null || bytes.isEmpty || bytes.length > 48 * 1024
+        ? null
+        : bytes;
+  }
+
   static Future<String?> thumbnail(
     String path, {
     Duration position = const Duration(seconds: 2),
     bool cacheOnly = false,
+    int maxWidth = 640,
+    double? maxTimeErrorSeconds,
   }) async {
     final result = await channel.invokeMapMethod<String, dynamic>('thumbnail', {
       'path': path,
-      'maxWidth': 640,
+      'maxWidth': maxWidth,
       'timeSeconds': position.inMicroseconds / Duration.microsecondsPerSecond,
       'cacheOnly': cacheOnly,
     });
+    if (maxTimeErrorSeconds != null) {
+      final actual = result?['actualTimeSeconds'];
+      final requested =
+          position.inMicroseconds / Duration.microsecondsPerSecond;
+      if (actual is! num ||
+          !actual.isFinite ||
+          (actual - requested).abs() > maxTimeErrorSeconds) {
+        return null;
+      }
+    }
     return result?['path'] as String?;
   }
 

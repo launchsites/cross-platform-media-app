@@ -1,3 +1,4 @@
+import 'package:studio_media/studio_media.dart' show Mp4ContainerProbe;
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
@@ -31,6 +32,7 @@ import 'capture_preview.dart';
 import 'capture_guide.dart';
 import 'connections_page.dart';
 import 'controller_navigation.dart';
+import 'highlight_shortcuts.dart';
 import 'overlay_page.dart';
 import 'telegram_sponsored.dart';
 import 'transfer_progress.dart';
@@ -167,6 +169,7 @@ class _WorkspaceShellState extends State<WorkspaceShell>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (Platform.isWindows) m.attachHighlightShortcuts();
   }
 
   @override
@@ -185,6 +188,7 @@ class _WorkspaceShellState extends State<WorkspaceShell>
   @override
   void dispose() {
     _wake?.cancel();
+    m.detachHighlightShortcuts();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -756,6 +760,8 @@ class _WorkspaceShellState extends State<WorkspaceShell>
               ),
             ),
             if (m.recording) _highlightButton(context, m),
+            if (m.recording && m.highlightShortcuts != null)
+              HighlightHint(m.highlightShortcuts!),
             if (voiceTrial && Platform.isWindows) VoicePanel(m.discordVoice),
             const SizedBox(height: 16),
             QuietPanel(
@@ -1559,12 +1565,81 @@ class _WorkspaceShellState extends State<WorkspaceShell>
     onSelected: (value) => _selectGalleryRecording(recording.id, value),
     actionLabel: recording.hasGaps
         ? 'Waiting for missing parts'
+        : _canWatch(recording)
+        ? 'Watch now'
         : 'Download missing footage',
-    actionIcon: Icons.download_outlined,
+    actionIcon: _canWatch(recording)
+        ? Icons.play_arrow
+        : Icons.download_outlined,
     onActivate: recording.hasGaps
         ? null
+        : _canWatch(recording)
+        ? () => run(() => _watchRecording(recording))
         : () => run(() => m.downloadRecording(recording)),
   );
+
+  bool _canWatch(RemoteRecording recording) =>
+      m.workspace?.storageProviderId == 'telegram' &&
+      recording.isComplete &&
+      !recording.hasGaps;
+
+  Future<void> _watchRecording(RemoteRecording recording) => _watch(
+    recording.displayTitle,
+    [for (final segment in recording.segments) segment.remoteFile],
+    [
+      for (final segment in recording.segments)
+        Duration(microseconds: segment.endOffsetUs - segment.startOffsetUs),
+    ],
+  );
+
+  Future<void> _watch(
+    String title,
+    List<RemoteFile> files,
+    List<Duration> times,
+  ) async {
+    if (_galleryPlayerOpen) return;
+    if (m.recording || m.broadcastHealth.active) {
+      throw StateError('Finish recording or streaming first.');
+    }
+    _galleryPlayerOpen = true;
+    try {
+      final server = await m.openPlayback(files);
+      try {
+        if (!mounted) return;
+        Widget? preview(int index) {
+          final bytes = telegramVideoThumbnail(files[index]);
+          return bytes == null
+              ? null
+              : Image.memory(
+                  bytes,
+                  fit: BoxFit.contain,
+                  errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                );
+        }
+
+        await Navigator.push<void>(
+          context,
+          MaterialPageRoute<void>(
+            builder: (_) => PlaybackPage(
+              title: title,
+              autoPlay: true,
+              cover: preview(0),
+              previewForPart: preview,
+              onSeekTarget: server.seek,
+              parts: [
+                for (var i = 0; i < files.length; i++)
+                  PlaybackPart(server.url(i), times[i]),
+              ],
+            ),
+          ),
+        );
+      } finally {
+        await server.close();
+      }
+    } finally {
+      _galleryPlayerOpen = false;
+    }
+  }
 
   RemoteRecording? _sharedRecording(String id) =>
       m.remoteRecordings.where((recording) => recording.id == id).firstOrNull;
@@ -1699,6 +1774,17 @@ class _WorkspaceShellState extends State<WorkspaceShell>
                           : 'Play saved footage',
                     ),
                   ),
+                if (local.problem != null &&
+                    shared != null &&
+                    _canWatch(shared))
+                  FilledButton.icon(
+                    icon: const Icon(Icons.play_arrow),
+                    label: const Text('Watch now'),
+                    onPressed: () {
+                      Navigator.pop(c);
+                      run(() => _watchRecording(shared));
+                    },
+                  ),
                 if (local.problem != null && shared?.isComplete == true)
                   FilledButton.icon(
                     icon: const Icon(Icons.download),
@@ -1801,6 +1887,17 @@ class _WorkspaceShellState extends State<WorkspaceShell>
         MaterialPageRoute<void>(
           builder: (_) => PlaybackPage(
             title: current.displayTitle,
+            autoPlay: true,
+            cover: GalleryThumbnail(
+              fallback: const SizedBox.shrink(),
+              load: () => m.thumbnailFor(current),
+            ),
+            scrubImage: Platform.isIOS
+                ? (index, position) => AppleRecordingEngine.thumbnail(
+                    segments[index].path,
+                    position: position,
+                  )
+                : null,
             prepare: (isCurrent) => _verifyGalleryPlayback(segments, isCurrent),
             parts: [
               for (final segment in segments)

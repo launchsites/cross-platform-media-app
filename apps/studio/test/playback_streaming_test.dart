@@ -1,0 +1,191 @@
+import 'dart:async';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:studio_app/playback.dart';
+import 'package:video_player/video_player.dart';
+
+const _length = Duration(minutes: 5);
+const _parts = [
+  PlaybackPart('http://127.0.0.1:11000/first', _length),
+  PlaybackPart('http://127.0.0.1:11000/second', _length),
+  PlaybackPart('http://127.0.0.1:11000/last', _length),
+];
+
+void main() {
+  test('only a numeric loopback range server is a valid network source', () {
+    expect(_parts.first.loopback?.host, '127.0.0.1');
+    expect(const PlaybackPart('/local.mp4', _length).loopback, isNull);
+    for (final path in [
+      'https://example.com/a',
+      'http://127.0.0.1:9000@example.com/a',
+      'http://localhost:1234/a',
+    ]) {
+      expect(() => PlaybackPart(path, _length).loopback, throwsArgumentError);
+    }
+  });
+
+  testWidgets('cover stays visible and loading indicator waits two seconds', (
+    tester,
+  ) async {
+    final gate = Completer<void>();
+    final players = <_Fake>[];
+    await _mount(tester, players, gate: gate);
+    await tester.pump(const Duration(milliseconds: 1999));
+    expect(find.text('Poster'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    gate.complete();
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Poster'), findsNothing);
+    expect(find.byTooltip('Pause'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(players.single.disposals, 1);
+  });
+
+  testWidgets(
+    'prepares a single silent successor and promotes it at the join',
+    (tester) async {
+      final players = <_Fake>[];
+      await _mount(tester, players);
+      final first = players.single;
+      first.value = first.value.copyWith(
+        position: const Duration(seconds: 280),
+      );
+      expect(players.length, 1);
+      for (var t = 290; t < 300; t++) {
+        first.value = first.value.copyWith(position: Duration(seconds: t));
+        await tester.pump();
+      }
+      expect(players.length, 2);
+      expect(players.last.value.isPlaying, isFalse);
+      first.value = first.value.copyWith(
+        position: _length,
+        isCompleted: true,
+        isPlaying: false,
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(first.disposals, 1);
+      expect(players.length, 2);
+      expect(players.last.value.isPlaying, isTrue);
+      expect(find.text('05:00'), findsOneWidget);
+      players.last.value = players.last.value.copyWith(
+        position: const Duration(seconds: 299),
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(players.length, 3);
+      expect(players.map((p) => p.disposals), [1, 1, 1]);
+    },
+  );
+
+  testWidgets('retries from the last good position after a network failure', (
+    tester,
+  ) async {
+    final players = <_Fake>[];
+    await _mount(tester, players);
+    players.single.value = players.single.value.copyWith(
+      position: const Duration(seconds: 80),
+    );
+    players.single.value = VideoPlayerValue.erroneous('private error');
+    await tester.pump();
+    expect(find.textContaining('private error'), findsNothing);
+    await tester.tap(find.byTooltip('Try playback again'));
+    await tester.pump();
+    await tester.pump();
+    expect(players.last.value.position, const Duration(seconds: 80));
+    expect(players.last.value.isPlaying, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(players.map((p) => p.disposals), [1, 1]);
+  });
+
+  testWidgets(
+    'drag previews are throttled, only release seeks, unused standby closes',
+    (tester) async {
+      final jumps = <(int, Duration)>[];
+      final previews = <(int, Duration)>[];
+      final players = <_Fake>[];
+      await _mount(tester, players, jumps: jumps, previews: previews);
+      players.single.value = players.single.value.copyWith(
+        position: const Duration(seconds: 299),
+      );
+      await tester.pump();
+      final slider = tester.widget<Slider>(find.byType(Slider));
+      slider.onChangeStart!(299000);
+      for (var i = 0; i < 50; i++) {
+        slider.onChanged!(615000.0 + i * 1000);
+      }
+      await tester.pump(const Duration(milliseconds: 179));
+      expect(jumps, isEmpty);
+      expect(previews, isEmpty);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(previews, [(2, const Duration(minutes: 1))]);
+      slider.onChangeEnd!(664000);
+      await tester.pump();
+      await tester.pump();
+      expect(jumps, [(2, const Duration(seconds: 64))]);
+      expect(players.map((p) => p.disposals), [1, 1, 0]);
+      expect(players.last.value.position, const Duration(seconds: 64));
+      expect(players.last.value.isPlaying, isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+}
+
+Future<void> _mount(
+  WidgetTester tester,
+  List<_Fake> players, {
+  Completer<void>? gate,
+  List<(int, Duration)>? jumps,
+  List<(int, Duration)>? previews,
+}) async {
+  await tester.pumpWidget(
+    MaterialApp(
+      home: PlaybackPage(
+        title: 'Playlist',
+        parts: _parts,
+        cover: const Text('Poster'),
+        onSeekTarget: (part, offset) => jumps?.add((part, offset)),
+        scrubImage: (part, offset) async {
+          previews?.add((part, offset));
+          return null;
+        },
+        controllerFactory: (file) {
+          final player = _Fake(file, gate);
+          players.add(player);
+          return player;
+        },
+      ),
+    ),
+  );
+  await tester.pump();
+  await tester.pump();
+}
+
+class _Fake extends VideoPlayerController {
+  _Fake(super.file, this.gate) : super.file();
+  final Completer<void>? gate;
+  int disposals = 0;
+  @override
+  Future<void> initialize() async {
+    await gate?.future;
+    value = const VideoPlayerValue(
+      duration: _length,
+      size: Size(16, 9),
+      isInitialized: true,
+    );
+  }
+
+  @override
+  Future<void> seekTo(Duration position) async =>
+      value = value.copyWith(position: position);
+  @override
+  Future<void> play() async => value = value.copyWith(isPlaying: true);
+  @override
+  Future<void> dispose() async {
+    disposals++;
+    await super.dispose();
+  }
+}

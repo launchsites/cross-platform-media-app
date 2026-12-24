@@ -1,4 +1,5 @@
 #include "flutter_window.h"
+#include "highlight_shortcuts.h"
 
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
@@ -215,6 +216,8 @@ bool FlutterWindow::OnCreate() {
   }
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
+  highlight_shortcuts_ = std::make_unique<HighlightShortcuts>(
+      GetHandle(), flutter_controller_->engine()->messenger());
   controller_input_ = std::make_unique<ControllerInput>(
       flutter_controller_->engine()->messenger());
   if (CanReadController(GetHandle())) controller_input_->Start(GetHandle());
@@ -232,6 +235,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  highlight_shortcuts_.reset();
   controller_input_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
@@ -244,6 +248,10 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_HOTKEY && highlight_shortcuts_ &&
+      highlight_shortcuts_->Handle(wparam, lparam)) {
+    return 0;
+  }
   if (controller_input_ &&
       controller_input_->HandleWindowMessage(hwnd, message, wparam)) {
     return 0;

@@ -46,7 +46,71 @@ extension SharedMoments on WorkspaceController {
     return mergeMarks(marks);
   }
 
-  Future<bool Function()?> markLast(Duration length) async {
+  /// Only the live capture's tiny preview buffer or a finalized local part
+  /// may supply a frame. Never open the writer's current file or fetch media.
+  Future<Uint8List?> highlightPreview(
+    String recordingId,
+    Duration position,
+    bool Function() current,
+  ) async {
+    bool active() =>
+        current() &&
+        !_shuttingDown &&
+        recording &&
+        activeRecordingId == recordingId &&
+        !_pressureReasons.contains('thermal') &&
+        !_pressureReasons.contains('disk');
+    if (!active() || position.isNegative || position > duration) return null;
+    final recent = await AppleRecordingEngine.recentGameFrame(
+      recordingId,
+      position,
+    );
+    if (!active()) return null;
+    if (recent != null) return recent;
+    if (broadcastHealth.active) return null;
+    final us = position.inMicroseconds;
+    final part = database
+        ?.segments(recordingId)
+        .where((part) => part.startOffsetUs <= us && us < part.endOffsetUs)
+        .firstOrNull;
+    if (part == null) return null;
+    final offset = Duration(microseconds: us - part.startOffsetUs);
+    final path = await _thumbnailQueue.run(
+      'clip:$recordingId:${part.sequence}:$us',
+      () async {
+        if (!active() ||
+            broadcastHealth.active ||
+            await FileSystemEntity.type(part.path, followLinks: false) !=
+                FileSystemEntityType.file ||
+            await File(part.path).length() != part.sizeBytes ||
+            !active()) {
+          return null;
+        }
+        return AppleRecordingEngine.thumbnail(
+          part.path,
+          position: offset,
+          maxWidth: 256,
+          maxTimeErrorSeconds: 5,
+        ).timeout(const Duration(seconds: 6));
+      },
+    );
+    if (!active() ||
+        path == null ||
+        await FileSystemEntity.type(path, followLinks: false) !=
+            FileSystemEntityType.file ||
+        await File(path).length() > 512 * 1024) {
+      return null;
+    }
+    return File(path).readAsBytes();
+  }
+
+  Future<bool Function()?> markLast(
+    Duration length, {
+    ({String recordingId, Duration elapsed})? at,
+  }) async {
+    if (at != null && at.recordingId != activeRecordingId) {
+      throw StateError('That recording has ended.');
+    }
     final rec = activeRecordingId == null
         ? null
         : database?.recording(activeRecordingId!);
@@ -54,7 +118,9 @@ extension SharedMoments on WorkspaceController {
       throw StateError('Start a recording first.');
     }
     final start = rec.startUtc.microsecondsSinceEpoch;
-    final end = start + duration.inMicroseconds;
+    final elapsed = at?.elapsed ?? duration;
+    if (elapsed > duration) throw StateError('That recording has changed.');
+    final end = start + elapsed.inMicroseconds;
     if (end <= start) throw StateError('Wait for the first second of video.');
     final key = _marksKey;
     final id = _saveMoment(

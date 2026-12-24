@@ -501,6 +501,7 @@ final class TelegramStorageProvider
         caption: index.mediaCaption,
       ), media.preview);
     }
+    _playbackFiles = files;
     return (
       files: files,
       issues: issues,
@@ -1316,6 +1317,137 @@ final class TelegramStorageProvider
     }
   }
 
+  Map<String, _Reference>? _playbackFiles;
+  Future<void>? _playbackScan;
+
+  /// Reads one exact player range from TDLib's cache or fetches just that
+  /// range. Partial reads are never promoted to verified, saved recordings.
+  Future<Uint8List> playbackRange(
+    RemoteFile remote,
+    int offset,
+    int length,
+    CancellationToken cancellation,
+  ) => _guard(() async {
+    cancellation.throwIfCancelled();
+    if (remote.providerId != id ||
+        remote.bytes > maximumFileBytes ||
+        offset < 0 ||
+        length <= 0 ||
+        length > 1024 * 1024 ||
+        offset > remote.bytes - length) {
+      throw const ProviderFailure('Invalid Telegram playback range.');
+    }
+    if (!account.ready)
+      throw const ProviderFailure(
+        'Reconnect Telegram to play this recording.',
+        requiresAuthentication: true,
+      );
+    if (_playbackFiles?[remote.key] == null) {
+      await (_playbackScan ??= _scan()
+          .then<void>((_) {})
+          .whenComplete(() => _playbackScan = null));
+      cancellation.throwIfCancelled();
+    }
+    final reference = _playbackFiles?[remote.key];
+    if (reference == null ||
+        reference.remote.sha256 != remote.sha256 ||
+        reference.remote.bytes != remote.bytes)
+      throw _changedNativeFile;
+    final fileId = _number(reference.file['id']);
+    final unique = _remoteUnique(reference.file);
+    if (fileId <= 0 || unique.isEmpty) throw _changedNativeFile;
+    final key = _nativeKey(reference.file);
+    const unavailable = ProviderFailure(
+      'This part is still loading. Try again shortly.',
+      retryable: true,
+    );
+    Map<String, Object?> checkedLocal(Map<String, Object?> file) {
+      if (file['@type'] != 'file' ||
+          file['id'] != fileId ||
+          file['size'] != remote.bytes ||
+          _remoteUnique(file) != unique) {
+        throw _changedNativeFile;
+      }
+      return _map(file['local']);
+    }
+
+    bool covers(Map<String, Object?> local) {
+      if (local['is_downloading_completed'] == true) return true;
+      // downloaded_size includes discontiguous data after a seek.
+      final start = local['download_offset'];
+      final prefix = local['downloaded_prefix_size'];
+      return start is int &&
+          prefix is int &&
+          start >= 0 &&
+          start <= offset &&
+          prefix <= remote.bytes - start &&
+          prefix >= offset - start + length;
+    }
+
+    Future<Uint8List> read({required bool cacheOnly}) async {
+      var local = checkedLocal(
+        await account.request('getFile', {'file_id': fileId}),
+      );
+      cancellation.throwIfCancelled();
+      if (!covers(local)) {
+        if (cacheOnly || local['is_downloading_active'] == true)
+          throw unavailable;
+        var finished = false;
+        try {
+          final reply = await _cancelWhileWaiting(
+            account.request('downloadFile', {
+              'file_id': fileId,
+              'priority': 24,
+              'offset': offset,
+              'limit': length,
+              'synchronous': true,
+            }, const Duration(seconds: 12)),
+            cancellation,
+          );
+          finished = true;
+          local = checkedLocal(reply);
+          if (!covers(local)) throw unavailable;
+        } finally {
+          if (!finished) {
+            try {
+              await account.request('cancelDownloadFile', {
+                'file_id': fileId,
+                'only_if_pending': false,
+              }, const Duration(seconds: 2));
+            } on TelegramException {
+              // The request may already have completed.
+            }
+          }
+        }
+      }
+      final path = local['path'];
+      if (path is! String || path.isEmpty) throw unavailable;
+      await _safeCachedPath(path);
+      cancellation.throwIfCancelled();
+      final handle = await File(path).open();
+      try {
+        final size = await handle.length();
+        if (size < offset + length ||
+            size > remote.bytes ||
+            (local['is_downloading_completed'] == true &&
+                size != remote.bytes)) {
+          throw unavailable;
+        }
+        await handle.setPosition(offset);
+        final result = await handle.read(length);
+        cancellation.throwIfCancelled();
+        if (result.length != length) throw unavailable;
+        return result;
+      } finally {
+        await handle.close();
+      }
+    }
+
+    // A second downloadFile would redirect a concurrent Save to this offset.
+    if (_savingFiles.contains(key)) return read(cacheOnly: true);
+    return _withNativeDownload(key, cancellation, () => read(cacheOnly: false));
+  });
+
   Future<File> _downloadCached(
     Map<String, Object?> initial,
     CancellationToken cancellation,
@@ -1323,20 +1455,38 @@ final class TelegramStorageProvider
     int maximumBytes = maximumFileBytes,
     bool allowBindingRefresh = false,
   }) {
-    final key =
-        '${account.configuration.sessionDirectory.path}:${_number(initial['id'])}';
+    final key = _nativeKey(initial);
+    return _withNativeDownload(key, cancellation, () async {
+      _savingFiles.add(key);
+      try {
+        return await _downloadCachedOwned(
+          initial,
+          cancellation,
+          progress,
+          maximumBytes: maximumBytes,
+          allowBindingRefresh: allowBindingRefresh,
+        );
+      } finally {
+        _savingFiles.remove(key);
+      }
+    });
+  }
+
+  static final Set<String> _savingFiles = {};
+  String _nativeKey(Map<String, Object?> file) =>
+      '${account.configuration.sessionDirectory.path}:${_number(file['id'])}';
+
+  Future<T> _withNativeDownload<T>(
+    String key,
+    CancellationToken cancellation,
+    Future<T> Function() run,
+  ) {
     final previous = _nativeDownloads[key] ?? Future<void>.value();
     var entered = false;
     final operation = previous.then((_) {
       cancellation.throwIfCancelled();
       entered = true;
-      return _downloadCachedOwned(
-        initial,
-        cancellation,
-        progress,
-        maximumBytes: maximumBytes,
-        allowBindingRefresh: allowBindingRefresh,
-      );
+      return run();
     });
     late final Future<void> tail;
     tail = operation.then<void>((_) {}, onError: (Object _, StackTrace __) {});
@@ -1347,15 +1497,32 @@ final class TelegramStorageProvider
           _nativeDownloads.remove(key);
       }),
     );
-    return Future.any([
+    // Once entered, the owner runs its own cancellation and cleanup.
+    return _cancelWhileWaiting(
       operation,
-      cancellation.whenCancelled.then<File>((_) {
-        // A queued cancellation owns no native request. An entered operation must
-        // finish its own cancellation/finally before the caller may close TDLib.
-        if (!entered) throw const TransferCancellation();
-        return operation;
-      }),
-    ]);
+      cancellation,
+      canCancel: () => !entered,
+    );
+  }
+
+  // A player may share its token across many reads. Remove the listener on
+  // completion so a long-running session doesn't retain each byte buffer.
+  Future<T> _cancelWhileWaiting<T>(
+    Future<T> operation,
+    CancellationToken cancellation, {
+    bool Function()? canCancel,
+  }) async {
+    final cancelled = Completer<T>();
+    final listener = cancellation.whenCancelled.asStream().listen((_) {
+      if (canCancel?.call() ?? true) {
+        cancelled.completeError(const TransferCancellation());
+      }
+    });
+    try {
+      return await Future.any([operation, cancelled.future]);
+    } finally {
+      await listener.cancel();
+    }
   }
 
   Future<File> _downloadCachedOwned(

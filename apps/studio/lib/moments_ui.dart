@@ -3,12 +3,34 @@ part of 'main.dart';
 Widget _highlightButton(
   BuildContext context,
   WorkspaceController m,
-) => PopupMenuButton<int>(
-  tooltip: 'Save a highlight',
-  onSelected: (seconds) async {
+) => TextButton.icon(
+  icon: const Icon(Icons.star_rounded),
+  label: const Text('Highlight'),
+  onPressed: () async {
     final messenger = ScaffoldMessenger.of(context);
+    final id = m.activeRecordingId;
+    final elapsed = m.duration;
+    if (id == null || elapsed.inSeconds < 1) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Wait for the first second of video.')),
+      );
+      return;
+    }
+    final length = await showDialog<Duration>(
+      context: context,
+      builder: (_) => HighlightPicker(
+        elapsed: elapsed,
+        preview: Platform.isIOS
+            ? (time, current) => m.highlightPreview(id, time, current)
+            : null,
+      ),
+    );
+    if (length == null || !context.mounted || !messenger.mounted) return;
     try {
-      final undo = await m.markLast(Duration(seconds: seconds));
+      final undo = await m.markLast(
+        length,
+        at: (recordingId: id, elapsed: elapsed),
+      );
       if (!messenger.mounted) return;
       messenger.showSnackBar(
         SnackBar(
@@ -40,32 +62,264 @@ Widget _highlightButton(
       );
     }
   },
-  itemBuilder: (_) => [
-    for (final seconds in [30, 60, 120, 180, 300, 600])
-      PopupMenuItem(
-        value: seconds,
-        child: Text(
-          seconds == 30
-              ? 'Last 30 seconds'
-              : seconds == 60
-              ? 'Last minute'
-              : 'Last ${seconds ~/ 60} minutes',
+);
+
+/// The offset is captured at the tap, even if the recording continues while
+/// the player adjusts the length. Previews are optional and never gate saving.
+class HighlightPicker extends StatefulWidget {
+  const HighlightPicker({super.key, required this.elapsed, this.preview});
+  final Duration elapsed;
+  final Future<Uint8List?> Function(Duration, bool Function())? preview;
+
+  @override
+  State<HighlightPicker> createState() => _HighlightPickerState();
+}
+
+class _HighlightPickerState extends State<HighlightPicker> {
+  // A single shared mark can span up to six hours.
+  late final int limit = math.min(widget.elapsed.inSeconds, 21600);
+  late int seconds = math.min(60, limit);
+  bool custom = false, loading = false, busy = false;
+  Timer? timer;
+  Uint8List? frame;
+  int revision = 0;
+  Duration get length => seconds == limit && widget.elapsed.inHours < 6
+      ? widget.elapsed
+      : Duration(seconds: seconds);
+  Duration get start => widget.elapsed - length;
+
+  final _presets = <int, Uint8List>{};
+  static const _choices = [30, 60, 180, 300];
+  Timer? _presetTimer;
+  @override
+  void initState() {
+    super.initState();
+    if (widget.preview != null && limit >= 30) {
+      _presetTimer = Timer(const Duration(milliseconds: 450), _loadPresets);
+    }
+  }
+
+  Future<void> _loadPresets() async {
+    bool current() => mounted && !custom;
+    busy = true;
+    try {
+      for (final n in _choices) {
+        if (!current() || n > limit) break;
+        try {
+          final data = await widget.preview!(
+            widget.elapsed - Duration(seconds: n),
+            current,
+          );
+          if (current() && data != null) setState(() => _presets[n] = data);
+        } catch (_) {
+          // A missing frame should never disable the corresponding action.
+        }
+      }
+    } finally {
+      busy = false;
+      if (mounted && custom && loading && timer == null) schedule();
+    }
+  }
+
+  Widget _presetLabel(int n) {
+    final label = Text(n == 30 ? '30s' : '${n ~/ 60}m');
+    if (widget.preview == null || limit < 30) return label;
+    final data = _presets[n];
+    const fallback = Center(child: Icon(Icons.movie_outlined));
+    return SizedBox(
+      width: 132,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const SizedBox(height: 8),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(9),
+            child: AspectRatio(
+              aspectRatio: 16 / 9,
+              child: ColoredBox(
+                color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                child: data == null
+                    ? fallback
+                    : Image.memory(
+                        data,
+                        fit: BoxFit.contain,
+                        errorBuilder: (_, _, _) => fallback,
+                      ),
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 5),
+            child: label,
+          ),
+        ],
+      ),
+    );
+  }
+
+  void choose(int value) {
+    _presetTimer?.cancel();
+    if (custom && value == seconds) return;
+    setState(() {
+      custom = true;
+      seconds = value;
+      frame = null;
+      loading = widget.preview != null;
+      revision++;
+    });
+    // At most one outstanding thumbnail, plus the latest requested position.
+    if (loading && !busy && timer == null) schedule();
+  }
+
+  void schedule() {
+    timer = Timer(const Duration(milliseconds: 220), () async {
+      timer = null;
+      busy = true;
+      final request = revision;
+      bool current() => mounted && request == revision;
+      Uint8List? image;
+      try {
+        image = await widget.preview!(start, current);
+      } catch (_) {
+        // A recording can have no local copy of the requested frame.
+      } finally {
+        busy = false;
+        if (current()) {
+          setState(() {
+            frame = image;
+            loading = false;
+          });
+        } else if (mounted) {
+          schedule();
+        }
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    _presetTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final nav = Navigator.of(context);
+    final theme = Theme.of(context);
+    const unavailable = Center(child: Text('Preview unavailable'));
+    return AlertDialog(
+      scrollable: true,
+      title: const Text('Save a highlight'),
+      content: SizedBox(
+        width: 400,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('Ends at ${_duration(widget.elapsed)} · Recording continues'),
+            const SizedBox(height: 16),
+            if (!custom) ...[
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                alignment: WrapAlignment.center,
+                children: [
+                  for (final n in _choices)
+                    OutlinedButton(
+                      onPressed: n <= limit
+                          ? () => nav.pop(Duration(seconds: n))
+                          : null,
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                      ),
+                      child: _presetLabel(n),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              TextButton(
+                onPressed: () => choose(seconds),
+                child: Text(
+                  limit < 30 ? 'Choose up to ${limit}s' : 'Custom length',
+                ),
+              ),
+            ] else ...[
+              if (widget.preview != null)
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(16),
+                  child: ColoredBox(
+                    color: theme.colorScheme.surfaceContainerHighest,
+                    child: AspectRatio(
+                      aspectRatio: 16 / 9,
+                      child: frame == null
+                          ? (loading
+                                ? const Center(
+                                    child: Icon(Icons.movie_outlined),
+                                  )
+                                : unavailable)
+                          : Image.memory(
+                              frame!,
+                              fit: BoxFit.contain,
+                              semanticLabel:
+                                  'Preview near the start of your highlight',
+                              errorBuilder: (_, _, _) => unavailable,
+                            ),
+                    ),
+                  ),
+                ),
+              const SizedBox(height: 12),
+              Text('Starts at ${_duration(start)}'),
+              Text(
+                'Last ${_duration(length)}',
+                style: theme.textTheme.titleLarge,
+              ),
+              if (limit > 1)
+                Row(
+                  children: [
+                    IconButton(
+                      tooltip: 'Shorten by 5 seconds',
+                      onPressed: seconds > 1
+                          ? () => choose(math.max(1, seconds - 5))
+                          : null,
+                      icon: const Icon(Icons.remove),
+                    ),
+                    Expanded(
+                      child: Slider(
+                        min: 1,
+                        max: limit.toDouble(),
+                        value: seconds.toDouble(),
+                        onChanged: (value) => choose(value.round()),
+                        semanticFormatterCallback: (value) =>
+                            _duration(Duration(seconds: value.round())),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Extend by 5 seconds',
+                      onPressed: seconds < limit
+                          ? () => choose(math.min(limit, seconds + 5))
+                          : null,
+                      icon: const Icon(Icons.add),
+                    ),
+                  ],
+                ),
+            ],
+          ],
         ),
       ),
-  ],
-  child: const Padding(
-    padding: EdgeInsets.all(14),
-    child: Row(
-      mainAxisSize: MainAxisSize.min,
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        Icon(Icons.star_rounded),
-        SizedBox(width: 8),
-        Text('Highlight'),
+      actions: [
+        TextButton(onPressed: () => nav.pop(), child: const Text('Cancel')),
+        if (custom)
+          FilledButton(
+            onPressed: () => nav.pop(length),
+            child: const Text('Save highlight'),
+          ),
       ],
-    ),
-  ),
-);
+    );
+  }
+}
 
 extension _MomentsUI on _WorkspaceShellState {
   Future<void> _playReplay(List<RemoteFile> parts) async {
@@ -95,6 +349,9 @@ extension _MomentsUI on _WorkspaceShellState {
       }
       times.add(Duration(microseconds: length));
       end += length;
+    }
+    if (m.workspace?.storageProviderId == 'telegram') {
+      return _watch('Replay', parts, times);
     }
     _galleryPlayerOpen = true;
     final files = <PlaybackPart>[];

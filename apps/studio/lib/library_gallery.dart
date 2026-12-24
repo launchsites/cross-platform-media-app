@@ -64,12 +64,17 @@ Future<String?> _verifyGalleryPlayback(
           FileSystemEntityType.file) {
         return 'Part $part is missing. Return to Gallery to check for a shared copy.';
       }
-      if (await file.length() != segment.sizeBytes ||
-          await sha256File(file) != segment.sha256) {
-        return 'Part $part failed its integrity check. Return to Gallery to check for a shared copy.';
+      // Watching must not read hours of video before showing the first frame.
+      // Check size and container metadata here. Downloads and exports still
+      // verify the entire file against its recorded digest independently.
+      if (segment.sizeBytes <= 0 || await file.length() != segment.sizeBytes) {
+        return 'Part $part has changed size. Return to Gallery to check for a shared copy.';
       }
-      if (isCurrent() && Platform.isIOS) {
+      if (!isCurrent()) return null;
+      if (Platform.isIOS) {
         await AppleRecordingEngine.validateFile(file.path);
+      } else if (await const Mp4ContainerProbe().inspect(file) == null) {
+        return 'Part $part could not be read as video. Return to Gallery to check for a shared copy.';
       }
     } catch (_) {
       return 'Part $part could not be checked for playback. Your saved footage has been kept.';

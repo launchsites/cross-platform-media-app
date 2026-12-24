@@ -1,3 +1,4 @@
+import 'playback_server.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -8,6 +9,7 @@ import 'gallery_thumbnail_queue.dart';
 import 'gift_tag.dart';
 import 'storage_policy.dart';
 import 'moments.dart';
+import 'highlight_shortcuts.dart';
 import 'moment_render.dart';
 import 'moment_voice.dart';
 import 'replay_alignment.dart';
@@ -52,6 +54,37 @@ part 'moment_voice_share.dart';
 class WorkspaceController extends ChangeNotifier {
   final discordVoice = VoiceController();
   final _publishingMarks = <String>{};
+  HighlightShortcuts? highlightShortcuts;
+  bool _stoppingRecording = false;
+
+  String? get _highlightRecordingId =>
+      !_shuttingDown &&
+          !_stoppingRecording &&
+          phase == CapturePhase.recording &&
+          recorder?.state.recording == true &&
+          recorder?.source != null
+      ? activeRecordingId
+      : null;
+
+  void attachHighlightShortcuts() {
+    if (_shuttingDown || highlightShortcuts != null) return;
+    final keys = highlightShortcuts = HighlightShortcuts(
+      liveId: () => _highlightRecordingId,
+      save: (length) async {
+        await markLast(length);
+      },
+    );
+    addListener(keys.sync);
+  }
+
+  void detachHighlightShortcuts() {
+    final keys = highlightShortcuts;
+    if (keys == null) return;
+    removeListener(keys.sync);
+    highlightShortcuts = null;
+    keys.dispose();
+  }
+
   void _updateMoments() => notifyListeners();
   Future<void> _publishAfterCapture() async {
     try {
@@ -929,6 +962,65 @@ class WorkspaceController extends ChangeNotifier {
                 as String? ??
             'Selected Files folder')
       : workspace!.destinationPath ?? 'Local recording';
+  TelegramStorageProvider? _viewProvider;
+  StorageProvider _galleryProvider(WorkspaceRecord w) {
+    final connection = connections;
+    final account = connection?.telegram;
+    final chat = int.tryParse(w.storageDestinationId ?? '');
+    if (storageProviderFactory != null ||
+        w.storageProviderId != 'telegram' ||
+        connection == null ||
+        account == null ||
+        chat == null) {
+      return _providerFor(w);
+    }
+    return TelegramStorageProvider(
+      id: w.id,
+      account: account,
+      chatId: chat,
+      workDirectory: Directory(
+        p.join(connection.support.path, 'telegram-work', w.id),
+      ),
+    );
+  }
+
+  Future<PlaybackServer> openPlayback(List<RemoteFile> files) async {
+    final w = workspace;
+    final account = connections?.telegram;
+    if (w == null ||
+        w.storageProviderId != 'telegram' ||
+        account == null ||
+        !account.ready) {
+      throw StateError('Connect Telegram to watch this recording.');
+    }
+    final cached = _viewProvider;
+    final source =
+        cached != null &&
+            identical(cached.account, account) &&
+            cached.id == w.id &&
+            cached.chatId.toString() == w.storageDestinationId
+        ? cached
+        : _galleryProvider(w);
+    if (source is! TelegramStorageProvider) {
+      throw StateError('Refresh the Gallery and try again.');
+    }
+    return PlaybackServer.open([for (final file in files) file.bytes], (
+      part,
+      start,
+      length,
+      token,
+    ) {
+      if (_shuttingDown ||
+          !identical(connections?.telegram, account) ||
+          workspace?.id != w.id ||
+          workspace?.storageDestinationId != w.storageDestinationId ||
+          workspace?.storageProviderId != 'telegram') {
+        throw StateError('The active library changed.');
+      }
+      return source.playbackRange(files[part], start, length, token);
+    });
+  }
+
   StorageProvider _providerFor(WorkspaceRecord value) {
     if (storageProviderFactory != null) return storageProviderFactory!(value);
     if (value.storageProviderId == 'telegram') {
@@ -1971,6 +2063,7 @@ class WorkspaceController extends ChangeNotifier {
     if (busy) return;
     if (voiceTrial) discordVoice.gameStopped();
     final id = activeRecordingId;
+    _stoppingRecording = true;
     busy = true;
     notifyListeners();
     try {
@@ -2003,6 +2096,7 @@ class WorkspaceController extends ChangeNotifier {
     } finally {
       _syncGameplayHold();
       busy = false;
+      _stoppingRecording = false;
       notifyListeners();
     }
   }
@@ -2822,7 +2916,8 @@ class WorkspaceController extends ChangeNotifier {
     indexing = true;
     notifyListeners();
     try {
-      final result = await RemoteRecordingIndex(_providerFor(selected)).scan();
+      final provider = _galleryProvider(selected);
+      final result = await RemoteRecordingIndex(provider).scan();
       if (_shuttingDown || !stillSelected()) return;
       if (!result.destinationAvailable) {
         // A disconnected drive is not evidence of deletion. Keep the previously
@@ -2835,6 +2930,7 @@ class WorkspaceController extends ChangeNotifier {
         }
         return;
       }
+      _viewProvider = provider is TelegramStorageProvider ? provider : null;
       remoteRecordings = result.recordings;
       sharedFiles = result.sharedFiles;
       sharedIndexOffline = false;
@@ -4876,6 +4972,7 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> _shutdown() async {
     _shuttingDown = true;
+    detachHighlightShortcuts();
     discordVoice.removeListener(_voiceActivityChanged);
     if (voiceTrial) await discordVoice.end();
     _clockCancellation?.cancel();

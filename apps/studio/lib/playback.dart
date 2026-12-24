@@ -7,6 +7,25 @@ class PlaybackPart {
   final String path;
   final Duration duration;
   const PlaybackPart(this.path, this.duration);
+
+  // Network playback is limited to the app's private range server.
+  Uri? get loopback {
+    final uri = Uri.tryParse(path);
+    if (uri == null ||
+        !uri.hasScheme ||
+        (Platform.isWindows && uri.scheme.length == 1)) {
+      return null;
+    }
+    if (uri.scheme != 'http' ||
+        !uri.hasPort ||
+        uri.port == 0 ||
+        !{'127.0.0.1', '::1'}.contains(uri.host) ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasFragment) {
+      throw ArgumentError('Invalid playback address');
+    }
+    return uri;
+  }
 }
 
 /// A logical recording timeline. File boundaries stay out of the player UI.
@@ -45,12 +64,22 @@ class PlaybackPage extends StatefulWidget {
   final List<PlaybackPart> parts;
   final VideoPlayerController Function(File)? controllerFactory;
   final Future<String?> Function(bool Function() isCurrent)? prepare;
+  final Widget? cover;
+  final bool? autoPlay;
+  final Widget? Function(int index)? previewForPart;
+  final void Function(int index, Duration offset)? onSeekTarget;
+  final Future<String?> Function(int index, Duration offset)? scrubImage;
   const PlaybackPage({
     super.key,
     required this.title,
     required this.parts,
     this.controllerFactory,
     this.prepare,
+    this.cover,
+    this.autoPlay,
+    this.previewForPart,
+    this.onSeekTarget,
+    this.scrubImage,
   });
   @override
   State<PlaybackPage> createState() => _PlaybackPageState();
@@ -63,11 +92,154 @@ class _PlaybackPageState extends State<PlaybackPage> {
   bool changing = false, _prepared = false, _toggling = false;
   String? error;
   (int, Duration)? _failedOpen;
+  Duration? _drag, _opening;
+  Duration _lastGood = Duration.zero;
+  bool _dragging = false;
+  _WarmPlayer? _warm;
+  int? _warmAttempt;
+  final _frames = <(int, int), String>{};
+  final _attempts = <(int, int)>{};
+  Timer? _previewTimer;
+  bool _previewBusy = false;
+  final Stopwatch _previewClock = Stopwatch()..start();
+  int _lastPreview = 0;
+  bool get _autoPlay =>
+      widget.autoPlay ??
+      (widget.cover != null || timeline.parts.first.path.startsWith('http://'));
+
+  VideoPlayerController _make(int i) {
+    final part = timeline.parts[i];
+    final uri = part.loopback;
+    if (widget.controllerFactory != null) {
+      return widget.controllerFactory!(File(part.path));
+    }
+    return uri == null
+        ? VideoPlayerController.file(File(part.path))
+        : VideoPlayerController.networkUrl(uri);
+  }
+
+  void _prefetch(VideoPlayerValue value) {
+    if (!value.isPlaying ||
+        value.isBuffering ||
+        _dragging ||
+        value.hasError ||
+        value.isCompleted) {
+      return;
+    }
+    final remaining = value.duration - value.position;
+    if (remaining <= const Duration(seconds: 12) &&
+        index + 1 < timeline.parts.length &&
+        _warmAttempt != index + 1) {
+      _warmAttempt = index + 1;
+      try {
+        _warm = _WarmPlayer(index + 1, _make(index + 1));
+      } catch (_) {
+        // Reopen normally if the speculative controller is unavailable.
+      }
+    }
+    if (widget.scrubImage == null ||
+        _previewBusy ||
+        remaining <= const Duration(seconds: 20) ||
+        _previewClock.elapsedMilliseconds - _lastPreview < 5000 ||
+        !value.buffered.any(
+          (r) =>
+              r.start <= value.position &&
+              r.end - value.position >= const Duration(seconds: 20),
+        )) {
+      return;
+    }
+    final minutes = (timeline.parts[index].duration.inSeconds / 60).ceil();
+    for (var m = 0; m < minutes; m++) {
+      if (!_attempts.contains((index, m))) {
+        _attempts.add((index, m));
+        _lastPreview = _previewClock.elapsedMilliseconds;
+        unawaited(_preview((index, m)));
+        break;
+      }
+    }
+  }
+
+  (int, int) _frameKey(Duration at) {
+    final (part, offset) = timeline.locate(at);
+    return (
+      part,
+      offset.inMinutes.clamp(
+        0,
+        (timeline.parts[part].duration.inMicroseconds - 1) ~/
+            Duration.microsecondsPerMinute,
+      ),
+    );
+  }
+
+  Future<void> _preview((int, int) key) async {
+    final fetch = widget.scrubImage;
+    if (fetch == null ||
+        !mounted ||
+        changing ||
+        _previewBusy ||
+        _frames.containsKey(key)) {
+      return;
+    }
+    _previewBusy = true;
+    try {
+      final path = await fetch(key.$1, Duration(minutes: key.$2));
+      if (mounted && path != null) {
+        if (_frames.length >= 120) _frames.remove(_frames.keys.first);
+        _frames[key] = path;
+        if (_drag != null && _frameKey(_drag!) == key) setState(() {});
+      }
+    } catch (_) {
+      // Scrubbing and playback work even if a thumbnail cannot be generated.
+    } finally {
+      _previewBusy = false;
+      if (mounted && _drag != null && _frameKey(_drag!) != key) {
+        _schedulePreview();
+      }
+    }
+  }
+
+  void _schedulePreview() {
+    _previewTimer?.cancel();
+    if (widget.scrubImage == null) return;
+    _previewTimer = Timer(const Duration(milliseconds: 180), () {
+      if (_drag != null) unawaited(_preview(_frameKey(_drag!)));
+    });
+  }
+
+  Widget _scrubView(Duration at) {
+    final key = _frameKey(at);
+    final path = _frames[key];
+    final fallback =
+        widget.previewForPart?.call(key.$1) ??
+        widget.cover ??
+        const SizedBox.shrink();
+    return ColoredBox(
+      color: Colors.black,
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: path == null
+                  ? fallback
+                  : Image.file(
+                      File(path),
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, _, _) => fallback,
+                    ),
+            ),
+            Text(_time(at), style: const TextStyle(color: Colors.white)),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   void initState() {
     super.initState();
     timeline = PlaybackTimeline(widget.parts);
-    _open(0, Duration.zero, play: false);
+    _open(0, Duration.zero, play: _autoPlay);
   }
 
   Future<void> _open(int next, Duration position, {required bool play}) async {
@@ -82,19 +254,31 @@ class _PlaybackPageState extends State<PlaybackPage> {
     }
 
     changing = true;
+    _opening = timeline.starts[next] + position;
+    final warm = _warm;
+    _warm = null;
+    _warmAttempt = null;
+    if (warm != null && warm.index != next) warm.discard();
     _toggling = false;
     error = null;
     _failedOpen = null;
     if (mounted) setState(() {});
     final previous = controller;
-    controller = null;
+    // Hold the outgoing picture when advancing automatically. A completed
+    // player cannot emit audio while its replacement becomes ready.
+    final holdFrame =
+        previous != null &&
+        previous.value.isCompleted &&
+        next == index + 1 &&
+        position == Duration.zero;
+    if (!holdFrame) controller = null;
     previous?.removeListener(_changed);
     VideoPlayerController? pending;
     try {
       // Completion arrives inside VideoPlayerController.notifyListeners. Yield
       // before disposing the previous notifier or segment advance can fail.
       await Future<void>.value();
-      await previous?.dispose();
+      if (!holdFrame) await previous?.dispose();
       if (!current()) return;
       final prepare = widget.prepare;
       if (!_prepared && prepare != null) {
@@ -111,7 +295,8 @@ class _PlaybackPageState extends State<PlaybackPage> {
       final first = index < next ? index : next;
       final last = index > next ? index : next;
       for (var part = first; part <= last; part++) {
-        if (!await File(timeline.parts[part].path).exists()) {
+        if (timeline.parts[part].loopback == null &&
+            !await File(timeline.parts[part].path).exists()) {
           fail(
             'Part ${part + 1} is missing. Return to Gallery to check for a shared copy.',
           );
@@ -119,15 +304,19 @@ class _PlaybackPageState extends State<PlaybackPage> {
         }
         if (!current()) return;
       }
-      final file = File(timeline.parts[next].path);
-      final player = pending =
-          widget.controllerFactory?.call(file) ??
-          VideoPlayerController.file(file);
-      await player.initialize();
+      final ready = warm?.index == next ? await warm!.take() : null;
+      pending = ready;
       if (!current()) return;
-      await player.seekTo(
-        position > player.value.duration ? player.value.duration : position,
-      );
+      final player = pending = ready ?? _make(next);
+      if (ready == null) {
+        await player.initialize().timeout(const Duration(seconds: 45));
+      }
+      if (!current()) return;
+      if (position != Duration.zero || widget.controllerFactory != null) {
+        await player.seekTo(
+          position > player.value.duration ? player.value.duration : position,
+        );
+      }
       if (!current()) return;
       if (play) await player.play();
       if (!current()) return;
@@ -135,6 +324,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
       pending =
           null; // Ownership transfers only after all preparation succeeds.
       index = next;
+      _lastGood = position;
       error = null;
       player.addListener(_changed);
       changing = false;
@@ -143,6 +333,11 @@ class _PlaybackPageState extends State<PlaybackPage> {
         'This recording could not be played. Your saved footage has been kept.',
       );
     } finally {
+      warm?.discard();
+      if (holdFrame && current()) {
+        if (identical(controller, previous)) controller = null;
+        unawaited(previous.dispose().catchError((Object _) {}));
+      }
       final abandoned = pending;
       if (abandoned != null) {
         abandoned.removeListener(_changed);
@@ -160,13 +355,19 @@ class _PlaybackPageState extends State<PlaybackPage> {
     final player = controller;
     if (!mounted || changing || player == null) return;
     if (player.value.hasError) {
+      _failedOpen ??= (index, _lastGood);
       setState(
         () => error =
             'Playback was interrupted. The saved recording is unchanged.',
       );
       return;
     }
-    if (player.value.isCompleted && index + 1 < timeline.parts.length) {
+    if (error != null) return;
+    _lastGood = player.value.position;
+    _prefetch(player.value);
+    if (!_dragging &&
+        player.value.isCompleted &&
+        index + 1 < timeline.parts.length) {
       _open(index + 1, Duration.zero, play: true);
       return;
     }
@@ -177,6 +378,12 @@ class _PlaybackPageState extends State<PlaybackPage> {
     if (changing || controller == null || error != null) return;
     final (next, offset) = timeline.locate(position);
     final playing = controller?.value.isPlaying ?? false;
+    widget.onSeekTarget?.call(next, offset);
+    if (next == index) {
+      _warm?.discard();
+      _warm = null;
+      _warmAttempt = null;
+    }
     if (next != index) {
       await _open(next, offset, play: playing);
     } else {
@@ -225,6 +432,8 @@ class _PlaybackPageState extends State<PlaybackPage> {
   @override
   void dispose() {
     generation++;
+    _previewTimer?.cancel();
+    _warm?.discard();
     controller?.removeListener(_changed);
     final player = controller;
     if (player != null) unawaited(player.dispose().catchError((Object _) {}));
@@ -234,9 +443,11 @@ class _PlaybackPageState extends State<PlaybackPage> {
   @override
   Widget build(BuildContext context) {
     final player = controller;
-    final position = player == null
-        ? Duration.zero
-        : timeline.starts[index] + player.value.position;
+    final position =
+        _drag ??
+        (player == null
+            ? _opening ?? Duration.zero
+            : timeline.starts[index] + player.value.position);
     return Scaffold(
       appBar: AppBar(title: Text(widget.title)),
       body: Column(
@@ -254,25 +465,32 @@ class _PlaybackPageState extends State<PlaybackPage> {
                         ),
                       )
                     : player == null
-                    ? Semantics(
-                        liveRegion: true,
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const CircularProgressIndicator(),
-                            const SizedBox(height: 16),
-                            Text(
-                              !_prepared && widget.prepare != null
-                                  ? 'Checking recording parts…'
-                                  : 'Opening recording…',
-                              style: const TextStyle(color: Colors.white),
+                    ? Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          if (widget.cover != null) widget.cover!,
+                          if (widget.cover == null &&
+                              !_prepared &&
+                              widget.prepare != null)
+                            const Text(
+                              'Checking recording parts…',
+                              style: TextStyle(color: Colors.white),
                             ),
-                          ],
-                        ),
+                          const _DelayedSpinner(),
+                        ],
                       )
-                    : AspectRatio(
-                        aspectRatio: player.value.aspectRatio,
-                        child: VideoPlayer(player),
+                    : Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          AspectRatio(
+                            aspectRatio: player.value.aspectRatio,
+                            child: VideoPlayer(player),
+                          ),
+                          if (_drag != null)
+                            Positioned.fill(child: _scrubView(_drag!))
+                          else if (player.value.isBuffering || changing)
+                            const _DelayedSpinner(),
+                        ],
                       ),
               ),
             ),
@@ -290,9 +508,27 @@ class _PlaybackPageState extends State<PlaybackPage> {
                     ),
                     max: timeline.duration.inMilliseconds.toDouble(),
                     label: _time(position),
+                    onChangeStart: (_) => _dragging = true,
+                    onChangeEnd: (v) {
+                      if (!mounted) return;
+                      _previewTimer?.cancel();
+                      setState(() {
+                        _dragging = false;
+                        _drag = null;
+                      });
+                      _seek(Duration(milliseconds: v.round()));
+                    },
                     onChanged: changing || player == null || error != null
                         ? null
-                        : (v) => _seek(Duration(milliseconds: v.round())),
+                        : (v) {
+                            final at = Duration(milliseconds: v.round());
+                            if (!_dragging) {
+                              _seek(at);
+                              return;
+                            }
+                            setState(() => _drag = at);
+                            _schedulePreview();
+                          },
                   ),
                   LayoutBuilder(
                     builder: (context, constraints) {
@@ -328,7 +564,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
                               ? () {
                                   final (part, offset) =
                                       _failedOpen ?? (index, Duration.zero);
-                                  _open(part, offset, play: false);
+                                  _open(part, offset, play: _autoPlay);
                                 }
                               : player == null
                               ? null
@@ -385,4 +621,73 @@ class _PlaybackPageState extends State<PlaybackPage> {
 
   String _time(Duration value) =>
       '${value.inHours > 0 ? '${value.inHours}:' : ''}${(value.inMinutes % 60).toString().padLeft(2, '0')}:${(value.inSeconds % 60).toString().padLeft(2, '0')}';
+}
+
+/// A single silent standby controller. Ownership transfers to the page exactly
+/// once. Only the active controller can receive play commands.
+class _WarmPlayer {
+  _WarmPlayer(this.index, this.player) {
+    ready = _initialize();
+  }
+  final int index;
+  final VideoPlayerController player;
+  late final Future<bool> ready;
+  bool _owned = true;
+  Future<bool> _initialize() async {
+    try {
+      await player.initialize();
+      return true;
+    } catch (_) {
+      discard();
+      return false;
+    }
+  }
+
+  Future<VideoPlayerController?> take() async {
+    final initialized = await ready.timeout(
+      const Duration(seconds: 2),
+      onTimeout: () => false,
+    );
+    if (!initialized || !_owned || player.value.hasError) {
+      discard();
+      return null;
+    }
+    _owned = false;
+    return player;
+  }
+
+  void discard() {
+    if (!_owned) return;
+    _owned = false;
+    unawaited(player.dispose().catchError((Object _) {}));
+  }
+}
+
+class _DelayedSpinner extends StatefulWidget {
+  const _DelayedSpinner();
+  @override
+  State<_DelayedSpinner> createState() => _DelayedSpinnerState();
+}
+
+class _DelayedSpinnerState extends State<_DelayedSpinner> {
+  Timer? timer;
+  bool visible = false;
+  @override
+  void initState() {
+    super.initState();
+    timer = Timer(
+      const Duration(seconds: 2),
+      () => setState(() => visible = true),
+    );
+  }
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      visible ? const CircularProgressIndicator() : const SizedBox.shrink();
 }

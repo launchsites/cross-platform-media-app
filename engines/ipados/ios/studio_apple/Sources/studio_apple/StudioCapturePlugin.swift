@@ -360,6 +360,12 @@ public final class StudioCapturePlugin: NSObject, FlutterPlugin, FlutterStreamHa
                 result(FlutterError(code: "arguments", message: "Choose a local recording to delete.", details: nil)); return
             }
             engine.deleteLocalRecording(recordingId, completion: complete)
+        case "recentGameFrame":
+            guard let raw = args["recordingId"] as? String, let id = UUID(uuidString: raw),
+                  let seconds = args["timeSeconds"] as? NSNumber else { result(nil); return }
+            engine.recentGameFrame(recordingId: id.uuidString.lowercased(), seconds: seconds.doubleValue) { data in
+                DispatchQueue.main.async { result(data.map { FlutterStandardTypedData(bytes: $0) }) }
+            }
         case "thumbnail":
             guard let path = args["path"] as? String else {
                 result(FlutterError(code: "arguments", message: "Choose a video to preview.", details: nil)); return

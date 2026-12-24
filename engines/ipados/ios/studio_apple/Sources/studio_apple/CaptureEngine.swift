@@ -68,6 +68,7 @@ public final class CaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBuffer
     private var streamBytesPerSecond: Double?
     private var streamCommandGeneration = 0
     private var streamCaptureDroppedFrames = 0
+    private lazy var recentFrames = RecentGameFrames(owner: queue)
     private var recording = false
     private var finishing = false
     private var droppedFrames = 0
@@ -500,6 +501,7 @@ public final class CaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBuffer
                 self.captureUTC = nil
                 self.droppedFrames = 0
                 self.writerBackpressure = 0
+                self.recentFrames.reset()
                 self.recording = true
                 if !self.session.isRunning { self.session.startRunning() }
                 self.startStorageMonitor()
@@ -507,6 +509,16 @@ public final class CaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBuffer
                 self.emit(["type": "state", "recording": true])
                 completion(.success(()))
             } catch { completion(.failure(error)) }
+        }
+    }
+
+    func recentGameFrame(recordingId: String, seconds: Double, completion: @escaping (Data?) -> Void) {
+        queue.async {
+            guard self.recording, self.recordingDirectory?.lastPathComponent == recordingId else {
+                completion(nil)
+                return
+            }
+            completion(self.recentFrames.nearest(seconds: seconds))
         }
     }
 
@@ -765,6 +777,7 @@ public final class CaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBuffer
     private func finish(completion: @escaping (Result<Void, Error>) -> Void) {
         guard recording, let writer else { completion(.failure(CaptureFailure.invalidState)); return }
         recording = false
+        recentFrames.reset()
         finishing = true
         storageTimer?.cancel()
         storageTimer = nil
@@ -879,6 +892,7 @@ public final class CaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBuffer
                 if video {
                     lastWrittenVideoPTS = pts
                     lastWrittenVideoDuration = lastVideoDuration
+                    recentFrames.offer(normalized)
                 }
             } else {
                 interrupt("The media encoder could not continue. Completed footage has been kept.")
