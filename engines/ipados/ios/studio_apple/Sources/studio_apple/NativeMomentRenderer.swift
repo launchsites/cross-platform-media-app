@@ -1,8 +1,8 @@
 import AVFoundation
 import Foundation
 
-/// Render the same edit window for every player. Only the first (game mix)
-/// audio track is used. An empty slice keeps all the other lanes in sync.
+/// Synchronized exports share one edit window. Independent exports keep
+/// each clip's own timing. Only the first (game mix) audio track is used.
 struct NativeMomentRenderer {
     private let mediaRoots: [URL]
     private let exportRoot: URL
@@ -19,13 +19,30 @@ struct NativeMomentRenderer {
         let duration: CMTime
     }
 
-    private func parse(_ arguments: [String: Any]) throws -> [[Slice]] {
-        guard let rows = arguments["lanes"] as? [[String: Any]], (1...32).contains(rows.count) else {
-            throw CaptureFailure.unavailable("Choose up to 32 viewpoints.")
+    private struct Lane {
+        let slices: [Slice]
+        let label: String
+        let durationUs: Int64
+    }
+
+    private func parse(_ arguments: [String: Any]) throws -> [Lane] {
+        let independent = arguments["independent"] as? Bool == true
+        if independent && arguments["voices"] != nil {
+            throw CaptureFailure.unavailable("Choose a synchronized export to include shared voices.")
+        }
+        let limit = independent ? 256 : 32
+        guard let rows = arguments["lanes"] as? [[String: Any]], (1...limit).contains(rows.count) else {
+            throw CaptureFailure.unavailable(independent ? "Choose up to 256 videos." : "Choose up to 32 viewpoints.")
         }
         var reference: Int64?
-        return try rows.map { row in
+        var sliceCount = 0
+        var durationUs: Int64 = 0
+        return try rows.enumerated().map { index, row in
             guard let slices = row["slices"] as? [[String: Any]], (1...4096).contains(slices.count) else {
+                throw CaptureFailure.unavailable("Choose fewer clips for this export.")
+            }
+            sliceCount += slices.count
+            if independent && sliceCount > 16_384 {
                 throw CaptureFailure.unavailable("Choose fewer clips for this export.")
             }
             var total: Int64 = 0
@@ -47,12 +64,29 @@ struct NativeMomentRenderer {
                 return Slice(url: url, offset: CMTime(value: offset, timescale: 1_000_000),
                              duration: CMTime(value: duration, timescale: 1_000_000))
             }
-            guard total <= 86_400_000_000, total >= 33_334,
-                  reference == nil || reference == total else {
+            guard (33_334...86_400_000_000).contains(total) else {
+                throw CaptureFailure.unavailable("Choose clips between one video frame and 24 hours.")
+            }
+            durationUs += total
+            if independent {
+                guard durationUs <= 172_800_000_000 else {
+                    throw CaptureFailure.unavailable("Choose up to 48 hours of video at a time.")
+                }
+            } else if let reference, reference != total {
                 throw CaptureFailure.unavailable("Every viewpoint needs the same clip length.")
             }
             reference = total
-            return lane
+            var label = String(format: "Player %02d", index + 1)
+            if independent {
+                label = "Clip " + String(index + 1)
+                if let name = row["name"] as? String, name.utf8.count <= 80,
+                   !name.isEmpty, name.unicodeScalars.allSatisfy({
+                       CharacterSet.alphanumerics.contains($0) || " _-".unicodeScalars.contains($0)
+                   }), name.rangeOfCharacter(from: .alphanumerics) != nil {
+                    label = name.trimmingCharacters(in: .whitespaces)
+                }
+            }
+            return Lane(slices: lane, label: label, durationUs: total)
         }
     }
 
@@ -67,29 +101,41 @@ struct NativeMomentRenderer {
         try fm.createDirectory(at: stage, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: stage) }
         let silence = stage.appendingPathComponent("silence.caf")
-        try Self.writeSilence(to: silence, duration: lanes[0].reduce(CMTime.zero) { $0 + $1.duration })
+        let longest = lanes.map(\.durationUs).max() ?? 0
+        try Self.writeSilence(to: silence, duration: CMTime(value: longest, timescale: 1_000_000))
         let blank = AVURLAsset(url: silence, options: LocalMP4Asset.options)
-        var manifest: [[String: String]] = []
-        for (index, lane) in lanes.enumerated() {
-            try Task.checkCancellation()
-            let name = String(format: "%02d Player %02d Gameplay.mp4", index + 1, index + 1)
-            try await renderLane(lane, silence: blank, output: stage.appendingPathComponent(name))
-            manifest.append(["videoFile": name])
+        // Photos accepts up to 32 entries per manifest, or numbered Session
+        // folders containing such manifests. Keep all batches in one staging
+        // folder so a failed export cannot publish a partially finished set.
+        for start in stride(from: 0, to: lanes.count, by: 32) {
+            let folder = lanes.count <= 32 ? stage : stage.appendingPathComponent(
+                String(format: "Session%02d", start / 32 + 1), isDirectory: true)
+            if lanes.count > 32 {
+                try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+            }
+            var manifest: [[String: String]] = []
+            for index in start..<min(start + 32, lanes.count) {
+                try Task.checkCancellation()
+                let lane = lanes[index]
+                let name = String(format: "%02d ", index - start + 1) + lane.label + " Gameplay.mp4"
+                try await renderLane(lane.slices, silence: blank, output: folder.appendingPathComponent(name))
+                manifest.append(["videoFile": name])
+            }
+            let data = try JSONSerialization.data(withJSONObject: [
+                "schemaVersion": 1, "engine": "avfoundation", "recordings": manifest
+            ])
+            try data.write(to: folder.appendingPathComponent("Recording Manifest.json"), options: .atomic)
         }
         if let raw = arguments["voices"] {
             guard let voices = raw as? [[String: Any]], voices.count <= 4096 else {
                 throw CaptureFailure.unavailable("Choose fewer voice clips.")
             }
             if !voices.isEmpty {
-                let total = lanes[0].reduce(Int64(0)) { $0 + $1.duration.value }
+                let total = lanes[0].durationUs
                 try writeDialogue(voices, duration: total, to: stage.appendingPathComponent("Voices.m4a"))
             }
         }
         try fm.removeItem(at: silence)
-        let data = try JSONSerialization.data(withJSONObject: [
-            "schemaVersion": 1, "engine": "avfoundation", "recordings": manifest
-        ])
-        try data.write(to: stage.appendingPathComponent("Recording Manifest.json"), options: .atomic)
         try fm.moveItem(at: stage, to: final)
         return final.path
     }

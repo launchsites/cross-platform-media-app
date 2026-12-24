@@ -366,11 +366,6 @@ extension SharedMoments on WorkspaceController {
   }
 }
 
-class _ViewPart extends Span {
-  _ViewPart(super.start, super.end, this.lane, this.name, this.path);
-  final String lane, name, path;
-}
-
 Span? replayPartSpan(RemoteFile f) {
   final start = importedStart(f);
   if (start == null || GiftTag.tryParse(f.metadata['studioGift']) != null) {
@@ -475,6 +470,7 @@ extension MomentEditing on WorkspaceController {
     Directory? parent, {
     Set<String>? recordingIds,
     Set<String>? replayKeys,
+    bool separate = false,
   }) async {
     final fullSelection =
         recordingIds != null && replayKeys != null && requested.isEmpty;
@@ -532,19 +528,20 @@ extension MomentEditing on WorkspaceController {
         await reconcileDownloads();
         check();
       }
-      final inputs = <_ViewPart>[];
+      final inputs = <MomentSource>[];
       final foundRecordings = <String>{};
       final foundReplays = <String>{};
       for (final r in library()) {
         if (recordingIds != null && !recordingIds.contains(r.id)) continue;
         final t = r.startUtc.microsecondsSinceEpoch;
         for (final s in database!.segments(r.id)) {
-          final part = _ViewPart(
+          final part = MomentSource(
             t + s.startOffsetUs,
             t + s.endOffsetUs,
             r.creatorId ?? 'local:${r.creatorName}',
             r.creatorName,
             s.path,
+            r.id,
           );
           if (!wanted(part)) continue;
           if (await FileSystemEntity.type(s.path, followLinks: false) !=
@@ -569,7 +566,26 @@ extension MomentEditing on WorkspaceController {
         final path = await downloadSharedFile(f);
         check();
         foundReplays.add(f.key);
-        inputs.add(_ViewPart(t, t + length, 'import:$name', name, path));
+        final collection = f.metadata['mediaCollection'];
+        final group = collection is Map ? collection['id'] : null;
+        final sourceId = group is String && group.isNotEmpty
+            ? jsonEncode([
+                group,
+                (f.metadata['streamImport'] as Map)['sha256'],
+                importedStart(f)?.toIso8601String(),
+                name,
+              ])
+            : f.key;
+        inputs.add(
+          MomentSource(
+            t,
+            t + length,
+            'import:$name',
+            name,
+            path,
+            'import:$sourceId',
+          ),
+        );
       }
       if (fullSelection &&
           (!foundRecordings.containsAll(recordingIds) ||
@@ -596,29 +612,22 @@ extension MomentEditing on WorkspaceController {
             : selectedRanges,
         inputs,
       );
-      final voices = await voicesForMoments(ranges, recordingIds: recordingIds);
-      check();
-      final lanes = <Map<String, Object>>[];
-      for (final lane in inputs.map((p) => p.lane).toSet()) {
-        final items = inputs.where((p) => p.lane == lane).toList();
-        lanes.add({
-          'name': items.first.name,
-          'slices': [
-            for (final s in timelineSlices(ranges, items))
-              {
-                'path': s.source == null ? null : items[s.source!].path,
-                'offsetUs': s.offset,
-                'durationUs': s.length,
-              },
-          ],
-        });
-      }
+      final lanes = momentOutputs(
+        inputs,
+        fullSelection ? ranges : selectedRanges,
+        independent: separate,
+        full: fullSelection,
+      );
+      final voices = separate
+          ? <Map<String, Object?>>[]
+          : await voicesForMoments(ranges, recordingIds: recordingIds);
       check();
       if (Platform.isIOS) {
         return (await const MethodChannel(
               'media_workspace/apple',
             ).invokeMethod<String>('renderMoments', {
               'lanes': lanes,
+              if (separate) 'independent': true,
               if (voices.isNotEmpty) 'voices': voices,
             })) ??
             (throw StateError('Could not prepare clips.'));

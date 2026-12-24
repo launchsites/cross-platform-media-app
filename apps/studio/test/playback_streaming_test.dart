@@ -153,7 +153,7 @@ Future<void> _mount(
           return null;
         },
         controllerFactory: (file) {
-          final player = _Fake(file, gate);
+          final player = _Fake(Uri.parse(file.path), gate);
           players.add(player);
           return player;
         },
@@ -165,7 +165,7 @@ Future<void> _mount(
 }
 
 class _Fake extends VideoPlayerController {
-  _Fake(super.file, this.gate) : super.file();
+  _Fake(super.url, this.gate) : super.networkUrl();
   final Completer<void>? gate;
   int disposals = 0;
   @override

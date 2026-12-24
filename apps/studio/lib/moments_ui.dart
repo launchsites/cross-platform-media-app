@@ -321,7 +321,75 @@ class _HighlightPickerState extends State<HighlightPicker> {
   }
 }
 
+enum _VideoExport { separate, capCut, originals, advanced }
+
 extension _MomentsUI on _WorkspaceShellState {
+  Future<_VideoExport?> _chooseVideoExport({
+    bool highlights = false,
+    bool hasReplays = false,
+    bool hasOtherFiles = false,
+    bool advanced = false,
+  }) => showDialog<_VideoExport>(
+    context: context,
+    builder: (ctx) {
+      Widget option(
+        _VideoExport mode,
+        IconData icon,
+        String title,
+        String hint,
+      ) => ListTile(
+        leading: Icon(icon),
+        title: Text(title),
+        subtitle: Text(hint),
+        onTap: () => Navigator.pop(ctx, mode),
+      );
+      return SimpleDialog(
+        title: const Text('How do you want to save?'),
+        children: [
+          if (hasOtherFiles)
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 24, vertical: 8),
+              child: Text(
+                'Videos without a recording time will download separately as originals.',
+              ),
+            ),
+          option(
+            _VideoExport.separate,
+            Icons.video_library_outlined,
+            'Separate videos',
+            highlights
+                ? 'Save each highlight from each available viewpoint with game audio.'
+                : 'One video per recording or replay with game audio. No black gaps added.',
+          ),
+          option(
+            _VideoExport.capCut,
+            Icons.layers_outlined,
+            'Prepare for CapCut',
+            'Line up the views on one timeline. Gaps appear black. Get a separate Voices track when available.',
+          ),
+          if (hasReplays)
+            option(
+              _VideoExport.originals,
+              Icons.download_outlined,
+              'Download originals',
+              'Keep the original replay parts. Selected recordings save as separate videos.',
+            ),
+          if (advanced)
+            option(
+              _VideoExport.advanced,
+              Icons.tune,
+              'Advanced export',
+              'Group recordings by session with separate audio tracks when available.',
+            ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+        ],
+      );
+    },
+  );
+
   Future<void> _playReplay(List<RemoteFile> parts) async {
     if (_galleryPlayerOpen) return;
     if (m.recording || m.broadcastHealth.active) {
@@ -741,14 +809,20 @@ extension _MomentsUI on _WorkspaceShellState {
     List<Span> ranges, {
     Set<String>? recordingIds,
     Set<String>? replayKeys,
+    bool? separate,
   }) async {
     if (exporting) return;
     final w = m.workspace?.id;
+    if (separate == null) {
+      final mode = await _chooseVideoExport(highlights: true);
+      if (!mounted || w != m.workspace?.id || mode == null || exporting) return;
+      separate = mode == _VideoExport.separate;
+    }
     _clipState(() => exporting = true);
     try {
       final path = Platform.isIOS
           ? null
-          : await getDirectoryPath(confirmButtonText: 'Save clips here');
+          : await getDirectoryPath(confirmButtonText: 'Save videos here');
       if (!mounted ||
           w != m.workspace?.id ||
           (!Platform.isIOS && path == null)) {
@@ -759,10 +833,14 @@ extension _MomentsUI on _WorkspaceShellState {
         path == null ? null : Directory(path),
         recordingIds: recordingIds,
         replayKeys: replayKeys,
+        separate: separate,
       );
-      if (!mounted) return;
+      if (!mounted || w != m.workspace?.id) return;
       if (Platform.isIOS) {
-        await _offerEditingFiles(folder);
+        await _offerEditingFiles(
+          folder,
+          mode: separate ? _VideoExport.separate : _VideoExport.capCut,
+        );
       } else {
         await _desktopHandoff(folder);
       }

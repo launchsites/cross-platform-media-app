@@ -200,6 +200,8 @@ class _WorkspaceShellState extends State<WorkspaceShell>
   bool _galleryDetailsOpen = false, _galleryPlayerOpen = false;
   final selected = <String>{};
   final selectedClips = <String, RemoteFile>{};
+  int get _selectedVideoCount =>
+      selected.length + groupGalleryFiles(selectedClips.values.toList()).length;
   void _clearSelection() {
     selected.clear();
     selectedClips.clear();
@@ -1244,8 +1246,8 @@ class _WorkspaceShellState extends State<WorkspaceShell>
                     exporting
                         ? 'Preparing…'
                         : _usesIpadLayout
-                        ? 'Download (${selected.length + selectedClips.length})'
-                        : 'Prepare ${selected.length} for editing',
+                        ? 'Download ($_selectedVideoCount)'
+                        : 'Prepare $_selectedVideoCount for editing',
                   ),
                 ),
                 TextButton(
@@ -1807,10 +1809,7 @@ class _WorkspaceShellState extends State<WorkspaceShell>
                   TextButton.icon(
                     onPressed: () => run(() async {
                       if (c.mounted) Navigator.pop(c);
-                      final folder = await m.prepareSelectionForEditing({
-                        r.id,
-                      }, '');
-                      await _offerEditingFiles(folder);
+                      await _exportVideos({r.id}, const []);
                     }),
                     icon: const Icon(Icons.ios_share),
                     label: const Text('Share recording for editing'),
@@ -1916,33 +1915,47 @@ class _WorkspaceShellState extends State<WorkspaceShell>
     }
   }
 
-  Future<void> _offerEditingFiles(String folder) async {
+  Future<void> _offerEditingFiles(
+    String folder, {
+    _VideoExport mode = _VideoExport.advanced,
+  }) async {
     if (!mounted) return;
     final choice = await showDialog<String>(
       context: context,
       builder: (dialog) => SimpleDialog(
         title: const Text('Ready to edit'),
         children: [
-          const Padding(
-            padding: EdgeInsets.fromLTRB(24, 8, 24, 12),
-            child: Text(
-              'In CapCut, put videos from the same session on separate layers. Start them together and check the timing. Black at the start means someone joined later.',
-            ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 8, 24, 12),
+            child: Text(switch (mode) {
+              _VideoExport.capCut =>
+                'In CapCut, start each layer together and check the timing. Black fills gaps in a player’s footage. Share the folder to get Voices if available.',
+              _VideoExport.advanced =>
+                'Start videos from the same session together. Black at the start means someone joined later.',
+              _ =>
+                'Each video plays on its own with game audio. Save to Photos or share the folder.',
+            }),
           ),
           SimpleDialogOption(
             onPressed: () => Navigator.pop(dialog, 'photos'),
             child: const ListTile(
               leading: Icon(Icons.photo_library_outlined),
               title: Text('Save videos to Photos'),
-              subtitle: Text('One video per recording, ready for CapCut.'),
+              subtitle: Text(
+                'Videos only. Separate audio stays in the folder.',
+              ),
             ),
           ),
           SimpleDialogOption(
             onPressed: () => Navigator.pop(dialog, 'folder'),
-            child: const ListTile(
-              leading: Icon(Icons.ios_share),
-              title: Text('Share editing folder'),
-              subtitle: Text('Includes separate audio tracks when available.'),
+            child: ListTile(
+              leading: const Icon(Icons.ios_share),
+              title: const Text('Share editing folder'),
+              subtitle: mode == _VideoExport.separate
+                  ? null
+                  : const Text(
+                      'Includes separate audio tracks when available.',
+                    ),
             ),
           ),
           SimpleDialogOption(
@@ -1982,54 +1995,53 @@ class _WorkspaceShellState extends State<WorkspaceShell>
     }
   }
 
-  Future<void> _exportSelection() async {
-    final recordingIds = {...selected};
-    final clips = selectedClips.values.toList();
-    if (clips.isNotEmpty && clips.every((f) => importedStart(f) != null)) {
-      final align = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('How do you want to save these videos?'),
-          content: const Text(
-            'For CapCut, Studio lines up the selected recordings and streams so they start together.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Download originals'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Prepare for CapCut'),
-            ),
-          ],
-        ),
-      );
-      if (!mounted || align == null) return;
-      if (align) {
-        await _prepareMoments(
-          [],
-          recordingIds: recordingIds,
-          replayKeys: clips.map((f) => f.key).toSet(),
-        );
-        return;
-      }
+  Future<void> _exportSelection() =>
+      _exportVideos({...selected}, selectedClips.values.toList());
+
+  Future<void> _exportVideos(
+    Set<String> recordingIds,
+    List<RemoteFile> clips,
+  ) async {
+    if (exporting) return;
+    final workspace = m.workspace?.id;
+    final replays = {
+      for (final file in clips)
+        if (importedStart(file) != null) file.key,
+    };
+    final hasTimedVideo = recordingIds.isNotEmpty || replays.isNotEmpty;
+    final mode = hasTimedVideo
+        ? await _chooseVideoExport(
+            hasReplays: replays.isNotEmpty,
+            hasOtherFiles: replays.length < clips.length,
+            advanced: recordingIds.isNotEmpty && replays.isEmpty,
+          )
+        : _VideoExport.originals;
+    if (!mounted || workspace != m.workspace?.id || mode == null || exporting) {
+      return;
     }
-    if (clips.isNotEmpty) {
+
+    // Files without capture times cannot be placed on a shared timeline.
+    // Preserve their original download, including in mixed day selections.
+    final originals = clips
+        .where(
+          (file) =>
+              mode == _VideoExport.originals || !replays.contains(file.key),
+        )
+        .toList();
+    if (originals.isNotEmpty) {
       setState(() => exporting = true);
       try {
-        for (final clip in clips) {
-          await m.downloadSharedFile(clip);
-          if (!mounted) return;
-          setState(() => selectedClips.remove(clip.key));
+        for (final file in originals) {
+          await m.downloadSharedFile(file);
+          if (!mounted || workspace != m.workspace?.id) return;
+          setState(() => selectedClips.remove(file.key));
         }
-        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              clips.length == 1
-                  ? 'Video saved locally.'
-                  : '${clips.length} videos saved locally.',
+              originals.length == 1
+                  ? 'Original saved locally.'
+                  : '${originals.length} originals saved locally.',
             ),
           ),
         );
@@ -2037,7 +2049,16 @@ class _WorkspaceShellState extends State<WorkspaceShell>
         if (mounted) setState(() => exporting = false);
       }
     }
-    if (recordingIds.isEmpty) return;
+    if (mode != _VideoExport.advanced) {
+      if (mode == _VideoExport.originals && recordingIds.isEmpty) return;
+      await _prepareMoments(
+        [],
+        recordingIds: recordingIds,
+        replayKeys: mode == _VideoExport.originals ? <String>{} : replays,
+        separate: mode != _VideoExport.capCut,
+      );
+      return;
+    }
     String? parent = m.database?.readSetting('exportDirectory') as String?;
     if (!Platform.isIOS &&
         (parent == null || !await Directory(parent).exists())) {

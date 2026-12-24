@@ -177,6 +177,62 @@ final class NativeEditingExporterTests: XCTestCase {
         XCTAssertTrue(manager.fileExists(atPath: source.path))
     }
 
+    func testIndependentMomentsKeepDifferentDurationsAndSafeNames() async throws {
+        let manager = FileManager.default
+        let support = try XCTUnwrap(manager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first)
+        let root = support.appendingPathComponent("IndependentTests-" + UUID().uuidString)
+        try manager.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: root) }
+        let source = try await fixture(in: root)
+        let renderer = NativeMomentRenderer(documents: root, support: root)
+        let clip: [String: Any] = ["path": source.path, "offsetUs": NSNumber(value: 100000),
+                                   "durationUs": NSNumber(value: 500000)]
+        let lanes: [[String: Any]] = [
+            ["name": "Clip 3 Alex", "slices": [clip]],
+            ["name": "../../unsafe", "slices": [clip, clip, clip]]
+        ]
+        do {
+            _ = try await renderer.render(["independent": true, "lanes": lanes, "voices": [clip]])
+            XCTFail("A shared voices track must not be accepted for independent clips.")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("shared voices")) }
+        let path = try await renderer.render(["independent": true, "lanes": lanes])
+        let exporter = NativeEditingExporter(rootDirectory: root.appendingPathComponent("Exports"), event: { _ in })
+        let files = try exporter.photoVideos(in: path)
+        XCTAssertEqual(files.map(\.lastPathComponent), ["01 Clip 3 Alex Gameplay.mp4", "02 Clip 2 Gameplay.mp4"])
+        for (file, expected) in zip(files, [0.5, 1.5]) {
+            let movie = try LocalMP4Asset.open(file)
+            for type in [AVMediaType.video, .audio] {
+                let tracks = try await movie.loadTracks(withMediaType: type)
+                let range = try await XCTUnwrap(tracks.first).load(.timeRange)
+                XCTAssertEqual(range.duration.seconds, expected, accuracy: 0.04)
+            }
+        }
+    }
+
+    func testIndependentMomentBatchesAreReadableByPhotos() async throws {
+        let manager = FileManager.default
+        let support = try XCTUnwrap(manager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first)
+        let root = support.appendingPathComponent("BatchTests-" + UUID().uuidString)
+        try manager.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: root) }
+        let source = try await fixture(in: root)
+        let renderer = NativeMomentRenderer(documents: root, support: root)
+        let clip: [String: Any] = ["path": source.path, "offsetUs": NSNumber(value: 0),
+                                   "durationUs": NSNumber(value: 100000)]
+        let lane = ["slices": [clip]]
+        do {
+            _ = try await renderer.render(["independent": true, "lanes": Array(repeating: lane, count: 257)])
+            XCTFail("Oversized batches must be rejected before rendering.")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("256")) }
+        let path = try await renderer.render(["independent": true, "lanes": Array(repeating: lane, count: 33)])
+        let exporter = NativeEditingExporter(rootDirectory: root.appendingPathComponent("Exports"), event: { _ in })
+        let files = try exporter.photoVideos(in: path)
+        XCTAssertEqual(files.count, 33)
+        XCTAssertEqual(files.first?.lastPathComponent, "01 Clip 1 Gameplay.mp4")
+        XCTAssertEqual(files.last?.lastPathComponent, "01 Clip 33 Gameplay.mp4")
+        XCTAssertEqual(files.last?.deletingLastPathComponent().lastPathComponent, "Session02")
+    }
+
     private func fixture(in directory: URL, transform: CGAffineTransform = .identity) async throws -> URL {
         let destination = directory.appendingPathComponent("Original.mp4")
         let writer = try AVAssetWriter(outputURL: destination, fileType: .mp4)

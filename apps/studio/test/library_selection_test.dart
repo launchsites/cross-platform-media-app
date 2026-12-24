@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:studio_app/main.dart';
+import 'package:studio_app/moments.dart';
 import 'package:studio_app/workspace_controller.dart';
 import 'package:studio_database/studio_database.dart';
 import 'package:studio_design_system/studio_design_system.dart';
@@ -127,6 +128,19 @@ void main() {
             .where((checkbox) => checkbox.value == true);
         expect(selected, hasLength(2));
         expect(rings, findsNWidgets(2));
+        await tester.tap(
+          find.text(ipad ? 'Download (2)' : 'Prepare 2 for editing'),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(find.text('Separate videos'), findsOneWidget);
+        expect(find.text('Prepare for CapCut'), findsOneWidget);
+        expect(find.text('Advanced export'), findsOneWidget);
+        expect(find.text('Download originals'), findsNothing);
+        await tester.tap(find.text('Cancel'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(model.downloads, isEmpty);
         if (ipad) {
           await tester.tap(find.text('Clear selection'));
           model.remoteRecordings = [];
@@ -152,7 +166,67 @@ void main() {
           await tester.pumpAndSettle();
           expect(model.downloads, ['shared-files/a.mp4', 'shared-files/b.mov']);
           expect(find.textContaining('Download ('), findsNothing);
+          // The successful download banner sits over the bottom actions.
+          await tester.pump(const Duration(seconds: 5));
+          await tester.pumpAndSettle();
         }
+        if (!ipad) await tester.tap(find.text('Clear selection'));
+        final day = DateTime.utc(2026, 12, 2);
+        model.remoteRecordings = [remote('one', 'Player One', day)];
+        model.sharedFiles = [
+          for (final i in [0, 1])
+            RemoteFile(
+              providerId: workspace.id,
+              key: 'shared-files/replay-$i.mp4',
+              bytes: 50,
+              sha256: 'a' * 64,
+              createdUtc: day,
+              metadata: {
+                'mediaCollection': {'id': 'game'},
+                'streamImport': {
+                  'schemaVersion': 1,
+                  'name': 'Player Two',
+                  'recordedUtc': day.toIso8601String(),
+                  'offsetUs': i * 300000000,
+                },
+              },
+            ),
+        ];
+        model.refreshFixture();
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Select day'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        // Two Telegram parts make one replay, plus one full recording.
+        await tester.tap(
+          find.text(ipad ? 'Download (2)' : 'Prepare 2 for editing'),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(find.text('Download originals'), findsOneWidget);
+        expect(find.text('Separate videos'), findsOneWidget);
+        expect(find.text('Prepare for CapCut'), findsOneWidget);
+        expect(find.text('Advanced export'), findsNothing);
+        await tester.tap(find.text('Cancel'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.tap(find.text('Clear selection'));
+        await tester.pumpAndSettle();
+        model.creatorName = 'Player';
+        final start = DateTime.utc(2026, 12, 2).microsecondsSinceEpoch;
+        await model.addMoment(Span(start, start + 30000000));
+        await tester.tap(find.text('Clips'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Select day'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Prepare for editing (1)'));
+        await tester.pumpAndSettle();
+        expect(find.text('Separate videos'), findsOneWidget);
+        expect(find.text('Prepare for CapCut'), findsOneWidget);
+        expect(find.textContaining('Voices'), findsOneWidget);
+        expect(find.text('Advanced export'), findsNothing);
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
       },
     );

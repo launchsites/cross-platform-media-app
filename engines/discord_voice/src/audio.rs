@@ -165,6 +165,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn balances_quiet_and_loud_speakers_and_limits_overlapping_peaks() {
+        let dir = std::env::temp_dir().join(format!("voice-levels-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut audio = Audio::new(dir.clone());
+        let mut quiet = [800i16; FRAME];
+        let mut loud = [8000i16; FRAME];
+        audio.tick(&HashMap::from([(1, &quiet[..])])).unwrap();
+        audio.tick(&HashMap::from([(2, &loud[..])])).unwrap();
+
+        // After gain, these coincident peaks would overflow i16 in either
+        // direction without the limiter.
+        quiet[..2].copy_from_slice(&[8000, -8000]);
+        loud[..2].copy_from_slice(&[i16::MAX, -i16::MAX]);
+        audio
+            .tick(&HashMap::from([(1, &quiet[..]), (2, &loud[..])]))
+            .unwrap();
+        assert!(audio.finish().unwrap());
+        let mix = WavReader::open(dir.join("Voices.wav"))
+            .unwrap()
+            .into_samples::<i16>()
+            .collect::<hound::Result<Vec<_>>>()
+            .unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+
+        assert_eq!(mix.len(), 3 * FRAME);
+        let (solo, overlap) = mix.split_at(2 * FRAME);
+        assert!(solo.iter().all(|s| (3000..=3200).contains(s)));
+        assert!(overlap[2..].iter().all(|s| (5900..=6400).contains(s)));
+        assert!((28000..i16::MAX).contains(&overlap[0]));
+        assert_eq!(overlap[1], -overlap[0]);
+    }
+
+    #[test]
     fn writes_past_ten_minutes_and_keeps_markers_in_time() {
         let dir = std::env::temp_dir().join(format!("voice-duration-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();

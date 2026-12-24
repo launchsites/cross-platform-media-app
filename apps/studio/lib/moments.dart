@@ -181,3 +181,76 @@ List<TimelineSlice> timelineSlices(List<Span> ranges, List<Span> inputs) {
   }
   return result;
 }
+
+/// One playable section. An author can have several distinct recording sessions.
+class MomentSource extends Span {
+  MomentSource(
+    super.start,
+    super.end,
+    this.lane,
+    this.name,
+    this.path,
+    this.recording,
+  );
+  final String lane, name, path, recording;
+}
+
+List<Map<String, Object>> momentOutputs(
+  List<MomentSource> sources,
+  List<Span> selection, {
+  required bool independent,
+  required bool full,
+}) {
+  final groups = <String, List<MomentSource>>{};
+  for (final part in sources) {
+    (groups[independent ? part.recording : part.lane] ??= []).add(part);
+  }
+  for (final parts in groups.values) {
+    parts.sort((a, b) => a.start.compareTo(b.start));
+  }
+  final result = <Map<String, Object>>[];
+  void add(List<MomentSource> parts, List<Span> ranges, String prefix) {
+    if (ranges.isEmpty) return;
+    final slices = timelineSlices(ranges, parts);
+    if (!slices.any((s) => s.source != null)) return;
+    result.add({
+      'name': '$prefix${parts.first.name}',
+      'slices': [
+        for (final s in slices)
+          {
+            'path': s.source == null ? null : parts[s.source!].path,
+            'offsetUs': s.offset,
+            'durationUs': s.length,
+          },
+      ],
+    });
+  }
+
+  if (!independent) {
+    final ranges = coveredRanges(selection, sources);
+    for (final parts in groups.values) {
+      add(parts, ranges, '');
+    }
+  } else if (full) {
+    for (final parts in groups.values) {
+      add(parts, coveredRanges(selection, parts), '');
+    }
+  } else {
+    final ordered = [...selection]..sort((a, b) => a.start.compareTo(b.start));
+    for (var i = 0; i < ordered.length; i++) {
+      final before = result.length;
+      for (final parts in groups.values) {
+        add(parts, coveredRanges([ordered[i]], parts), 'Clip ${i + 1} ');
+      }
+      if (before == result.length) {
+        throw StateError(
+          'No footage is available for clip ${i + 1}. Refresh the Gallery and try again.',
+        );
+      }
+    }
+  }
+  if (result.isEmpty) {
+    throw StateError('No footage is available for these times.');
+  }
+  return result;
+}
