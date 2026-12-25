@@ -5,7 +5,10 @@ const _maxScrubBytes = 128 * 1024 * 1024;
 final _scrubName = RegExp(
   r'^StudioPreview-([a-f0-9]{64})-([a-f0-9]{64})\.bin$',
 );
-typedef _ScrubDocument = ({String digest, Map<String, Object?> file});
+// Telegram can drop the archive hash while retaining the full video hash.
+// These aliases support only ranges verified by ScrubArchive, never a raw pack.
+final _shortScrubName = RegExp(r'^StudioPreview_([a-f0-9]{64})\.bin$');
+typedef _ScrubDocument = ({String? digest, Map<String, Object?> file});
 
 // History is newest first. Keep only the reference, never the pack contents.
 void _indexScrubDocument(
@@ -19,8 +22,9 @@ void _indexScrubDocument(
       (message['content'] as Map)['@type'] != 'messageDocument')
     return;
   final doc = _document(message);
-  if (doc == null || doc.name.length != 147) return;
-  final match = _scrubName.firstMatch(doc.name);
+  if (doc == null) return;
+  final full = _scrubName.firstMatch(doc.name);
+  final match = full ?? _shortScrubName.firstMatch(doc.name);
   final size = _number(doc.file['size']);
   if (match == null ||
       size <= 0 ||
@@ -34,7 +38,7 @@ void _indexScrubDocument(
     return;
   index.putIfAbsent(
     match[1]!,
-    () => (digest: match[2]!, file: _minimalFile(doc.file)),
+    () => (digest: full?[2], file: _minimalFile(doc.file)),
   );
 }
 
@@ -99,7 +103,7 @@ extension TelegramScrubPacks on TelegramStorageProvider {
   Future<File?> fetchScrubPack(String mediaSha, CancellationToken cancel) =>
       _guard(() async {
         final ref = (await _scrubIndex(mediaSha, cancel))[mediaSha];
-        if (ref == null) return null;
+        if (ref == null || ref.digest == null) return null;
         final file = await _downloadCached(
           ref.file,
           cancel,
@@ -147,9 +151,21 @@ extension TelegramScrubPacks on TelegramStorageProvider {
         journalVersion: 2,
         validatePrevious: (message) async {
           final document = _document(message);
-          return message['chat_id'] == chatId &&
-              document?.name == name &&
-              document?.file['size'] == size;
+          if (message['chat_id'] != chatId ||
+              document == null ||
+              document.file['size'] != size)
+            return false;
+          if (document.name == name) return true;
+          if (document.name != 'StudioPreview_$mediaSha.bin') return false;
+          // A shortened acknowledgement no longer proves the archive identity.
+          final received = await _downloadCached(
+            document.file,
+            cancel,
+            (_, _) {},
+            maximumBytes: _maxScrubBytes,
+          );
+          return await received.length() == size &&
+              await sha256File(received, cancellation: cancel) == digest;
         },
       );
       _indexScrubDocument(index, sent);

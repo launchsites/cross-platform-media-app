@@ -42,6 +42,7 @@ final class TestTdHost implements TdJsonTransport {
   String state = 'authorizationStateWaitTdlibParameters';
   bool closed = false, readOnly = false, publicChannel = false;
   bool protectedChannel = false;
+  bool shortenScrubName = false;
   bool denyEdit = false, denyLink = false;
   bool failEditOnce = false, lostEditAcknowledgementOnce = false;
   bool pauseIndexAcknowledgement = false, pauseMediaAcknowledgement = false;
@@ -447,7 +448,11 @@ final class TestTdHost implements TdJsonTransport {
             'caption': _formattedText(input['caption']),
             (isVideo ? 'video' : 'document'): {
               '@type': isVideo ? 'video' : 'document',
-              'file_name': cloud.names[fileId],
+              'file_name':
+                  shortenScrubName &&
+                      cloud.names[fileId]!.startsWith('StudioPreview-')
+                  ? 'StudioPreview_${cloud.names[fileId]!.split('-')[1]}.bin'
+                  : cloud.names[fileId],
               'mime_type': cloud.names[fileId]!.endsWith('.json')
                   ? 'application/json'
                   : 'video/mp4',

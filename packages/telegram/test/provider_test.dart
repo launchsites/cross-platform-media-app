@@ -129,6 +129,31 @@ void main() {
     );
   });
 
+  test(
+    'short Telegram preview names allow checked ranges and avoid duplicate uploads',
+    () async {
+      host.shortenScrubName = true;
+      final digest = sha256.convert([5]).toString();
+      await provider.sendScrubPack(digest, source, CancellationToken());
+      final peer = await receiverFor('short-scrub');
+      final token = CancellationToken();
+      expect(await peer.provider.fetchScrubPack(digest, token), isNull);
+      expect(
+        await peer.provider.fetchScrubRange(digest, 0, 16, token),
+        (await source.readAsBytes()).sublist(0, 16),
+      );
+      await peer.provider.sendScrubPack(digest, source, token);
+      final sent = host.cloud.messages.values.single;
+      final doc = (sent['content'] as Map)['document'] as Map;
+      doc['file_name'] = 'StudioPreview_${digest.substring(1)}.bin';
+      final other = await receiverFor('invalid-short');
+      expect(
+        await other.provider.fetchScrubRange(digest, 0, 16, token),
+        isNull,
+      );
+    },
+  );
+
   test('scrub archive reads bounded ranges without a full download', () async {
     final digest = sha256.convert([5]).toString();
     final bytes = List.generate(6 * 1024 * 1024, (i) => i % 251);
