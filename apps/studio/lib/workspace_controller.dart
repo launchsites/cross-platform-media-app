@@ -1017,7 +1017,7 @@ class WorkspaceController extends ChangeNotifier {
         final log = File(
           p.join(
             support.path,
-            cover ? 'cover-status.txt' : 'playback-status.txt',
+            cover ? 'cover-read-status.txt' : 'playback-read-status.txt',
           ),
         );
         if (await FileSystemEntity.type(log.path, followLinks: false) !=

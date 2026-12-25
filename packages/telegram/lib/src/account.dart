@@ -868,9 +868,12 @@ final class TelegramAccount {
         503,
         'Telegram sponsored media is still downloading. Retry before displaying it.',
       );
-    final path = local['path'] as String;
+    final String path;
     try {
-      await validateTelegramCachePath(configuration.filesDirectory, path);
+      path = await checkedTelegramReadPath(
+        configuration.filesDirectory,
+        local['path'] as String,
+      );
     } on TelegramCachePathException {
       throw const TelegramException(
         500,

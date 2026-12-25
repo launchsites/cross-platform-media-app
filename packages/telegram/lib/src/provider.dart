@@ -1127,8 +1127,7 @@ final class TelegramStorageProvider
               !generated.isCompleted &&
               local['is_downloading_completed'] == true &&
               local['path'] is String) {
-            final cachedPath = local['path'] as String;
-            await _safeCachedPath(cachedPath);
+            final cachedPath = await _safeCachedPath(local['path'] as String);
             if (await File(cachedPath).length() != bytes ||
                 await sha256File(
                       File(cachedPath),
@@ -1303,13 +1302,23 @@ final class TelegramStorageProvider
     }
   }
 
-  Future<void> _safeCachedPath(String path, {bool mayNotExist = false}) async {
+  Future<String> _safeCachedPath(
+    String path, {
+    bool mayNotExist = false,
+  }) async {
     try {
+      if (!mayNotExist) {
+        return await checkedTelegramReadPath(
+          account.configuration.filesDirectory,
+          path,
+        );
+      }
       await validateTelegramCachePath(
         account.configuration.filesDirectory,
         path,
         mayNotExist: mayNotExist,
       );
+      return path;
     } on TelegramCachePathException {
       throw const ProviderFailure(
         'Telegram returned an unsafe local cache file.',
@@ -1440,9 +1449,9 @@ final class TelegramStorageProvider
       }
       final path = local['path'];
       if (path is! String || path.isEmpty) throw unavailable;
-      await _safeCachedPath(path);
+      final currentPath = await _safeCachedPath(path);
       cancellation.throwIfCancelled();
-      final handle = await File(path).open();
+      final handle = await File(currentPath).open();
       try {
         final size = await handle.length();
         if (size < offset + length ||
@@ -1741,8 +1750,7 @@ final class TelegramStorageProvider
         throw const ProviderFailure(
           'Telegram did not confirm the downloaded file.',
         );
-      final path = local['path'] as String;
-      await _safeCachedPath(path);
+      final path = await _safeCachedPath(local['path'] as String);
       final result = File(path);
       if (await result.length() != bytes)
         throw const ProviderFailure(

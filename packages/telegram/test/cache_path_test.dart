@@ -7,6 +7,26 @@ import 'support.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('iOS updates rebase only the identical account cache subtree', () {
+    const base = '/var/mobile/Containers/Data/Application';
+    const suffix = 'Library/Application Support/telegram-account/files';
+    const root = '$base/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/$suffix';
+    const old = '/private$base/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+    expect(
+      currentIosTelegramPath(root, '$old/$suffix/temp/partial.bin'),
+      '$root/temp/partial.bin',
+    );
+    for (final path in [
+      '$old/$suffix/../database/session',
+      '$old/$suffix-other/temp/a',
+      '$old/Documents/telegram-account/files/a',
+      '$old/$suffix/temp/../../file',
+      '/tmp/$suffix/file',
+    ]) {
+      expect(currentIosTelegramPath(root, path), path);
+    }
+  });
+
   late Directory sandbox, configured, canonical;
   setUp(() async {
     sandbox = await Directory.systemTemp.createTemp('telegram-cache-alias-');

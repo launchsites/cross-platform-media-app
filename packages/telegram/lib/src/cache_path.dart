@@ -69,3 +69,37 @@ Future<void> validateTelegramCachePath(
     throw const TelegramCachePathException();
   }
 }
+
+/// iOS can relocate Application Support when an app is updated. TDLib can
+/// retain absolute partial-file paths. Only reuse the relative path inside the
+/// current account's files directory. Never open the former container.
+String currentIosTelegramPath(String root, String reported) {
+  final container = RegExp(
+    r'^/(?:private/)?var/mobile/Containers/Data/Application/[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}/',
+  );
+  final now = container.firstMatch(root);
+  final old = container.firstMatch(reported);
+  if (now == null ||
+      old == null ||
+      reported.contains('\\') ||
+      p.posix.normalize(reported) != reported ||
+      p.posix.normalize(root) != root) {
+    return reported;
+  }
+  final suffix = root.substring(now.end);
+  final previous = reported.substring(old.end);
+  if (!suffix.startsWith('Library/Application Support/') ||
+      !suffix.endsWith('/telegram-account/files') ||
+      !previous.startsWith('$suffix/')) {
+    return reported;
+  }
+  return root + previous.substring(suffix.length);
+}
+
+Future<String> checkedTelegramReadPath(Directory root, String path) async {
+  final current = Platform.isIOS
+      ? currentIosTelegramPath(root.path, path)
+      : path;
+  await validateTelegramCachePath(root, current);
+  return current;
+}
