@@ -1,3 +1,4 @@
+import 'playback_trace.dart';
 import 'playback_server.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -1051,6 +1052,7 @@ class WorkspaceController extends ChangeNotifier {
     if (source is! TelegramStorageProvider) {
       throw StateError('Refresh the Gallery and try again.');
     }
+    PlaybackTrace.start(support);
     return PlaybackServer.open([for (final file in files) file.bytes], (
       part,
       start,

@@ -1,3 +1,4 @@
+import 'playback_trace.dart';
 import 'dart:async';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -116,6 +117,25 @@ class _PlaybackPageState extends State<PlaybackPage>
 
   bool _foreground = true;
   bool _seeking = false;
+  int _seekGeneration = 0;
+  Duration? _waitingForMotion;
+  bool? _wasBuffering;
+  void _traceMotion(VideoPlayerValue value) {
+    if (!PlaybackTrace.enabled) return;
+    if (_wasBuffering != value.isBuffering) {
+      _wasBuffering = value.isBuffering;
+      PlaybackTrace.mark(value.isBuffering ? 'buffering' : 'ready');
+    }
+    final target = _waitingForMotion;
+    if (target != null &&
+        value.isPlaying &&
+        !value.isBuffering &&
+        value.position > target + const Duration(milliseconds: 80)) {
+      PlaybackTrace.mark('moving');
+      _waitingForMotion = null;
+    }
+  }
+
   void _syncVoice() {
     final p = controller;
     final value = p?.value;
@@ -448,6 +468,9 @@ class _PlaybackPageState extends State<PlaybackPage>
 
   Future<void> _open(int next, Duration position, {required bool play}) async {
     if (changing) return;
+    PlaybackTrace.mark('opening', next);
+    _seekGeneration++;
+    _seeking = false;
     final currentGeneration = ++generation;
     bool current() => mounted && currentGeneration == generation;
     void fail(String message) {
@@ -518,12 +541,19 @@ class _PlaybackPageState extends State<PlaybackPage>
         await player.initialize().timeout(const Duration(seconds: 45));
       }
       if (!current()) return;
+      PlaybackTrace.mark('initialized');
       if (position != Duration.zero || widget.controllerFactory != null) {
-        await player.seekTo(
-          position > player.value.duration ? player.value.duration : position,
-        );
+        await player
+            .seekTo(
+              position > player.value.duration
+                  ? player.value.duration
+                  : position,
+            )
+            .timeout(const Duration(seconds: 15));
       }
       if (!current()) return;
+      PlaybackTrace.mark(play ? 'play' : 'paused');
+      _waitingForMotion = play ? position : null;
       if (play) await player.play();
       if (!current()) return;
       controller = player;
@@ -624,6 +654,7 @@ class _PlaybackPageState extends State<PlaybackPage>
       return;
     }
     if (error != null) return;
+    if (!_seeking) _traceMotion(player.value);
     _lastGood = player.value.position;
     _rememberFrame(player);
     if (widget.until != null && timeline.starts[index] + _lastGood >= _until) {
@@ -653,6 +684,7 @@ class _PlaybackPageState extends State<PlaybackPage>
     _stopBoost();
     final (next, offset) = timeline.locate(_clamp(position));
     final playing = controller?.value.isPlaying ?? false;
+    PlaybackTrace.mark(playing ? 'seek' : 'seek-paused', next);
     widget.onSeekTarget?.call(next, offset);
     if (next == index) {
       _warm?.discard();
@@ -662,13 +694,26 @@ class _PlaybackPageState extends State<PlaybackPage>
     if (next != index) {
       await _open(next, offset, play: playing);
     } else {
-      _seeking = true;
+      final request = ++_seekGeneration;
+      final player = controller!;
+      setState(() => _seeking = true);
       _syncVoice();
       try {
-        await _control((player) => player.seekTo(offset));
+        await player.seekTo(offset).timeout(const Duration(seconds: 15));
+        if (!mounted || request != _seekGeneration) return;
+        PlaybackTrace.mark('seek-ready');
+        _waitingForMotion = playing ? offset : null;
+      } catch (_) {
+        if (!mounted || request != _seekGeneration) return;
+        PlaybackTrace.mark('seek-failed');
+        _failedOpen = (next, offset);
+        error =
+            'This spot is taking too long to load. Tap retry to continue here.';
       } finally {
-        _seeking = false;
-        if (mounted) _syncVoice();
+        if (mounted && request == _seekGeneration) {
+          setState(() => _seeking = false);
+          _syncVoice();
+        }
       }
     }
   }
@@ -809,7 +854,9 @@ class _PlaybackPageState extends State<PlaybackPage>
                             ),
                             if (_drag != null)
                               Positioned.fill(child: _scrubView(_drag!))
-                            else if (player.value.isBuffering || changing)
+                            else if (player.value.isBuffering ||
+                                changing ||
+                                _seeking)
                               const _DelayedSpinner(),
                           ],
                         ),

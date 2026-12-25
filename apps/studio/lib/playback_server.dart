@@ -1,3 +1,4 @@
+import 'playback_trace.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -83,15 +84,19 @@ final class PlaybackServer {
       }
     }
 
+    final clock = PlaybackTrace.enabled ? (Stopwatch()..start()) : null;
+    PlaybackTrace.mark('request', part);
     final future = read();
     _pending[key] = future;
     try {
       final data = await future;
+      PlaybackTrace.mark('bytes', clock?.elapsedMilliseconds ?? 0);
       token.throwIfCancelled();
       if (data.length != length) throw const HttpException('Incomplete media');
       if (_cache.length >= 80) _cache.remove(_cache.keys.first);
       return _cache[key] = data;
     } finally {
+      if (token.isCancelled) PlaybackTrace.mark('cancel');
       if (identical(token, _token)) _pending.remove(key);
     }
   }

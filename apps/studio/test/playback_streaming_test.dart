@@ -13,6 +13,29 @@ const _parts = [
 ];
 
 void main() {
+  testWidgets(
+    'a stalled same-part seek gives feedback and can retry at the requested spot',
+    (tester) async {
+      final players = <_Fake>[];
+      await _mount(tester, players);
+      final gate = Completer<void>();
+      players.first.seekGate = gate;
+      tester.widget<Slider>(find.byType(Slider)).onChanged!(35000);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 2));
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      await tester.pump(const Duration(seconds: 13));
+      await tester.pump();
+      expect(find.byTooltip('Try playback again'), findsOneWidget);
+      await tester.tap(find.byTooltip('Try playback again'));
+      await tester.pump();
+      await tester.pump();
+      expect(players.last.value.position, const Duration(seconds: 35));
+      gate.complete();
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   test('only a numeric loopback range server is a valid network source', () {
     expect(_parts.first.loopback?.host, '127.0.0.1');
     expect(const PlaybackPart('/local.mp4', _length).loopback, isNull);
@@ -167,6 +190,7 @@ Future<void> _mount(
 class _Fake extends VideoPlayerController {
   _Fake(super.url, this.gate) : super.networkUrl();
   final Completer<void>? gate;
+  Completer<void>? seekGate;
   int disposals = 0;
   @override
   Future<void> initialize() async {
@@ -179,8 +203,11 @@ class _Fake extends VideoPlayerController {
   }
 
   @override
-  Future<void> seekTo(Duration position) async =>
-      value = value.copyWith(position: position);
+  Future<void> seekTo(Duration position) async {
+    await seekGate?.future;
+    if (disposals == 0) value = value.copyWith(position: position);
+  }
+
   @override
   Future<void> play() async => value = value.copyWith(isPlaying: true);
   @override
