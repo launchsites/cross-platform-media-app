@@ -82,7 +82,43 @@ class DiscordApi {
 }
 
 class VoiceRoom {
-  VoiceRoom(this.guild, this.channel, this.members, this.name);
+  VoiceRoom(
+    this.guild,
+    this.channel,
+    this.members,
+    this.name,
+    this._overwrites,
+    this._permissions,
+  );
+
+  final String _overwrites;
+  final Map<String, String> _permissions;
+
+  // Discord also sends CHANNEL_UPDATE for cosmetic edits. Compare the
+  // permission snapshot independently of the order in the gateway payload.
+  static String _rules(Json channel) {
+    final rules = [
+      for (final item in channel['permission_overwrites'] as List)
+        jsonEncode([item['type'], item['id'], item['allow'], item['deny']]),
+    ]..sort();
+    return jsonEncode(rules);
+  }
+
+  bool accessChanged(String event, Json data) {
+    if (event == 'CHANNEL_UPDATE' && data['id'] == channel) {
+      return data['type'] != 2 ||
+          data['permission_overwrites'] is! List ||
+          _rules(data) != _overwrites;
+    }
+    if (event == 'GUILD_ROLE_UPDATE') {
+      final role = data['role'];
+      return role is! Json ||
+          role['permissions'] is! String ||
+          role['permissions'] != _permissions[role['id']];
+    }
+    return event == 'GUILD_ROLE_DELETE';
+  }
+
   final String guild, channel, name;
   final Set<String> members;
 
@@ -186,6 +222,11 @@ class VoiceRoom {
       ch,
       current.map((s) => s['user_id'] as String).toSet(),
       room['name'] as String,
+      _rules(room),
+      {
+        for (final role in guild['roles'] as List)
+          role['id'] as String: role['permissions'] as String,
+      },
     );
   }
 }
@@ -267,7 +308,11 @@ class DiscordCall {
           return;
         }
         _ack = false;
-        _send(1, _sequence);
+        try {
+          _send(1, _sequence);
+        } catch (_) {
+          _fail('Discord connection lost.');
+        }
       });
       _send(2, {
         'token': api._secret,
@@ -303,12 +348,11 @@ class DiscordCall {
       throw const VoiceFailure('Discord channel unavailable.');
     }
     if (d['guild_id'] != r.guild) return;
-    if ((event == 'CHANNEL_UPDATE' && d['id'] == r.channel) ||
-        event == 'GUILD_ROLE_UPDATE' ||
-        event == 'GUILD_ROLE_DELETE') {
+    if (event != null && r.accessChanged(event as String, d)) {
       throw const VoiceFailure('Channel permissions changed.');
     }
-    if (event == 'GUILD_MEMBER_UPDATE' && d['user']?['id'] == _owner) {
+    if (event == 'GUILD_MEMBER_UPDATE' &&
+        (d['user']?['id'] == _owner || d['user']?['id'] == _bot)) {
       throw const VoiceFailure('Discord membership changed.');
     }
     if (event == 'VOICE_STATE_UPDATE') {

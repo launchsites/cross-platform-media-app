@@ -13,6 +13,14 @@ final class SegmentBoundaryIntegrationTests: XCTestCase {
     private let sourceOrigin = CMTime(seconds: 10_000, preferredTimescale: 48_000)
 
     func testContinuousEncodingPreservesKnownFramesAndAudioAcrossSegments() async throws {
+        try await exerciseContinuousEncoding(audioFrames: frames)
+    }
+
+    func testUSBAudioStopsFiveFramesEarlyAndClosedJournalCanBeReplayed() async throws {
+        try await exerciseContinuousEncoding(audioFrames: frames - 5)
+    }
+
+    private func exerciseContinuousEncoding(audioFrames: Int) async throws {
         let manager = FileManager.default
         let support = try XCTUnwrap(manager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first)
         let directory = support.appendingPathComponent("NativeBoundaryTests", isDirectory: true)
@@ -101,13 +109,13 @@ final class SegmentBoundaryIntegrationTests: XCTestCase {
         audio.requestMediaDataWhenReady(on: audioQueue) {
             guard !audioFinished else { return }
             do {
-                while audio.isReadyForMoreMediaData && audioIndex < self.frames {
+                while audio.isReadyForMoreMediaData && audioIndex < audioFrames {
                     let original = try self.audioSample(frame: audioIndex, samples: samples)
                     let normalized = try CaptureTimestampNormalizer.copy(original, origin: self.sourceOrigin)
                     try self.require(audio.append(normalized), writer.error?.localizedDescription ?? "Audio append failed")
                     audioIndex += 1
                 }
-                if audioIndex == self.frames {
+                if audioIndex == audioFrames {
                     audioFinished = true; audio.markAsFinished(); collected.produced(audio: audioIndex)
                     audioDone.fulfill()
                 }
@@ -118,7 +126,7 @@ final class SegmentBoundaryIntegrationTests: XCTestCase {
         }
         await fulfillment(of: [videoDone, audioDone], timeout: 60)
         let counts = collected.producedCounts
-        guard counts.0 == frames, counts.1 == frames, collected.errors.isEmpty else {
+        guard counts.0 == frames, counts.1 == audioFrames, collected.errors.isEmpty else {
             writer.cancelWriting()
             throw BoundaryFailure("Fixture producers did not finish: \(collected.errors)")
         }
@@ -175,8 +183,10 @@ final class SegmentBoundaryIntegrationTests: XCTestCase {
         // Decode the actual PCM and clip only outside the known visible presentation
         // range. Priming/padding outside that range is measured separately, never
         // treated as a permissible gap inside a recording part.
-        try require(abs(totalAudioSamples - samples.count) <= 6,
-                    "Visible decoded audio differs by more than two samples per part")
+        let expectedSamples = audioFrames * Int(rate / fps)
+        let packetRounding = audioFrames == frames ? 6 : 1024
+        try require(abs(totalAudioSamples - expectedSamples) <= packetRounding,
+                    "Visible decoded audio differs from the captured samples")
         var boundaryMetrics: [[String: Any]] = []
         for index in 1..<traces.count {
             let left = traces[index - 1]
@@ -194,7 +204,7 @@ final class SegmentBoundaryIntegrationTests: XCTestCase {
             try require(overlap.error >= 0.02, "A boundary repeats a known audio sample block")
         }
         let metrics: [String: Any] = ["schemaVersion": 1, "sourcePTSSeconds": 10_000,
-            "frames": allIndices, "expectedAudioSamples": samples.count,
+            "frames": allIndices, "expectedAudioSamples": expectedSamples,
             "decodedAudioSamples": totalAudioSamples, "segments": measurements,
             "boundaries": boundaryMetrics, "scope": "native synthetic fixture; not physical capture qualification"]
         let metricsURL = directory.appendingPathComponent("BoundaryMetrics.json")
@@ -203,6 +213,27 @@ final class SegmentBoundaryIntegrationTests: XCTestCase {
         let report = XCTAttachment(data: metricsData, uniformTypeIdentifier: UTType.json.identifier)
         report.lifetime = .keepAlways
         add(report)
+        if audioFrames < frames {
+            // Simulate restart with the last export missing and only the
+            // original fragmented file and its journal available for remux.
+            let last = URL(fileURLWithPath: try XCTUnwrap(parts.last?["path"] as? String))
+            try manager.moveItem(at: last, to: directory.appendingPathComponent("before-recovery.mp4"))
+            let retry = expectation(description: "Last video remuxed on restart")
+            FragmentStore.prepareRecovered(directory: directory) { event in
+                if event["type"] as? String == "segmentReady", event["sequence"] as? Int == 3 {
+                    retry.fulfill()
+                }
+                if event["type"] as? String == "segmentNeedsRecovery" {
+                    XCTFail("Recovery rejected the closed fixture")
+                }
+            }
+            await fulfillment(of: [retry], timeout: 15)
+            let restored = try LocalMP4Asset.open(last)
+            let trace = try await decodeVideo(restored)
+            XCTAssertEqual(trace.indices, Array(120..<frames))
+            let audio = try await decodeAudio(restored, presentationDuration: 2)
+            XCTAssertEqual(audio.values.count, expectedSamples - 4 * Int(rate), accuracy: packetRounding)
+        }
         passed = true
     }
 

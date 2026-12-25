@@ -35,6 +35,8 @@ class VoiceController extends ChangeNotifier {
   Timer? _timer;
   bool _native = false;
   bool get active => _call != null;
+  bool get canRetry =>
+      _playing && enabled && connected && !active && !saving && !busy;
   bool get connected => _token != null;
   bool get available => engine.supported;
   Future<void>? _load;
@@ -171,7 +173,14 @@ class VoiceController extends ChangeNotifier {
       _timer = Timer.periodic(const Duration(milliseconds: 500), (t) {
         final state = engine.state;
         if (state <= 0) {
-          unawaited(end('Discord audio disconnected.'));
+          unawaited(
+            end(switch (state) {
+              -2 =>
+                'The speakers in the call changed. Check who’s there before retrying.',
+              -3 => 'Couldn’t write voice audio. Check free space.',
+              _ => 'Discord audio disconnected.',
+            }),
+          );
           return;
         }
         final next = switch (state) {
@@ -186,7 +195,12 @@ class VoiceController extends ChangeNotifier {
       });
     } catch (e) {
       if (_call == call) {
-        await end(e is VoiceFailure ? e.message : 'Discord couldn’t connect.');
+        await end(switch (e) {
+          VoiceFailure() => e.message,
+          TimeoutException() =>
+            'Discord took too long to connect. Check your call and try again.',
+          _ => 'Discord couldn’t connect.',
+        });
       }
     }
   }
@@ -290,7 +304,7 @@ class _VoicePanelState extends State<VoicePanel> {
       final locked = v.saving || v.busy;
       if (!widget.settings && !v.connected) return const SizedBox.shrink();
       if (!widget.settings) {
-        return SwitchListTile(
+        final toggle = SwitchListTile(
           secondary: const Icon(Icons.headset_mic_outlined),
           title: const Text('Include Discord voices'),
           subtitle: Text(
@@ -305,6 +319,19 @@ class _VoicePanelState extends State<VoicePanel> {
                   v.include(value);
                   if (!value && v.active) unawaited(v.end());
                 },
+        );
+        if (!v.canRetry) return toggle;
+        return Column(
+          children: [
+            toggle,
+            TextButton.icon(
+              onPressed: () {
+                if (v.canRetry) unawaited(v.begin(game: true));
+              },
+              icon: const Icon(Icons.refresh),
+              label: const Text('Retry Discord voices'),
+            ),
+          ],
         );
       }
       return Column(

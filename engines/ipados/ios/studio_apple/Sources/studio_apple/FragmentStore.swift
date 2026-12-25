@@ -208,14 +208,17 @@ final class FragmentStore: NSObject, AVAssetWriterDelegate {
     }
 
     // A USB audio callback and AAC encoder may stop just before the last video
-    // frame. Allow up to 100 ms only at stop. Never relax joins or start times.
+    // frame. Some USB devices leave up to 500 ms of video after the last
+    // AAC sample. Preserve the whole picture and the exact audio timestamps
+    // rather than stretching the audio. Only a confirmed stop can have this
+    // short silent tail. Never relax joins or start times.
     static func coversAudio(start: Double, end: Double, expected: Double, finalPart: Bool,
                             exported: Bool = false) -> Bool {
         let precision = 2.0 / 48_000
         // AVAssetExportPresetPassthrough can round an AAC edit down by one
         // 600 Hz movie tick. Allow that only on a validated source's export.
         let rounding = exported ? 1.0 / 600 + precision : precision
-        let allowance = finalPart ? min(0.100, expected * 0.1) : rounding
+        let allowance = finalPart ? min(0.500, expected * 0.1) + rounding : rounding
         return start.isFinite && end.isFinite && expected.isFinite && expected > 0 &&
             start <= precision && end > start && end >= expected - allowance
     }

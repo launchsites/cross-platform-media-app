@@ -88,6 +88,62 @@ void main() {
     return controller;
   }
 
+  for (final scenario in [
+    'duplicate',
+    'different channel',
+    'ambiguous',
+    'sharing off',
+  ]) {
+    test('Telegram workspace recovery: $scenario', () async {
+      final db = StudioDatabase.open(p.join(root.path, 'metadata.sqlite'));
+      for (final id in [
+        'owner',
+        if (scenario == 'ambiguous') 'other',
+        'selected',
+      ]) {
+        db.saveWorkspace(
+          WorkspaceRecord(
+            id: id,
+            name: 'Friends',
+            storageProviderId: 'telegram',
+            autoShare: id != 'selected' || scenario != 'sharing off',
+            storageDestinationId:
+                id == 'selected' && scenario == 'different channel'
+                ? '-100101'
+                : '-100100',
+          ),
+        );
+        if (id != 'selected') {
+          db.beginRecording(
+            RecordingRecord(
+              id: 'take-$id',
+              workspaceId: id,
+              creatorName: 'Player',
+              sourceName: 'Console',
+              startUtc: start,
+            ),
+          );
+        }
+      }
+      db.writeSetting('workspaceId', 'selected');
+      db.close();
+      final controller = newController();
+      await controller.initialize();
+      expect(controller.error, isNull);
+      final expected = scenario == 'duplicate' ? 'owner' : 'selected';
+      expect(controller.workspace!.id, expected);
+      expect(controller.database!.readSetting('workspaceId'), expected);
+      expect(
+        controller.database!.recording('take-owner')!.workspaceId,
+        'owner',
+      );
+      expect(
+        controller.database!.workspaces.length,
+        scenario == 'ambiguous' ? 3 : 2,
+      );
+    });
+  }
+
   Future<
     ({String id, String workspaceId, SegmentRecord part, String manifestPath})
   >

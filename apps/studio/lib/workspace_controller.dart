@@ -843,6 +843,12 @@ class WorkspaceController extends ChangeNotifier {
       workspace =
           database!.workspaces.where((w) => w.id == remembered).firstOrNull ??
           database!.workspaces.first;
+      final owner = _telegramRecordingOwner(workspace!);
+      final restoredOwner = owner.id != workspace!.id;
+      if (restoredOwner) {
+        workspace = owner;
+        database!.writeSetting('workspaceId', owner.id);
+      }
       _restoreSharedIndex();
       recoverEditingRequests();
       recoverSharedVideoPreparations();
@@ -856,6 +862,7 @@ class WorkspaceController extends ChangeNotifier {
           );
       connections!.addListener(_connectionsChanged);
       _buildQueue();
+      if (restoredOwner && owner.autoShare) await _retryRestoredSegments(owner);
       await _bindEngine(_createEngine());
       if (_shuttingDown) return;
       // Never classify a surviving OBS output as interrupted before querying it.
@@ -1447,6 +1454,71 @@ class WorkspaceController extends ChangeNotifier {
     }
   }
 
+  // On the one-time return to the original channel, only retry a failed
+  // file read if the local recording still matches the queued upload.
+  Future<void> _retryRestoredSegments(WorkspaceRecord owner) async {
+    for (final job in jobs) {
+      if (_shuttingDown ||
+          transferDatabase!.pendingCount >= maximumPendingTransfers) {
+        return;
+      }
+      final segment = job.metadata['segment'];
+      if (job.providerId != owner.id ||
+          job.direction != TransferDirection.upload ||
+          job.status != TransferStatus.failed ||
+          job.error !=
+              'The file or sharing drive is unavailable. Check the drive and available space.' ||
+          segment is! Map ||
+          segment['recordingId'] is! String) {
+        continue;
+      }
+      final id = segment['recordingId'] as String;
+      if (database!.recording(id)?.workspaceId != owner.id) continue;
+      final part = database!
+          .segments(id)
+          .where((s) => s.id == job.id)
+          .firstOrNull;
+      if (part == null ||
+          part.path != job.localPath ||
+          part.sha256 != segment['sha256']) {
+        continue;
+      }
+      try {
+        if (await sha256File(File(part.path)) == part.sha256 &&
+            !_shuttingDown &&
+            transferDatabase!.get(job.id)?.status == TransferStatus.failed) {
+          transfers!.resume(job.id);
+        }
+      } on FileSystemException {
+        // Leave unavailable originals in Transfers for a manual retry.
+      }
+    }
+  }
+
+  // Older builds created a new workspace even when the selected channel
+  // had not changed. Only redirect empty duplicates with one unambiguous
+  // owner. Never move footage, change sharing consent or rebind a job.
+  WorkspaceRecord _telegramRecordingOwner(WorkspaceRecord selected) {
+    if (selected.storageProviderId != 'telegram' ||
+        selected.storageDestinationId == null ||
+        database!.recordings(workspaceId: selected.id).isNotEmpty ||
+        transferDatabase!.list().any((j) => j.providerId == selected.id) ||
+        _sharedVideoRows().any((r) => r['workspaceId'] == selected.id)) {
+      return selected;
+    }
+    final owners = database!.workspaces
+        .where(
+          (w) =>
+              w.storageProviderId == 'telegram' &&
+              w.storageDestinationId == selected.storageDestinationId &&
+              database!.recordings(workspaceId: w.id).isNotEmpty,
+        )
+        .toList();
+    return owners.length == 1 && owners.single.autoShare == selected.autoShare
+        ? owners.single
+        : selected;
+  }
+
   Future<void> selectTelegramDestination(
     TelegramDestination destination,
   ) async {
@@ -1461,6 +1533,16 @@ class WorkspaceController extends ChangeNotifier {
       );
     }
     final previous = workspace!;
+    if (previous.storageProviderId == 'telegram' &&
+        previous.storageDestinationId == checked.destinationId) {
+      final owner = _telegramRecordingOwner(previous);
+      database!.writeSetting(
+        workspaceSettingKey('telegramTitle', owner.id),
+        checked.title,
+      );
+      await selectWorkspace(owner);
+      return;
+    }
     final occupied =
         database!.recordings(workspaceId: previous.id).isNotEmpty ||
         jobs.any(
@@ -3505,10 +3587,11 @@ class WorkspaceController extends ChangeNotifier {
         'Finish recording or the editing export before switching workspaces.',
       );
     }
-    workspace = value;
+    final selected = _telegramRecordingOwner(value);
+    workspace = selected;
     _restoreSharedIndex();
-    database!.writeSetting('workspaceId', value.id);
-    if (sharingConfigured(value)) _track(synchronizeLibrary());
+    database!.writeSetting('workspaceId', selected.id);
+    if (sharingConfigured(selected)) _track(synchronizeLibrary());
     notifyListeners();
   }
 

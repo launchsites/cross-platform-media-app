@@ -18,7 +18,14 @@ final class RecoveryTests: XCTestCase {
         XCTAssertTrue(FragmentStore.coversAudio(start: 0, end: audioEnd, expected: duration, finalPart: true))
         XCTAssertFalse(FragmentStore.coversAudio(start: 0, end: audioEnd, expected: duration, finalPart: false))
         XCTAssertFalse(FragmentStore.coversAudio(start: 0.05, end: duration, expected: duration, finalPart: true))
-        XCTAssertFalse(FragmentStore.coversAudio(start: 0, end: duration - 0.101, expected: duration, finalPart: true))
+        for gap in [0.141, 0.351, 0.419, 0.456] {
+            XCTAssertTrue(FragmentStore.coversAudio(start: 0, end: duration - gap, expected: duration, finalPart: true))
+            XCTAssertFalse(FragmentStore.coversAudio(start: 0, end: duration - gap, expected: duration, finalPart: false))
+        }
+        XCTAssertFalse(FragmentStore.coversAudio(start: 0, end: duration - 0.501, expected: duration, finalPart: true))
+        XCTAssertTrue(FragmentStore.coversAudio(start: 0, end: duration - 0.501, expected: duration, finalPart: true, exported: true))
+        XCTAssertFalse(FragmentStore.coversAudio(start: 0, end: duration - 0.502, expected: duration, finalPart: true, exported: true))
+        XCTAssertFalse(FragmentStore.coversAudio(start: 0, end: 1.79, expected: 2, finalPart: true))
         XCTAssertFalse(FragmentStore.coversAudio(start: 0, end: 0, expected: 0.05, finalPart: true))
         XCTAssertFalse(FragmentStore.coversAudio(start: 0, end: .nan, expected: duration, finalPart: true))
         XCTAssertTrue(FragmentStore.coversAudio(start: 0, end: duration, expected: duration, finalPart: false))

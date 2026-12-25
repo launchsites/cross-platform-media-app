@@ -256,6 +256,64 @@ void main() {
       expect(vault.value, isNull);
     },
   );
+  test(
+    'ignore cosmetic gateway updates, stop for permission changes and support retry',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('studio-discord-qa-');
+      addTearDown(() => dir.delete(recursive: true));
+      final api = FixtureApi();
+      final engine = Engine();
+      final voice = VoiceController(
+        engine: engine,
+        apiFactory: (_) => api,
+        vaultFactory: () async => MemorySecrets(),
+        documents: () async => dir,
+      );
+      await voice.connect('fixture');
+      voice.prepareGame('session');
+      voice.gameStarted();
+      voice.include(true);
+      await until(() => engine.starts == 1);
+      expect(voice.canRetry, isFalse);
+      api.emit('CHANNEL_UPDATE', {
+        'guild_id': '100',
+        'id': '7',
+        'type': 2,
+        'name': 'renamed',
+        'permission_overwrites': [],
+      });
+      api.emit('GUILD_ROLE_UPDATE', {
+        'guild_id': '100',
+        'role': {'id': '100', 'permissions': '1049600', 'color': 100},
+      });
+      // Request a heartbeat as an ordered barrier after the two gateway events.
+      api.socket.add(jsonEncode({'op': 1, 'd': null}));
+      await until(() => api.received.any((p) => p['op'] == 1));
+      expect(engine.stops, 0);
+      api.emit('CHANNEL_UPDATE', {
+        'guild_id': '100',
+        'id': '7',
+        'type': 2,
+        'permission_overwrites': [
+          {'type': 1, 'id': '10', 'deny': '1048576', 'allow': '0'},
+        ],
+      });
+      await until(() => voice.canRetry);
+      expect(voice.status, contains('permissions changed'));
+      expect(engine.stops, 1);
+      await voice.begin(game: true);
+      expect(engine.starts, 2);
+      api.emit('GUILD_ROLE_UPDATE', {
+        'guild_id': '100',
+        'role': {'id': '100', 'permissions': '0'},
+      });
+      await until(() => voice.canRetry);
+      expect(engine.stops, 2);
+      voice.gameStopped();
+      expect(voice.canRetry, isFalse);
+      await voice.forget();
+    },
+  );
   testWidgets('setup in Settings and a single opt-in switch on Record', (
     tester,
   ) async {
