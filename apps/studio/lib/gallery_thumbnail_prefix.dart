@@ -41,6 +41,7 @@ Future<String?> galleryRemoteFrame({
   required Directory support,
   required String cacheKey,
   required int bytes,
+  Uint8List? playedFrame,
   required bool Function() current,
   required Future<Uint8List> Function(int length) read,
   required Future<String?> Function(String source, String output) decode,
@@ -62,7 +63,32 @@ Future<String?> galleryRemoteFrame({
       FileSystemEntityType.file) {
     return current() ? output : null;
   }
+  final played = p.join(cache.path, '$cacheKey.png');
+  if (played != output &&
+      await FileSystemEntity.type(played, followLinks: false) ==
+          FileSystemEntityType.file) {
+    return current() ? played : null;
+  }
   if (!current()) return null;
+  if (playedFrame != null) {
+    if (playedFrame.length > 1024 * 1024 ||
+        playedFrame.length < 8 ||
+        ByteData.sublistView(playedFrame).getUint32(0) != 0x89504e47) {
+      return null;
+    }
+    final staging = await cache.createTemp('played-');
+    try {
+      final file = await File(
+        p.join(staging.path, 'cover.png'),
+      ).writeAsBytes(playedFrame);
+      if (!current()) return null;
+      await trimGalleryCovers(cache);
+      await file.rename(played);
+      return played;
+    } finally {
+      await staging.delete(recursive: true);
+    }
+  }
   final length = (bytes ~/ 2).clamp(1, 1024 * 1024);
   final prefix = await read(length);
   if (!current() || prefix.length != length) return null;
@@ -78,28 +104,32 @@ Future<String?> galleryRemoteFrame({
     if (decoded == null || !current()) return null;
     final image = File(decoded);
     if (await image.length() > 1024 * 1024) return null;
-    final existing = await cache
-        .list(followLinks: false)
-        .where(
-          (entry) =>
-              entry is File &&
-              RegExp(
-                r'^[a-f0-9]{64}\.(png|jpg)$',
-              ).hasMatch(p.basename(entry.path)),
-        )
-        .toList();
-    if (existing.length >= 64) {
-      existing.sort(
-        (a, b) => a.statSync().modified.compareTo(b.statSync().modified),
-      );
-      for (final entry in existing.take(existing.length - 63)) {
-        await entry.delete();
-      }
-    }
+    await trimGalleryCovers(cache);
     if (!current()) return null;
     await image.rename(output);
     return output;
   } finally {
     await temp.delete(recursive: true);
+  }
+}
+
+Future<void> trimGalleryCovers(Directory cache) async {
+  final existing = await cache
+      .list(followLinks: false)
+      .where(
+        (entry) =>
+            entry is File &&
+            RegExp(
+              r'^[a-f0-9]{64}\.(png|jpg)$',
+            ).hasMatch(p.basename(entry.path)),
+      )
+      .toList();
+  if (existing.length >= 64) {
+    existing.sort(
+      (a, b) => a.statSync().modified.compareTo(b.statSync().modified),
+    );
+    for (final entry in existing.take(existing.length - 63)) {
+      await entry.delete();
+    }
   }
 }

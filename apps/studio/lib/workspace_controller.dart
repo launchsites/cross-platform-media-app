@@ -854,6 +854,7 @@ class WorkspaceController extends ChangeNotifier {
           if (sharedIndexOffline) notifyListeners();
         }),
       );
+      if (voiceTrial) _track(discordVoice.load());
       _track(_restoreOverlaySecrets());
       _track(_scanEditingRecovery());
       transfers?.setForeground(appForeground);
@@ -3994,7 +3995,10 @@ class WorkspaceController extends ChangeNotifier {
 
   final _thumbnailQueue = GalleryThumbnailQueue();
 
-  Future<String?> remoteThumbnail(RemoteFile file) async {
+  Future<String?> remoteThumbnail(
+    RemoteFile file, {
+    Uint8List? playedFrame,
+  }) async {
     final provider = _viewProvider;
     if (provider == null ||
         telegramVideoThumbnail(file) != null ||
@@ -4027,15 +4031,16 @@ class WorkspaceController extends ChangeNotifier {
         )
         .toString();
     return _thumbnailQueue.run(
-      'remote:$cacheId',
+      playedFrame == null ? 'remote:$cacheId' : 'played:$cacheId',
       () => galleryRemoteFrame(
         support: support,
         cacheKey: cacheId,
+        playedFrame: playedFrame,
         bytes: file.bytes,
         current: current,
         read: (length) async {
           final cancel = CancellationToken();
-          final timer = Timer(const Duration(seconds: 5), cancel.cancel);
+          final timer = Timer(const Duration(seconds: 14), cancel.cancel);
           try {
             return await provider.playbackRange(file, 0, length, cancel);
           } finally {

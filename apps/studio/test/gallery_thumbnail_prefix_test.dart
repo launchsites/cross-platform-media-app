@@ -6,6 +6,28 @@ import 'package:studio_media/studio_media.dart';
 
 void main() {
   test(
+    'a frame saved during playback survives reopening without fetching again',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('played-frame');
+      addTearDown(() => dir.delete(recursive: true));
+      Future<String?> load([Uint8List? frame]) => galleryRemoteFrame(
+        support: dir,
+        cacheKey: 'b' * 64,
+        bytes: 300000000,
+        playedFrame: frame,
+        current: () => true,
+        read: (_) => throw StateError('unexpected read'),
+        decode: (_, _) => throw StateError('unexpected decode'),
+      );
+      final data = Uint8List.fromList([137, 80, 78, 71, 13, 10, 26, 10]);
+      final path = await load(data);
+      expect(path, isNotNull);
+      expect(await load(), path);
+      expect(await File(path!).readAsBytes(), data);
+    },
+  );
+
+  test(
     'front-loaded gallery MP4 reads only a bounded prefix and caches one decoded image',
     () async {
       final dir = await Directory.systemTemp.createTemp('preview-prefix');

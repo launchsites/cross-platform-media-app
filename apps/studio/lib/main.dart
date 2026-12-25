@@ -216,6 +216,9 @@ class _WorkspaceShellState extends State<WorkspaceShell>
   String query = '';
   String? creatorFilter;
   bool exporting = false;
+  final _playedCovers = <(String?, String?, String?), String>{};
+  (String?, String?, String?) _coverKey(String? hash) =>
+      (m.workspace?.id, m.workspace?.storageDestinationId, hash);
   bool _galleryDetailsOpen = false, _galleryPlayerOpen = false;
   final selected = <String>{};
   final selectedClips = <String, RemoteFile>{};
@@ -1738,10 +1741,19 @@ class _WorkspaceShellState extends State<WorkspaceShell>
     key: ValueKey('library-shared-${recording.id}'),
     title: recording.displayTitle,
     previewFile: recording.segments.firstOrNull?.remoteFile,
-    localThumbnailKey: m.recording || m.broadcastHealth.active,
+    localThumbnailKey: (
+      m.recording || m.broadcastHealth.active,
+      _playedCovers[_coverKey(
+        recording.segments.firstOrNull?.remoteFile.sha256,
+      )],
+    ),
     loadLocalThumbnail: recording.segments.isEmpty
         ? null
-        : () => m.remoteThumbnail(recording.segments.first.remoteFile),
+        : () async =>
+              _playedCovers[_coverKey(
+                recording.segments.first.remoteFile.sha256,
+              )] ??
+              await m.remoteThumbnail(recording.segments.first.remoteFile),
     creatorName: recording.creatorName,
     creatorKey: recording.creatorId ?? recording.creatorName,
     time: _galleryTime(recording.startUtc),
@@ -1874,6 +1886,24 @@ class _WorkspaceShellState extends State<WorkspaceShell>
                       microseconds: clip.end - start!.microsecondsSinceEpoch,
                     ),
               autoPlay: true,
+              saveCover:
+                  telegramVideoThumbnail(files.first) != null ||
+                      _playedCovers.containsKey(_coverKey(files.first.sha256))
+                  ? null
+                  : (png) async {
+                      final path = await m.remoteThumbnail(
+                        files.first,
+                        playedFrame: png,
+                      );
+                      if (mounted && path != null) {
+                        setState(() {
+                          if (_playedCovers.length >= 64) {
+                            _playedCovers.remove(_playedCovers.keys.first);
+                          }
+                          _playedCovers[_coverKey(files.first.sha256)] = path;
+                        });
+                      }
+                    },
               cover: preview(0),
               previewForPart: preview,
               onSeekTarget: server.seek,

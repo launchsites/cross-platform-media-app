@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'playback_voices.dart';
 import 'dart:io';
 import 'dart:ui' show PointerDeviceKind;
@@ -65,6 +68,7 @@ class PlaybackTimeline {
 class PlaybackPage extends StatefulWidget {
   final String title;
   final VoiceLoader? voices;
+  final Future<void> Function(Uint8List png)? saveCover;
   final Duration? from, until;
   final List<PlaybackPart> parts;
   final VideoPlayerController Function(File)? controllerFactory;
@@ -78,6 +82,7 @@ class PlaybackPage extends StatefulWidget {
     super.key,
     required this.title,
     this.voices,
+    this.saveCover,
     this.from,
     this.until,
     required this.parts,
@@ -554,6 +559,57 @@ class _PlaybackPageState extends State<PlaybackPage>
     }
   }
 
+  final _picture = GlobalKey();
+  bool _capturing = false;
+  int _coverAttempts = 0;
+
+  // Capture the video texture alone, never subtitles, controls or other UI.
+  void _rememberFrame(VideoPlayerController player) {
+    final save = widget.saveCover;
+    if (save == null ||
+        _capturing ||
+        _coverAttempts >= 2 ||
+        _dragging ||
+        player.value.isBuffering ||
+        !player.value.isPlaying ||
+        player.value.position.inMilliseconds < 650 + _coverAttempts * 800) {
+      return;
+    }
+    _capturing = true;
+    _coverAttempts++;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      try {
+        if (!mounted || changing || player != controller) return;
+        final render = _picture.currentContext?.findRenderObject();
+        if (render is! RenderRepaintBoundary ||
+            !render.hasSize ||
+            render.size.isEmpty) {
+          return;
+        }
+        final image = await render.toImage(
+          pixelRatio: 480 / render.size.longestSide,
+        );
+        try {
+          final frame = await image.toByteData(format: ui.ImageByteFormat.png);
+          if (!mounted ||
+              frame == null ||
+              frame.lengthInBytes < 2500 ||
+              player != controller) {
+            return;
+          }
+          await save(Uint8List.sublistView(frame));
+          _coverAttempts = 2;
+        } finally {
+          image.dispose();
+        }
+      } catch (_) {
+        // A platform texture may not support readback. Never interrupt playback.
+      } finally {
+        _capturing = false;
+      }
+    });
+  }
+
   void _changed() {
     final player = controller;
     if (!mounted || changing || player == null) return;
@@ -569,6 +625,7 @@ class _PlaybackPageState extends State<PlaybackPage>
     }
     if (error != null) return;
     _lastGood = player.value.position;
+    _rememberFrame(player);
     if (widget.until != null && timeline.starts[index] + _lastGood >= _until) {
       if (player.value.isPlaying && !_pausingAtEnd) {
         _pausingAtEnd = true;
@@ -743,7 +800,12 @@ class _PlaybackPageState extends State<PlaybackPage>
                           children: [
                             AspectRatio(
                               aspectRatio: player.value.aspectRatio,
-                              child: VideoPlayer(player),
+                              child: widget.saveCover == null
+                                  ? VideoPlayer(player)
+                                  : RepaintBoundary(
+                                      key: _picture,
+                                      child: VideoPlayer(player),
+                                    ),
                             ),
                             if (_drag != null)
                               Positioned.fill(child: _scrubView(_drag!))
