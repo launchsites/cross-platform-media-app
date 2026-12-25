@@ -1123,6 +1123,25 @@ final class StudioDatabase {
       final previous = _segment(existing.first);
       final oldIdentity = previous.toJson()..remove('remoteReferences');
       final newIdentity = value.toJson()..remove('remoteReferences');
+      // Native recovery and manifest import can report different spellings
+      // of one sandbox file (e.g. /var and /private/var on iPadOS).
+      // Never equate separate copies, even if their payload hashes match.
+      if (_localPathResolver != null && previous.path != value.path) {
+        final oldFile = File(previous.path);
+        final newFile = File(value.path);
+        try {
+          if (FileSystemEntity.typeSync(oldFile.path, followLinks: false) ==
+                  FileSystemEntityType.file &&
+              FileSystemEntity.typeSync(newFile.path, followLinks: false) ==
+                  FileSystemEntityType.file &&
+              oldFile.resolveSymbolicLinksSync() ==
+                  newFile.resolveSymbolicLinksSync()) {
+            newIdentity['path'] = oldIdentity['path'];
+          }
+        } on FileSystemException {
+          // Keep distinct identities when the current paths cannot be verified.
+        }
+      }
       if (jsonEncode(oldIdentity) == jsonEncode(newIdentity)) {
         final references = <String, RemoteMediaReference>{};
         for (final item in [

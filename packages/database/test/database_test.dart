@@ -52,6 +52,30 @@ void main() {
     await directory.delete(recursive: true);
   });
 
+  test(
+    'recovery accepts two paths to one file but rejects copies and changed times',
+    () async {
+      db.useLocalPathResolver((path) => path);
+      db.beginRecording(recording());
+      final part = await segment();
+      await db.addReadySegment(part);
+      final alias =
+          '${directory.path}/../${directory.uri.pathSegments.reversed.skip(1).first}/segment-1.mp4';
+      SegmentRecord retry(String path, {int? end}) => SegmentRecord.fromJson({
+        ...part.toJson(),
+        if (end != null) 'endOffsetUs': end,
+      }, localPath: path);
+      await db.addReadySegment(retry(alias));
+      expect(db.segments(part.recordingId).single.path, part.path);
+      await expectLater(
+        db.addReadySegment(retry(alias, end: part.endOffsetUs + 1)),
+        throwsStateError,
+      );
+      final copy = await File(part.path).copy('${directory.path}/other.mp4');
+      await expectLater(db.addReadySegment(retry(copy.path)), throwsStateError);
+    },
+  );
+
   test('initial migration enables version three and survives reopening', () {
     expect(db.schemaVersion, 3);
     db.writeSetting('appearance', 'dark');
