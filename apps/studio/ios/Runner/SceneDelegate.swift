@@ -6,6 +6,8 @@ import SwiftUI
 import UIKit
 
 class SceneDelegate: FlutterSceneDelegate {
+    private var scrubChannel: FlutterMethodChannel?
+    private let scrubSource = ScrubSource()
     private var presentChannel: FlutterMethodChannel?
     private var presentRequest: PresentRequest?
 
@@ -34,6 +36,9 @@ class SceneDelegate: FlutterSceneDelegate {
             request.host?.dismiss(animated: false)
             request.reply(false)
         }
+        scrubChannel?.setMethodCallHandler(nil)
+        scrubChannel = nil
+        scrubSource.reset()
         presentChannel?.setMethodCallHandler(nil)
         presentChannel = nil
         super.sceneDidDisconnect(scene)
@@ -42,6 +47,21 @@ class SceneDelegate: FlutterSceneDelegate {
     private func registerPresentChannel() {
         guard presentChannel == nil,
               let flutter = window?.rootViewController as? FlutterViewController else { return }
+        let scrub = FlutterMethodChannel(name: "studio.scrub/frames", binaryMessenger: flutter.binaryMessenger)
+        scrub.setMethodCallHandler { [weak self] call, result in
+            guard let self else { result(nil); return }
+            if call.method == "close" {
+                self.scrubSource.reset()
+                result(nil)
+            } else if call.method == "frame", let args = call.arguments as? [String: Any],
+                      let path = args["path"] as? String, let second = args["second"] as? Int,
+                      (0..<600).contains(second) {
+                self.scrubSource.frame(path, second, result)
+            } else {
+                result(FlutterMethodNotImplemented)
+            }
+        }
+        scrubChannel = scrub
         let channel = FlutterMethodChannel(
             name: "studio.gift/presentation", binaryMessenger: flutter.binaryMessenger)
         channel.setMethodCallHandler { [weak self] call, result in
@@ -612,4 +632,52 @@ private struct PresentVideoPlayer: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {}
+}
+
+/// Only one small frame is in flight. Reuse the movie index across samples.
+private final class ScrubSource {
+    private let queue = DispatchQueue(label: "studio.scrub.frames", qos: .utility)
+    private var source: URL?
+    private var generator: AVAssetImageGenerator?
+
+    func reset() {
+        queue.async {
+            self.generator = nil
+            self.source = nil
+        }
+    }
+
+    func frame(_ path: String, _ second: Int, _ reply: @escaping FlutterResult) {
+        queue.async {
+            let data = autoreleasepool { self.read(path, second) }
+            DispatchQueue.main.async {
+                reply(data.map { FlutterStandardTypedData(bytes: $0) })
+            }
+        }
+    }
+
+    private func read(_ path: String, _ second: Int) -> Data? {
+        let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        let home = URL(fileURLWithPath: NSHomeDirectory()).resolvingSymlinksInPath()
+        guard url.path.hasPrefix(home.path + "/"),
+              ["mp4", "mov", "m4v"].contains(url.pathExtension.lowercased()),
+              (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else {
+            return nil
+        }
+        if source != url || second == 0 {
+            let asset = AVURLAsset(url: url, options: [
+                AVURLAssetReferenceRestrictionsKey: NSNumber(value: AVAssetReferenceRestrictions.forbidAll.rawValue)
+            ])
+            let reader = AVAssetImageGenerator(asset: asset)
+            reader.maximumSize = CGSize(width: 192, height: 108)
+            reader.appliesPreferredTrackTransform = true
+            reader.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 4)
+            reader.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 4)
+            generator = reader
+            source = url
+        }
+        let target = CMTime(value: Int64(second), timescale: 1)
+        guard let image = try? generator?.copyCGImage(at: target, actualTime: nil) else { return nil }
+        return UIImage(cgImage: image).jpegData(compressionQuality: 0.62)
+    }
 }

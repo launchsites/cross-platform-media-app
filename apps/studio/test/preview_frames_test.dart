@@ -13,12 +13,12 @@ void main() {
       cache.remember('a', const Duration(seconds: 5), b);
       cache.remember('a', Duration.zero, a);
       cache.remember('b', Duration.zero, b);
-      expect(cache.gallery('a'), [a, b]);
+      expect(cache.lookup('a', const Duration(seconds: 5)), b);
       expect(cache.lookup('a', const Duration(seconds: 1)), a);
       expect(cache.lookup('a', const Duration(seconds: 3)), isNull);
       expect(cache.lookup('b', Duration.zero), b);
       cache.remember('c', Duration.zero, a);
-      expect(cache.gallery('a'), [a]);
+      expect(cache.lookup('a', const Duration(seconds: 5)), isNull);
     },
   );
   test('Gallery uses British ordinal dates', () {

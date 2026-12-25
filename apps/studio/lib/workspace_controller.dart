@@ -8,6 +8,10 @@ import 'editing_progress.dart';
 import 'export_sessions.dart';
 import 'gallery_thumbnail_queue.dart';
 import 'preview_frames.dart';
+import 'scrub_pack.dart';
+import 'scrub_archive.dart';
+import 'generate_scrub_pack.dart';
+import 'scrub_session.dart';
 import 'gallery_thumbnail_prefix.dart';
 import 'gift_tag.dart';
 import 'storage_policy.dart';
@@ -50,6 +54,7 @@ part 'editing_requests.dart';
 part 'editing_recovery_app.dart';
 part 'file_share_recovery.dart';
 part 'gift_library.dart';
+part 'scrub_delivery.dart';
 part 'storage_cache.dart';
 part 'moments_controller.dart';
 part 'moment_voice_share.dart';
@@ -235,6 +240,16 @@ class WorkspaceController extends ChangeNotifier {
   bool _telegramAccountReady = false;
   int _profileGeneration = 0;
   PreviewFrames previewFrames = PreviewFrames();
+  Timer? _scrubTimer;
+  CancellationToken? _scrubUpload;
+  ScrubSession? _scrubPlayer;
+  ScrubSession? get scrubPlayer => _scrubPlayer;
+  void closeScrubPlayer() {
+    _scrubPlayer?.close();
+    _scrubPlayer = null;
+    _schedulePreviews();
+  }
+
   ({int id, String name, TelegramAccount account})? _giftProfile;
   bool _giftWorking = false;
   void _setGiftWorking(bool value) {
@@ -314,6 +329,8 @@ class WorkspaceController extends ChangeNotifier {
     if (!_shuttingDown && ready != _telegramAccountReady) {
       _giftProfile = null;
       ++_profileGeneration;
+      closeScrubPlayer();
+      _scrubUpload?.cancel();
       previewFrames = PreviewFrames();
       if (ready) {
         _ensureTelegramProfile();
@@ -382,6 +399,7 @@ class WorkspaceController extends ChangeNotifier {
   void _voiceActivityChanged() => _paceSharing();
 
   void _paceSharing({bool sample = false}) {
+    if (!sample) _schedulePreviews();
     final queue = transfers;
     if (_shuttingDown || queue == null) return;
     final health = broadcastHealth;
@@ -1055,6 +1073,22 @@ class WorkspaceController extends ChangeNotifier {
     if (source is! TelegramStorageProvider) {
       throw StateError('Refresh the Gallery and try again.');
     }
+    _scrubUpload?.cancel();
+    _scrubPlayer?.close();
+    _scrubPlayer = ScrubSession(
+      [for (final f in files) f.sha256],
+      previewFrames,
+      source.fetchScrubRange,
+      () =>
+          !_shuttingDown &&
+          appForeground &&
+          !recording &&
+          !broadcastHealth.active &&
+          identical(connections?.telegram, account) &&
+          account.ready &&
+          workspace?.id == w.id &&
+          workspace?.storageDestinationId == w.storageDestinationId,
+    );
     PlaybackTrace.start(support);
     return PlaybackServer.open([for (final file in files) file.bytes], (
       part,
@@ -1139,7 +1173,9 @@ class WorkspaceController extends ChangeNotifier {
     _paceSharing();
     _sharingSnapshot = transfers!.jobs;
     _transferEvents = transfers!.changes.listen((jobs) {
+      _notePreviewJobs(_sharingSnapshot, jobs);
       _sharingSnapshot = jobs;
+      _schedulePreviews();
       if (Platform.isIOS) {
         AppleRecordingEngine.setTransferActivity(
           appForeground &&
@@ -1167,6 +1203,7 @@ class WorkspaceController extends ChangeNotifier {
     }
 
     _queueRebuilding = false;
+    _schedulePreviews();
     _queueReadySegments();
     _track(_queueFinalManifests());
     if (!sharingPausedForCapture) transfers!.start();
@@ -1650,6 +1687,7 @@ class WorkspaceController extends ChangeNotifier {
   Future<void> setForeground(bool foreground) async {
     if (_shuttingDown) return;
     appForeground = foreground;
+    _schedulePreviews();
     // Transfer policy must change immediately, before an optional account or
     // native presence request can wait for the network or fail.
     transfers?.setForeground(foreground && _runtimeReady);
@@ -3101,6 +3139,7 @@ class WorkspaceController extends ChangeNotifier {
       }
     } finally {
       indexing = false;
+      _schedulePreviews();
       final refreshRequested = _sharedIndexRefreshPending;
       _sharedIndexRefreshPending = false;
       notifyListeners();
@@ -5113,6 +5152,9 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> _shutdown() async {
     _shuttingDown = true;
+    _scrubTimer?.cancel();
+    _scrubUpload?.cancel();
+    closeScrubPlayer();
     detachHighlightShortcuts();
     discordVoice.removeListener(_voiceActivityChanged);
     if (voiceTrial) await discordVoice.end();

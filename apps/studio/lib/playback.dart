@@ -81,6 +81,7 @@ class PlaybackPage extends StatefulWidget {
   final void Function(int index, Duration offset)? onSeekTarget;
   final Future<String?> Function(int index, Duration offset)? scrubImage;
   final Uint8List? Function(int index, Duration offset)? cachedScrubImage;
+  final void Function(int index)? prefetchScrubImages;
   final Future<void> Function(int index, Duration offset)? requestScrubImage;
   final void Function(int index, Duration offset, Uint8List bytes)?
   rememberScrubImage;
@@ -101,6 +102,7 @@ class PlaybackPage extends StatefulWidget {
     this.scrubImage,
     this.cachedScrubImage,
     this.requestScrubImage,
+    this.prefetchScrubImages,
     this.rememberScrubImage,
   });
   @override
@@ -331,6 +333,14 @@ class _PlaybackPageState extends State<PlaybackPage>
         value.isCompleted) {
       return;
     }
+    if (widget.prefetchScrubImages != null &&
+        value.buffered.any(
+          (r) =>
+              r.start <= value.position &&
+              r.end - value.position >= const Duration(seconds: 3),
+        )) {
+      widget.prefetchScrubImages!(index);
+    }
     if (index + 1 < timeline.starts.length &&
         timeline.starts[index + 1] >= _until) {
       return;
@@ -434,6 +444,10 @@ class _PlaybackPageState extends State<PlaybackPage>
   }
 
   void _schedulePreview() {
+    if (widget.prefetchScrubImages != null &&
+        (_previewTimer?.isActive ?? false)) {
+      return;
+    }
     _previewTimer?.cancel();
     if (widget.requestScrubImage != null) {
       _previewTimer = Timer(const Duration(milliseconds: 70), () {
@@ -446,7 +460,7 @@ class _PlaybackPageState extends State<PlaybackPage>
     }
   }
 
-  Widget? _scrubView(Duration at, {bool fallback = false}) {
+  Widget? _scrubView(Duration at) {
     final (part, offset) = timeline.locate(at);
     final bytes = widget.cachedScrubImage?.call(part, offset);
     if (bytes != null) {
@@ -466,7 +480,7 @@ class _PlaybackPageState extends State<PlaybackPage>
         errorBuilder: (_, _, _) => const SizedBox.shrink(),
       );
     }
-    return fallback ? widget.previewForPart?.call(part) ?? widget.cover : null;
+    return null;
   }
 
   @override
@@ -1037,9 +1051,7 @@ class _PlaybackPageState extends State<PlaybackPage>
                       ),
                   ],
                   PlaybackScrubber(
-                    preview: _drag == null
-                        ? null
-                        : _scrubView(_drag!, fallback: true),
+                    preview: _drag == null ? null : _scrubView(_drag!),
                     onCancel: () {
                       _previewTimer?.cancel();
                       setState(() {

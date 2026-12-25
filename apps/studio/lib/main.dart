@@ -1692,7 +1692,6 @@ class _WorkspaceShellState extends State<WorkspaceShell>
                   ? (replayMatched(clip) ? 'Audio synced' : 'Estimated time')
                   : 'Shared footage',
               remote: true,
-              motionFrames: _galleryFrames(clip.sha256),
               loadLocalThumbnail: () => m.sharedThumbnail(clip),
               localThumbnailKey: (
                 clip,
@@ -1777,7 +1776,6 @@ class _WorkspaceShellState extends State<WorkspaceShell>
       previewFile: shared
           ? _sharedRecording(recording.id)?.segments.firstOrNull?.remoteFile
           : null,
-      motionFrames: _galleryFrames(segments.firstOrNull?.sha256),
       loadLocalThumbnail: () async {
         final local = await m.thumbnailFor(recording);
         final first = _sharedRecording(
@@ -1801,23 +1799,10 @@ class _WorkspaceShellState extends State<WorkspaceShell>
     );
   }
 
-  GalleryFrames? _galleryFrames(String? hash) {
-    if (hash == null ||
-        !Platform.isIOS ||
-        m.recording ||
-        m.broadcastHealth.active) {
-      return null;
-    }
-    return () => m.previewFrames.gallery(hash);
-  }
-
   Widget _remoteRecordingCard(RemoteRecording recording) => _GalleryCard(
     key: ValueKey('library-shared-${recording.id}'),
     title: recording.displayTitle,
     previewFile: recording.segments.firstOrNull?.remoteFile,
-    motionFrames: _galleryFrames(
-      recording.segments.firstOrNull?.remoteFile.sha256,
-    ),
     localThumbnailKey: (
       m.sharedIndexObservedUtc,
       m.recording || m.broadcastHealth.active,
@@ -1985,6 +1970,8 @@ class _WorkspaceShellState extends State<WorkspaceShell>
                     },
               cover: preview(0),
               previewForPart: preview,
+              requestScrubImage: m.scrubPlayer?.request,
+              prefetchScrubImages: m.scrubPlayer?.prefetch,
               cachedScrubImage: (i, at) => frames.lookup(files[i].sha256, at),
               rememberScrubImage: Platform.isIOS
                   ? (i, at, bytes) =>
@@ -2002,6 +1989,7 @@ class _WorkspaceShellState extends State<WorkspaceShell>
         await server.close();
       }
     } finally {
+      m.closeScrubPlayer();
       _galleryPlayerOpen = false;
     }
   }

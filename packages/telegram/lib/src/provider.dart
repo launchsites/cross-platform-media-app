@@ -15,6 +15,7 @@ import 'video_presentation.dart';
 
 part 'publication.dart';
 part 'thumbnail.dart';
+part 'scrub_packs.dart';
 
 typedef TelegramSegmentProbe =
     Future<TelegramVideoPresentation?> Function(
@@ -58,6 +59,7 @@ final class TelegramStorageProvider
   final TelegramAccount account;
   final int chatId, maximumHistoryMessages;
   final int maximumScanBytes;
+  Map<String, _ScrubDocument>? _scrubDocuments;
 
   /// Distributor rollout choice; an existing durable plan/journal always wins.
   final int newPublicationVersion;
@@ -253,8 +255,13 @@ final class TelegramStorageProvider
       }
     }
 
+    final scrubDocuments = <String, _ScrubDocument>{};
     await for (final message in _history(cancellation)) {
       final caption = _caption(message);
+      if (caption == _scrubCaption) {
+        _indexScrubDocument(scrubDocuments, message);
+        continue;
+      }
       final document = _document(message);
       final linkedCaption = _linkedCaption(message);
       if (linkedCaption != null &&
@@ -462,6 +469,7 @@ final class TelegramStorageProvider
         issues.add(e);
       }
     }
+    _scrubDocuments = scrubDocuments;
     for (final index in pending) {
       cancellation?.throwIfCancelled();
       final link = await _privateDetailsLink(index.messageId);
@@ -1362,10 +1370,28 @@ final class TelegramStorageProvider
         reference.remote.sha256 != remote.sha256 ||
         reference.remote.bytes != remote.bytes)
       throw _changedNativeFile;
-    final fileId = _number(reference.file['id']);
-    final unique = _remoteUnique(reference.file);
+    return _nativeRange(
+      reference.file,
+      remote.bytes,
+      offset,
+      length,
+      cancellation,
+      priority: 24,
+    );
+  });
+
+  Future<Uint8List> _nativeRange(
+    Map<String, Object?> nativeFile,
+    int fileBytes,
+    int offset,
+    int length,
+    CancellationToken cancellation, {
+    required int priority,
+  }) async {
+    final fileId = _number(nativeFile['id']);
+    final unique = _remoteUnique(nativeFile);
     if (fileId <= 0 || unique.isEmpty) throw _changedNativeFile;
-    final key = _nativeKey(reference.file);
+    final key = _nativeKey(nativeFile);
     const unavailable = ProviderFailure(
       'This part is still loading. Try again shortly.',
       retryable: true,
@@ -1373,7 +1399,7 @@ final class TelegramStorageProvider
     Map<String, Object?> checkedLocal(Map<String, Object?> file) {
       if (file['@type'] != 'file' ||
           file['id'] != fileId ||
-          file['size'] != remote.bytes ||
+          file['size'] != fileBytes ||
           _remoteUnique(file) != unique) {
         throw _changedNativeFile;
       }
@@ -1389,7 +1415,7 @@ final class TelegramStorageProvider
           prefix is int &&
           start >= 0 &&
           start <= offset &&
-          prefix <= remote.bytes - start &&
+          prefix <= fileBytes - start &&
           prefix >= offset - start + length;
     }
 
@@ -1408,7 +1434,7 @@ final class TelegramStorageProvider
       return reply['@type'] == 'fileDownloadedPrefixSize' &&
           available is int &&
           available >= length &&
-          available <= remote.bytes - offset;
+          available <= fileBytes - offset;
     }
 
     Future<Uint8List> read({required bool cacheOnly}) async {
@@ -1424,7 +1450,7 @@ final class TelegramStorageProvider
           final reply = await _cancelWhileWaiting(
             account.request('downloadFile', {
               'file_id': fileId,
-              'priority': 24,
+              'priority': priority,
               'offset': offset,
               'limit': length,
               'synchronous': true,
@@ -1455,9 +1481,8 @@ final class TelegramStorageProvider
       try {
         final size = await handle.length();
         if (size < offset + length ||
-            size > remote.bytes ||
-            (local['is_downloading_completed'] == true &&
-                size != remote.bytes)) {
+            size > fileBytes ||
+            (local['is_downloading_completed'] == true && size != fileBytes)) {
           throw unavailable;
         }
         await handle.setPosition(offset);
@@ -1473,7 +1498,7 @@ final class TelegramStorageProvider
     // A second downloadFile would redirect a concurrent Save to this offset.
     if (_savingFiles.contains(key)) return read(cacheOnly: true);
     return _withNativeDownload(key, cancellation, () => read(cacheOnly: false));
-  });
+  }
 
   Future<File> _downloadCached(
     Map<String, Object?> initial,

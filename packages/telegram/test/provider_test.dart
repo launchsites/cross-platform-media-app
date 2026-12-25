@@ -88,6 +88,91 @@ void main() {
   Map documentFileOf(Map<String, Object?> message) =>
       ((message['content'] as Map)['document'] as Map)['document'] as Map;
 
+  test('scrub packs stay outside the index and load only on demand', () async {
+    final digest = sha256.convert([1]).toString();
+    await provider.sendScrubPack(digest, source, CancellationToken());
+    await provider.sendScrubPack(digest, source, CancellationToken());
+    final sent = host.cloud.messages.values.single;
+    expect(captionOf(sent), 'Playback previews');
+    final peer = await receiverFor('scrub');
+    expect(await peer.provider.list().toList(), isEmpty);
+    expect(
+      await peer.provider.fetchScrubPack(
+        sha256.convert([2]).toString(),
+        CancellationToken(),
+      ),
+      isNull,
+    );
+    final file = await peer.provider.fetchScrubPack(
+      digest,
+      CancellationToken(),
+    );
+    expect(await sha256File(file!), await sha256File(source));
+  });
+
+  test('scrub packs ignore a mismatched digest and oversized file', () async {
+    final digest = sha256.convert([1]).toString();
+    await provider.sendScrubPack(digest, source, CancellationToken());
+    final sent = host.cloud.messages.values.single;
+    final doc = (sent['content'] as Map)['document'] as Map;
+    doc['file_name'] = 'StudioPreview-$digest-$digest.bin';
+    final peer = await receiverFor('corrupt');
+    expect(
+      await peer.provider.fetchScrubPack(digest, CancellationToken()),
+      isNull,
+    );
+    documentFileOf(sent)['size'] = 134217729;
+    final peer2 = await receiverFor('oversize');
+    expect(
+      await peer2.provider.fetchScrubPack(digest, CancellationToken()),
+      isNull,
+    );
+  });
+
+  test('scrub archive reads bounded ranges without a full download', () async {
+    final digest = sha256.convert([5]).toString();
+    final bytes = List.generate(6 * 1024 * 1024, (i) => i % 251);
+    await source.writeAsBytes(bytes);
+    await provider.sendScrubPack(digest, source, CancellationToken());
+    final sent = host.cloud.messages.values.single;
+    final doc = (sent['content'] as Map)['document'] as Map;
+    expect(
+      doc['file_name'],
+      'StudioPreview-$digest-${sha256.convert(bytes)}.bin',
+    );
+    final peer = await receiverFor('ranges');
+    final token = CancellationToken();
+    expect(await peer.provider.list().toList(), isEmpty);
+    expect(
+      await peer.provider.fetchScrubRange(digest, 0, 16, token),
+      bytes.sublist(0, 16),
+    );
+    final length = 1024 * 1024 + 15;
+    expect(
+      await peer.provider.fetchScrubRange(digest, 128, length, token),
+      bytes.sublist(128, 128 + length),
+    );
+    expect(await peer.provider.fetchScrubRange(digest, -1, 16, token), isNull);
+    expect(
+      await peer.provider.fetchScrubRange(
+        digest,
+        0,
+        4 * 1024 * 1024 + 1,
+        token,
+      ),
+      isNull,
+    );
+    expect(
+      await peer.provider.fetchScrubRange(digest, bytes.length, 16, token),
+      isNull,
+    );
+    final queries = peer.host.requests.where(
+      (q) => q['@type'] == 'downloadFile',
+    );
+    expect(queries.map((q) => q['limit']), [16, 1024 * 1024, 15]);
+    expect(queries.map((q) => q['priority']), everyElement(1));
+  });
+
   Map<String, Object?> staleLegacyMedia(Map<String, Object?> original) {
     final stale = legacyMedia(original);
     (documentFileOf(stale)['remote'] as Map)['unique_id'] = 'stale-unique';

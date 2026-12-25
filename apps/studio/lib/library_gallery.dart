@@ -247,7 +247,6 @@ class _GalleryCard extends StatelessWidget {
     required this.actionIcon,
     required this.onActivate,
     this.duration,
-    this.motionFrames,
     this.loadLocalThumbnail,
     this.localThumbnailKey,
     this.previewFile,
@@ -259,7 +258,6 @@ class _GalleryCard extends StatelessWidget {
   final Color creatorTint;
   final String title, creatorName, time, fileDescription, status;
   final String? duration;
-  final GalleryFrames? motionFrames;
   final Future<String?> Function()? loadLocalThumbnail;
   final Object? localThumbnailKey;
   final RemoteFile? previewFile;
@@ -299,7 +297,6 @@ class _GalleryCard extends StatelessWidget {
                 children: [
                   GalleryThumbnail(
                     key: ValueKey((localThumbnailKey, previewFile)),
-                    motionFrames: motionFrames,
                     load: loadLocalThumbnail,
                     preview: previewFile == null
                         ? null

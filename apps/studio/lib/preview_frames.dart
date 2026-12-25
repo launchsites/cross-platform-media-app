@@ -1,4 +1,5 @@
 import 'dart:typed_data';
+import 'scrub_pack.dart';
 
 /// Compressed stills only. No network work, video decoding or I/O on lookup.
 final class PreviewFrames {
@@ -21,17 +22,23 @@ final class PreviewFrames {
   }
 
   Uint8List? lookup(String hash, Duration at) {
+    final image = _packs[hash]?.lookup(at);
+    if (image != null) return image;
     final second = at.inSeconds;
     return _frames[(hash, second)] ??
         _frames[(hash, second - 1)] ??
         _frames[(hash, second + 1)];
   }
 
-  List<Uint8List> gallery(String hash) {
-    final times = [
-      for (final key in _frames.keys)
-        if (key.$1 == hash) key.$2,
-    ]..sort();
-    return [for (final t in times.take(10)) _frames[(hash, t)]!];
+  final _packs = <String, ScrubPack>{};
+  int _packBytes = 0;
+  bool contains(String hash) => _packs.containsKey(hash);
+  void install(String hash, ScrubPack pack) {
+    _packBytes -= _packs.remove(hash)?.bytes ?? 0;
+    while (_packBytes + pack.bytes > 48 * 1024 * 1024 && _packs.isNotEmpty) {
+      _packBytes -= _packs.remove(_packs.keys.first)!.bytes;
+    }
+    _packs[hash] = pack;
+    _packBytes += pack.bytes;
   }
 }
