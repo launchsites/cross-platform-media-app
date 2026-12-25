@@ -1,5 +1,7 @@
 import 'package:studio_media/studio_media.dart' show Mp4ContainerProbe;
 import 'dart:async';
+import 'dart:convert' show utf8, jsonEncode;
+import 'package:crypto/crypto.dart' show sha256;
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -18,7 +20,7 @@ import 'playback.dart';
 import 'windows_source_picker.dart';
 import 'discord_voice.dart';
 import 'gallery_thumbnail.dart';
-import 'gift_sender.dart';
+import 'gallery_date.dart';
 import 'gift_tag.dart';
 import 'present_code.dart';
 import 'moments.dart';
@@ -216,6 +218,14 @@ class _WorkspaceShellState extends State<WorkspaceShell>
   String query = '';
   String? creatorFilter;
   bool exporting = false;
+  final _creatorPalette = GalleryCreatorPalette();
+  Color _galleryColor(String creator) => _creatorPalette.color(
+    creator,
+    database: m.database,
+    workspace: m.workspace?.id,
+    destination: m.workspace?.storageDestinationId,
+  );
+
   final _playedCovers = <(String?, String?, String?), String>{};
   (String?, String?, String?) _coverKey(String? hash) =>
       (m.workspace?.id, m.workspace?.storageDestinationId, hash);
@@ -1595,7 +1605,7 @@ class _WorkspaceShellState extends State<WorkspaceShell>
     final compactDate =
         MediaQuery.sizeOf(context).width < 550 ||
         MediaQuery.textScalerOf(context).scale(1) > 1.3;
-    final dates = MaterialLocalizations.of(context);
+
     final remote = shared
         .where(
           (r) =>
@@ -1617,10 +1627,7 @@ class _WorkspaceShellState extends State<WorkspaceShell>
                   header: true,
                   child: Text(
                     switch (DateTime.tryParse(date)) {
-                      final day? =>
-                        compactDate
-                            ? dates.formatShortDate(day)
-                            : dates.formatFullDate(day),
+                      final day? => galleryDate(day, compact: compactDate),
                       null => date,
                     },
                     style: compactDate
@@ -1674,7 +1681,9 @@ class _WorkspaceShellState extends State<WorkspaceShell>
                       clip.metadata['displayName'] as String? ?? clip.key,
                     ),
               creatorName: creator,
-              creatorKey: clip.metadata['creatorId'] as String? ?? creator,
+              creatorTint: _galleryColor(
+                clip.metadata['creatorId'] as String? ?? creator,
+              ),
               time: _galleryTime(importedStart(clip) ?? clip.createdUtc),
               fileDescription: _bytes(
                 group.fold<int>(0, (total, f) => total + f.bytes),
@@ -1683,6 +1692,7 @@ class _WorkspaceShellState extends State<WorkspaceShell>
                   ? (replayMatched(clip) ? 'Audio synced' : 'Estimated time')
                   : 'Shared footage',
               remote: true,
+              motionFrames: _galleryFrames(clip.sha256),
               loadLocalThumbnail: () => m.sharedThumbnail(clip),
               localThumbnailKey: (
                 clip,
@@ -1750,7 +1760,7 @@ class _WorkspaceShellState extends State<WorkspaceShell>
       key: ValueKey('library-local-${recording.id}'),
       title: recording.displayTitle,
       creatorName: recording.creatorName,
-      creatorKey: recording.creatorId ?? recording.creatorName,
+      creatorTint: _galleryColor(recording.creatorId ?? recording.creatorName),
       time: _galleryTime(recording.startUtc),
       duration: segments.isEmpty
           ? null
@@ -1767,6 +1777,7 @@ class _WorkspaceShellState extends State<WorkspaceShell>
       previewFile: shared
           ? _sharedRecording(recording.id)?.segments.firstOrNull?.remoteFile
           : null,
+      motionFrames: _galleryFrames(segments.firstOrNull?.sha256),
       loadLocalThumbnail: () async {
         final local = await m.thumbnailFor(recording);
         final first = _sharedRecording(
@@ -1790,10 +1801,23 @@ class _WorkspaceShellState extends State<WorkspaceShell>
     );
   }
 
+  GalleryFrames? _galleryFrames(String? hash) {
+    if (hash == null ||
+        !Platform.isIOS ||
+        m.recording ||
+        m.broadcastHealth.active) {
+      return null;
+    }
+    return () => m.previewFrames.gallery(hash);
+  }
+
   Widget _remoteRecordingCard(RemoteRecording recording) => _GalleryCard(
     key: ValueKey('library-shared-${recording.id}'),
     title: recording.displayTitle,
     previewFile: recording.segments.firstOrNull?.remoteFile,
+    motionFrames: _galleryFrames(
+      recording.segments.firstOrNull?.remoteFile.sha256,
+    ),
     localThumbnailKey: (
       m.sharedIndexObservedUtc,
       m.recording || m.broadcastHealth.active,
@@ -1809,7 +1833,7 @@ class _WorkspaceShellState extends State<WorkspaceShell>
               )] ??
               await m.remoteThumbnail(recording.segments.first.remoteFile),
     creatorName: recording.creatorName,
-    creatorKey: recording.creatorId ?? recording.creatorName,
+    creatorTint: _galleryColor(recording.creatorId ?? recording.creatorName),
     time: _galleryTime(recording.startUtc),
     duration: recording.duration > Duration.zero
         ? _duration(recording.duration)
@@ -1909,6 +1933,7 @@ class _WorkspaceShellState extends State<WorkspaceShell>
     }
     _galleryPlayerOpen = true;
     try {
+      final frames = m.previewFrames;
       final server = await m.openPlayback(files);
       try {
         if (!mounted) return;
@@ -1960,6 +1985,11 @@ class _WorkspaceShellState extends State<WorkspaceShell>
                     },
               cover: preview(0),
               previewForPart: preview,
+              cachedScrubImage: (i, at) => frames.lookup(files[i].sha256, at),
+              rememberScrubImage: Platform.isIOS
+                  ? (i, at, bytes) =>
+                        frames.remember(files[i].sha256, at, bytes)
+                  : null,
               onSeekTarget: server.seek,
               parts: [
                 for (var i = 0; i < files.length; i++)
@@ -2204,6 +2234,7 @@ class _WorkspaceShellState extends State<WorkspaceShell>
     if (current == null) {
       throw StateError('This recording is no longer in the Gallery.');
     }
+    final frames = m.previewFrames;
     final segments = m.database!.segments(current.id);
     final local = _inspectGalleryParts(
       segments,
@@ -2236,6 +2267,40 @@ class _WorkspaceShellState extends State<WorkspaceShell>
               fallback: const SizedBox.shrink(),
               load: () => m.thumbnailFor(current),
             ),
+            cachedScrubImage: (i, at) => frames.lookup(segments[i].sha256, at),
+            rememberScrubImage: Platform.isIOS
+                ? (i, at, bytes) =>
+                      frames.remember(segments[i].sha256, at, bytes)
+                : null,
+            requestScrubImage: Platform.isIOS
+                ? (i, at) async {
+                    final segment = segments[i];
+                    if (frames.lookup(segment.sha256, at) != null ||
+                        m.recording ||
+                        m.broadcastHealth.active) {
+                      return;
+                    }
+                    final path = await AppleRecordingEngine.thumbnail(
+                      segment.path,
+                      position: Duration(seconds: at.inSeconds),
+                      maxWidth: 192,
+                      maxTimeErrorSeconds: 2,
+                    );
+                    if (path == null ||
+                        !mounted ||
+                        !identical(m.previewFrames, frames)) {
+                      return;
+                    }
+                    final image = File(path);
+                    if (await image.length() <= 256 * 1024) {
+                      frames.remember(
+                        segment.sha256,
+                        at,
+                        await image.readAsBytes(),
+                      );
+                    }
+                  }
+                : null,
             scrubImage: Platform.isIOS
                 ? (index, position) => AppleRecordingEngine.thumbnail(
                     segments[index].path,
@@ -2676,7 +2741,13 @@ class _WorkspaceShellState extends State<WorkspaceShell>
     final section = _section;
     final theme = Theme.of(context);
     final motion = !MediaQuery.disableAnimationsOf(context);
-    final gifts = _giftControls();
+    final showGiftRow =
+        Platform.isIOS &&
+        m.workspace?.storageProviderId == 'telegram' &&
+        m.connections?.telegram?.ready == true;
+    final ready = showGiftRow ? m.preparedGift : null;
+    final available = showGiftRow ? m.availableGift : null;
+    final canOpen = m.giftIdle && !m.giftWorking;
     Widget group(List<Widget> entries) => Material(
       color: theme.colorScheme.surfaceContainerLow,
       borderRadius: BorderRadius.circular(22),
@@ -2702,7 +2773,9 @@ class _WorkspaceShellState extends State<WorkspaceShell>
       String? value,
       String? name,
       VoidCallback? action,
+      bool enabled = true,
     }) => ListTile(
+      enabled: enabled,
       contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 7),
       leading: DecoratedBox(
         decoration: BoxDecoration(
@@ -2766,7 +2839,37 @@ class _WorkspaceShellState extends State<WorkspaceShell>
                   ),
                 ),
               ),
-              ...gifts,
+              if (available != null &&
+                  available.file.sha256 != ready?.file.sha256)
+                item(
+                  Icons.download_rounded,
+                  const Color(0xff23876a),
+                  null,
+                  name: m.giftWorking
+                      ? 'Preparing present…'
+                      : 'Prepare Christmas present',
+                  value:
+                      'Download ${_bytes(available.file.bytes)} for 6 am on 25 December ${available.tag.year}.',
+                  action: () => run(() => m.prepareGift(available)),
+                  enabled: canOpen,
+                ),
+              if (ready != null)
+                item(
+                  Icons.card_giftcard_rounded,
+                  const Color(0xffdb3456),
+                  null,
+                  name: m.giftWorking
+                      ? 'Opening present…'
+                      : m.giftOpened
+                      ? 'Relive Christmas morning'
+                      : 'Preview Christmas morning',
+                  value: m.giftOpened
+                      ? null
+                      : 'Previewing keeps your present wrapped.',
+                  action: () =>
+                      run(() => m.showGift(preview: true, present: _present)),
+                  enabled: canOpen,
+                ),
             ]),
             group([
               item(

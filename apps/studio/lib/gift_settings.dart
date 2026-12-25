@@ -1,43 +1,6 @@
 part of 'main.dart';
 
 extension _GiftSettings on _WorkspaceShellState {
-  Future<void> _sendPresent() async {
-    final account = m.connections?.telegram;
-    final workspace = m.workspace;
-    if (account == null || !account.ready || workspace == null) return;
-    final tag = await chooseGiftRecipient(context, account);
-    if (tag == null || !mounted) return;
-    final file = await openFile();
-    if (file == null || !mounted) return;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Post Christmas video?'),
-        content: Text(
-          'Everyone in the Telegram channel for ${workspace.name} can watch ${file.name}. Only the chosen account gets the present in Studio.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Post to channel'),
-          ),
-        ],
-      ),
-    );
-    if (!mounted || confirmed != true) return;
-    if (!identical(m.connections?.telegram, account) ||
-        !identical(m.workspace, workspace)) {
-      throw StateError(
-        'The Telegram account or channel changed. Choose again.',
-      );
-    }
-    await m.shareGift(file.path, tag);
-  }
-
   Future<bool> _present(String path, String name) async {
     if (!mounted ||
         WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
@@ -81,56 +44,5 @@ extension _GiftSettings on _WorkspaceShellState {
       unawaited(run(() => m.showGift(preview: false, present: _present)));
     });
     WidgetsBinding.instance.scheduleFrame();
-  }
-
-  List<Widget> _giftControls() {
-    if (m.workspace?.storageProviderId != 'telegram' ||
-        m.connections?.telegram?.ready != true) {
-      return [];
-    }
-    final ready = m.preparedGift;
-    final available = m.availableGift;
-    final enabled = m.giftIdle && !m.giftWorking;
-    return [
-      if (Platform.isIOS &&
-          available != null &&
-          available.file.sha256 != ready?.file.sha256)
-        ListTile(
-          leading: const Icon(Icons.card_giftcard_rounded),
-          title: Text(
-            m.giftWorking ? 'Preparing present…' : 'Prepare Christmas present',
-          ),
-          subtitle: Text(
-            'Download ${_bytes(available.file.bytes)} for 6 am on 25 December ${available.tag.year}.',
-          ),
-          onTap: enabled ? () => run(() => m.prepareGift(available)) : null,
-        ),
-      if (Platform.isIOS && ready != null)
-        ListTile(
-          leading: const Icon(Icons.card_giftcard_rounded),
-          title: Text(
-            m.giftOpened
-                ? 'Relive Christmas morning'
-                : 'Preview Christmas morning',
-          ),
-          subtitle: Text(
-            m.giftOpened
-                ? 'Watch your present again.'
-                : 'Ready for 6 am on 25 December ${ready.tag.year}. Previewing keeps it wrapped.',
-          ),
-          onTap: enabled
-              ? () => run(() => m.showGift(preview: true, present: _present))
-              : null,
-        ),
-      if (_showsDecemberAccents)
-        ListTile(
-          leading: const Icon(Icons.redeem_rounded),
-          title: const Text('Send a Christmas video'),
-          subtitle: const Text(
-            'Choose who gets the present in your shared channel.',
-          ),
-          onTap: enabled ? () => run(_sendPresent) : null,
-        ),
-    ];
   }
 }

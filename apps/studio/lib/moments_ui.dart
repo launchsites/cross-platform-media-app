@@ -668,14 +668,10 @@ extension _MomentsUI on _WorkspaceShellState {
                 for (final day in days.entries) ...[
                   ListTile(
                     title: Text(switch (DateTime.tryParse(day.key)) {
-                      final date? =>
-                        MediaQuery.sizeOf(context).width < 560
-                            ? MaterialLocalizations.of(
-                                context,
-                              ).formatShortDate(date)
-                            : MaterialLocalizations.of(
-                                context,
-                              ).formatFullDate(date),
+                      final date? => galleryDate(
+                        date,
+                        compact: MediaQuery.sizeOf(context).width < 560,
+                      ),
                       null => day.key,
                     }, style: Theme.of(context).textTheme.titleLarge),
                     trailing: TextButton(

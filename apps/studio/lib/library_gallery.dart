@@ -162,12 +162,82 @@ class _GalleryGrid extends StatelessWidget {
   }
 }
 
+/// Reserve the most distinct colours first. Persist only the first twelve
+/// identities as digests so adding videos or changing filters never reshuffles
+/// the palette. Further creators share those colours deterministically.
+class GalleryCreatorPalette {
+  static const _colors = [
+    Color(0xff1875c0), // ocean
+    Color(0xffc14064), // rose
+    Color(0xff168054), // emerald
+    Color(0xff9751be),
+    Color(0xffab630e),
+    Color(0xff00828b),
+    Color(0xffbf4727),
+    Color(0xff5858c2),
+    Color(0xff64801a),
+    Color(0xffaf4198),
+    Color(0xff46758c),
+    Color(0xff895c45),
+  ];
+
+  StudioDatabase? _database;
+  String? _scope;
+  final _reserved = <String>[];
+  bool _saveScheduled = false;
+
+  Color color(
+    String creator, {
+    StudioDatabase? database,
+    String? workspace,
+    String? destination,
+  }) {
+    final scope = jsonEncode([workspace, destination]);
+    if (scope != _scope || !identical(database, _database)) {
+      _scope = scope;
+      _database = database;
+      _reserved.clear();
+      _saveScheduled = false;
+      final saved = database?.readSetting(_key);
+      if (saved is List) {
+        _reserved.addAll(saved.whereType<String>().take(_colors.length));
+      }
+    }
+    final digest = sha256.convert(utf8.encode(creator.trim().toLowerCase()));
+    final id = digest.toString();
+    final known = _reserved.indexOf(id);
+    if (known >= 0) return _colors[known];
+    if (_reserved.length == _colors.length) {
+      return _colors[digest.bytes.first % _colors.length];
+    }
+    _reserved.add(id);
+    if (database != null && !_saveScheduled) {
+      _saveScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (identical(database, _database) && scope == _scope) {
+          _saveScheduled = false;
+          try {
+            database.writeSetting(_key, _reserved);
+          } on Exception {
+            // Retain the session's palette when storage is unavailable.
+          } on StateError {
+            // The workspace may have closed since the frame was built.
+          }
+        }
+      });
+    }
+    return _colors[_reserved.length - 1];
+  }
+
+  String get _key => 'gallery.colors.${sha256.convert(utf8.encode(_scope!))}';
+}
+
 class _GalleryCard extends StatelessWidget {
   const _GalleryCard({
     super.key,
     required this.title,
     required this.creatorName,
-    required this.creatorKey,
+    required this.creatorTint,
     required this.time,
     required this.fileDescription,
     required this.status,
@@ -177,6 +247,7 @@ class _GalleryCard extends StatelessWidget {
     required this.actionIcon,
     required this.onActivate,
     this.duration,
+    this.motionFrames,
     this.loadLocalThumbnail,
     this.localThumbnailKey,
     this.previewFile,
@@ -185,8 +256,10 @@ class _GalleryCard extends StatelessWidget {
     this.remote = false,
   });
 
-  final String title, creatorName, creatorKey, time, fileDescription, status;
+  final Color creatorTint;
+  final String title, creatorName, time, fileDescription, status;
   final String? duration;
+  final GalleryFrames? motionFrames;
   final Future<String?> Function()? loadLocalThumbnail;
   final Object? localThumbnailKey;
   final RemoteFile? previewFile;
@@ -195,30 +268,6 @@ class _GalleryCard extends StatelessWidget {
   final String actionLabel;
   final IconData actionIcon;
   final VoidCallback? onActivate;
-
-  static const _creatorColors = [
-    Color(0xff7951bc),
-    Color(0xff157c99),
-    Color(0xff268157),
-    Color(0xffbb4164),
-    Color(0xffa26314),
-    Color(0xff565ac1),
-    Color(0xff007f76),
-    Color(0xffac4598),
-    Color(0xff3070be),
-    Color(0xff607e1c),
-    Color(0xffba5528),
-    Color(0xff874cc0),
-  ];
-
-  Color get _creatorColor {
-    // Stable between app launches and devices, including older name-only imports.
-    var index = 0;
-    for (final codeUnit in creatorKey.trim().toLowerCase().codeUnits) {
-      index = (index * 31 + codeUnit) % 2147483647;
-    }
-    return _creatorColors[index % _creatorColors.length];
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -229,8 +278,8 @@ class _GalleryCard extends StatelessWidget {
     );
     final dark = theme.brightness == Brightness.dark;
     final creatorColor = dark
-        ? Color.lerp(_creatorColor, Colors.white, .40)!
-        : _creatorColor;
+        ? Color.lerp(creatorTint, Colors.white, .40)!
+        : creatorTint;
     final titleColor = selected && dark && !MediaQuery.highContrastOf(context)
         ? creatorColor
         : scheme.onSurface;
@@ -250,6 +299,7 @@ class _GalleryCard extends StatelessWidget {
                 children: [
                   GalleryThumbnail(
                     key: ValueKey((localThumbnailKey, previewFile)),
+                    motionFrames: motionFrames,
                     load: loadLocalThumbnail,
                     preview: previewFile == null
                         ? null

@@ -175,6 +175,20 @@ extension GiftLibrary on WorkspaceController {
 
   /// Replay uses only the verified copy selected in Settings. A channel post
   /// alone can never cause a download or open a player.
+  Future<String> _presentDigest(File file) async {
+    if (Platform.isIOS) {
+      try {
+        final result = await const MethodChannel(
+          'studio.gift/presentation',
+        ).invokeMethod<String>('digest', file.path);
+        if (result != null) return result;
+      } on MissingPluginException {
+        // Older app hosts use the same streaming check in Dart.
+      }
+    }
+    return sha256File(file);
+  }
+
   Future<void> showGift({
     required bool preview,
     required Future<bool> Function(String, String) present,
@@ -208,6 +222,7 @@ extension GiftLibrary on WorkspaceController {
           !await _matchesSavedSharedFile(
             p.join(support.path, relative),
             gift.file,
+            digest: _presentDigest,
           )) {
         if (current()) {
           database!.writeSetting(key, null);

@@ -15,7 +15,9 @@ class PlaybackScrubber extends StatefulWidget {
     required this.onChangeStart,
     required this.onChangeEnd,
     required this.onCancel,
+    this.preview,
   });
+  final Widget? preview;
   final double value, min, max;
   final String label;
   final ValueChanged<double>? onChanged;
@@ -147,6 +149,11 @@ class _PlaybackScrubberState extends State<PlaybackScrubber> {
                 .toDouble()
           : widget.min;
       final high = fine ? low + range : widget.max;
+      final previewWidth = math.min(176.0, box.maxWidth);
+      final thumbX =
+          inset +
+          (box.maxWidth - inset * 2) *
+              ((widget.value - low) / (high - low)).clamp(0.0, 1.0);
       return Stack(
         clipBehavior: Clip.none,
         children: [
@@ -215,6 +222,43 @@ class _PlaybackScrubberState extends State<PlaybackScrubber> {
                         ),
                       ),
                     ),
+                  ),
+                ),
+              ),
+            ),
+          if (widget.preview case final preview?)
+            Positioned(
+              bottom: fine && zoom > 0 ? 92 : 50,
+              left: (thumbX - previewWidth / 2).clamp(
+                0.0,
+                box.maxWidth - previewWidth,
+              ),
+              width: previewWidth,
+              child: IgnorePointer(
+                child: Material(
+                  color: Colors.black,
+                  elevation: 6,
+                  clipBehavior: Clip.antiAlias,
+                  shape: RoundedRectangleBorder(
+                    side: const BorderSide(color: Colors.white54),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      AspectRatio(aspectRatio: 16 / 9, child: preview),
+                      if (!fine || zoom == 0)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 5),
+                          child: Text(
+                            widget.label,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 14,
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
                 ),
               ),

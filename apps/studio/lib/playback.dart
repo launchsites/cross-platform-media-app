@@ -80,6 +80,10 @@ class PlaybackPage extends StatefulWidget {
   final Widget? Function(int index)? previewForPart;
   final void Function(int index, Duration offset)? onSeekTarget;
   final Future<String?> Function(int index, Duration offset)? scrubImage;
+  final Uint8List? Function(int index, Duration offset)? cachedScrubImage;
+  final Future<void> Function(int index, Duration offset)? requestScrubImage;
+  final void Function(int index, Duration offset, Uint8List bytes)?
+  rememberScrubImage;
   const PlaybackPage({
     super.key,
     required this.title,
@@ -95,6 +99,9 @@ class PlaybackPage extends StatefulWidget {
     this.previewForPart,
     this.onSeekTarget,
     this.scrubImage,
+    this.cachedScrubImage,
+    this.requestScrubImage,
+    this.rememberScrubImage,
   });
   @override
   State<PlaybackPage> createState() => _PlaybackPageState();
@@ -400,43 +407,66 @@ class _PlaybackPageState extends State<PlaybackPage>
     }
   }
 
-  void _schedulePreview() {
-    _previewTimer?.cancel();
-    if (widget.scrubImage == null) return;
-    _previewTimer = Timer(const Duration(milliseconds: 180), () {
-      if (_drag != null) unawaited(_preview(_frameKey(_drag!)));
-    });
+  bool _requestingFrame = false;
+  Duration? _queuedFrame;
+  Duration? _seekCover;
+
+  Future<void> _loadFrame(Duration at) async {
+    final request = widget.requestScrubImage;
+    if (request == null) return;
+    if (_requestingFrame) {
+      _queuedFrame = at;
+      return;
+    }
+    _requestingFrame = true;
+    try {
+      final (part, offset) = timeline.locate(at);
+      await request(part, offset);
+      if (mounted && (_drag != null || _inFlight != null)) setState(() {});
+    } catch (_) {
+      // Optional previews must never delay seeking.
+    } finally {
+      _requestingFrame = false;
+      final next = _queuedFrame;
+      _queuedFrame = null;
+      if (mounted && next != null && _drag == next) unawaited(_loadFrame(next));
+    }
   }
 
-  Widget _scrubView(Duration at) {
-    final key = _frameKey(at);
-    final path = _frames[key];
-    final fallback = widget.previewForPart?.call(key.$1) ?? widget.cover;
-    if (path == null && fallback == null) return const SizedBox.shrink();
-    return ColoredBox(
-      color: Colors.black,
-      child: Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Flexible(
-              child: path == null
-                  ? fallback!
-                  : Image.file(
-                      File(path),
-                      fit: BoxFit.contain,
-                      errorBuilder: (_, _, _) =>
-                          fallback ?? const SizedBox.shrink(),
-                    ),
-            ),
-            Text(
-              _time(at - _from),
-              style: const TextStyle(color: Colors.white),
-            ),
-          ],
-        ),
-      ),
-    );
+  void _schedulePreview() {
+    _previewTimer?.cancel();
+    if (widget.requestScrubImage != null) {
+      _previewTimer = Timer(const Duration(milliseconds: 70), () {
+        if (_drag case final at?) unawaited(_loadFrame(at));
+      });
+    } else if (widget.scrubImage != null) {
+      _previewTimer = Timer(const Duration(milliseconds: 180), () {
+        if (_drag != null) unawaited(_preview(_frameKey(_drag!)));
+      });
+    }
+  }
+
+  Widget? _scrubView(Duration at, {bool fallback = false}) {
+    final (part, offset) = timeline.locate(at);
+    final bytes = widget.cachedScrubImage?.call(part, offset);
+    if (bytes != null) {
+      return Image.memory(
+        bytes,
+        fit: BoxFit.contain,
+        gaplessPlayback: true,
+        errorBuilder: (_, _, _) => const SizedBox.shrink(),
+      );
+    }
+    final path = _frames[_frameKey(at)];
+    if (path != null) {
+      return Image.file(
+        File(path),
+        fit: BoxFit.contain,
+        gaplessPlayback: true,
+        errorBuilder: (_, _, _) => const SizedBox.shrink(),
+      );
+    }
+    return fallback ? widget.previewForPart?.call(part) ?? widget.cover : null;
   }
 
   @override
@@ -592,24 +622,43 @@ class _PlaybackPageState extends State<PlaybackPage>
   final _picture = GlobalKey();
   bool _capturing = false;
   int _coverAttempts = 0;
+  Duration? _lastCapture;
 
   // Capture the video texture alone, never subtitles, controls or other UI.
   void _rememberFrame(VideoPlayerController player) {
     final save = widget.saveCover;
-    if (save == null ||
-        _capturing ||
-        _coverAttempts >= 2 ||
-        _dragging ||
-        player.value.isBuffering ||
-        !player.value.isPlaying ||
-        player.value.position.inMilliseconds < 650 + _coverAttempts * 800) {
-      return;
+    final remember = widget.rememberScrubImage;
+    final offset = player.value.position;
+    final part = index;
+    final seek = _seekGeneration;
+    bool valid() =>
+        mounted &&
+        !changing &&
+        player == controller &&
+        seek == _seekGeneration &&
+        !_dragging &&
+        _inFlight == null &&
+        !player.value.isBuffering &&
+        player.value.isPlaying;
+    if (_capturing || !valid() || offset.inMilliseconds < 650) return;
+    final cover = save != null && _coverAttempts < 2;
+    if (cover) {
+      if (offset.inMilliseconds < 650 + _coverAttempts * 800) return;
+      _coverAttempts++;
+    } else {
+      if (remember == null ||
+          (_lastCapture != null &&
+              _previewClock.elapsed - _lastCapture! <
+                  const Duration(seconds: 2))) {
+        return;
+      }
+      _lastCapture = _previewClock.elapsed;
+      if (widget.cachedScrubImage?.call(part, offset) != null) return;
     }
     _capturing = true;
-    _coverAttempts++;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       try {
-        if (!mounted || changing || player != controller) return;
+        if (!valid()) return;
         final render = _picture.currentContext?.findRenderObject();
         if (render is! RenderRepaintBoundary ||
             !render.hasSize ||
@@ -617,18 +666,22 @@ class _PlaybackPageState extends State<PlaybackPage>
           return;
         }
         final image = await render.toImage(
-          pixelRatio: 480 / render.size.longestSide,
+          pixelRatio: (cover ? 480 : 192) / render.size.longestSide,
         );
         try {
           final frame = await image.toByteData(format: ui.ImageByteFormat.png);
-          if (!mounted ||
+          if (!valid() ||
               frame == null ||
-              frame.lengthInBytes < 2500 ||
-              player != controller) {
+              frame.lengthInBytes < (cover ? 2500 : 800)) {
             return;
           }
-          await save(Uint8List.sublistView(frame));
-          _coverAttempts = 2;
+          final bytes = Uint8List.sublistView(frame);
+          if (cover) {
+            await save(bytes);
+            _coverAttempts = 2;
+          } else {
+            remember?.call(part, offset, bytes);
+          }
         } finally {
           image.dispose();
         }
@@ -654,6 +707,7 @@ class _PlaybackPageState extends State<PlaybackPage>
       return;
     }
     if (error != null) return;
+    if (!player.value.isBuffering) _seekCover = null;
     if (!_seeking) _traceMotion(player.value);
     _lastGood = player.value.position;
     _rememberFrame(player);
@@ -718,12 +772,21 @@ class _PlaybackPageState extends State<PlaybackPage>
     if (changing || controller == null || error != null) return;
     _clearSkips();
     final target = _clamp(position);
-    setState(() => _inFlight = target);
+    setState(() {
+      _seekCover = null;
+      _inFlight = target;
+    });
     try {
       await _seekNow(target);
     } finally {
       if (mounted && identical(_inFlight, target)) {
-        setState(() => _inFlight = null);
+        setState(() {
+          _inFlight = null;
+          // A completed seek can still be waiting for the first playable frame.
+          if (error == null && controller?.value.isBuffering == true) {
+            _seekCover = target;
+          }
+        });
         _flushSkips();
       }
     }
@@ -832,6 +895,8 @@ class _PlaybackPageState extends State<PlaybackPage>
               ? _opening ?? Duration.zero
               : timeline.starts[index] + player.value.position),
     );
+    final waiting = _skipTarget ?? _inFlight ?? _seekCover;
+    final still = waiting == null ? null : _scrubView(waiting);
     final voices = _voices;
     final canSkip =
         error == null &&
@@ -893,7 +958,10 @@ class _PlaybackPageState extends State<PlaybackPage>
                       ? Stack(
                           alignment: Alignment.center,
                           children: [
-                            if (widget.cover != null) widget.cover!,
+                            if (still != null)
+                              SizedBox.expand(child: still)
+                            else if (widget.cover != null)
+                              widget.cover!,
                             if (widget.cover == null &&
                                 !_prepared &&
                                 widget.prepare != null)
@@ -909,16 +977,23 @@ class _PlaybackPageState extends State<PlaybackPage>
                           children: [
                             AspectRatio(
                               aspectRatio: player.value.aspectRatio,
-                              child: widget.saveCover == null
+                              child:
+                                  widget.saveCover == null &&
+                                      widget.rememberScrubImage == null
                                   ? VideoPlayer(player)
                                   : RepaintBoundary(
                                       key: _picture,
                                       child: VideoPlayer(player),
                                     ),
                             ),
-                            if (_drag != null)
-                              Positioned.fill(child: _scrubView(_drag!))
-                            else if (player.value.isBuffering ||
+                            if (still != null)
+                              Positioned.fill(
+                                child: ColoredBox(
+                                  color: Colors.black,
+                                  child: still,
+                                ),
+                              ),
+                            if (player.value.isBuffering ||
                                 changing ||
                                 _seeking)
                               const _DelayedSpinner(),
@@ -962,6 +1037,9 @@ class _PlaybackPageState extends State<PlaybackPage>
                       ),
                   ],
                   PlaybackScrubber(
+                    preview: _drag == null
+                        ? null
+                        : _scrubView(_drag!, fallback: true),
                     onCancel: () {
                       _previewTimer?.cancel();
                       setState(() {

@@ -7,6 +7,7 @@ import 'dart:math' as math;
 import 'editing_progress.dart';
 import 'export_sessions.dart';
 import 'gallery_thumbnail_queue.dart';
+import 'preview_frames.dart';
 import 'gallery_thumbnail_prefix.dart';
 import 'gift_tag.dart';
 import 'storage_policy.dart';
@@ -233,6 +234,7 @@ class WorkspaceController extends ChangeNotifier {
   String _overlayAccountSignature = '';
   bool _telegramAccountReady = false;
   int _profileGeneration = 0;
+  PreviewFrames previewFrames = PreviewFrames();
   ({int id, String name, TelegramAccount account})? _giftProfile;
   bool _giftWorking = false;
   void _setGiftWorking(bool value) {
@@ -312,6 +314,7 @@ class WorkspaceController extends ChangeNotifier {
     if (!_shuttingDown && ready != _telegramAccountReady) {
       _giftProfile = null;
       ++_profileGeneration;
+      previewFrames = PreviewFrames();
       if (ready) {
         _ensureTelegramProfile();
       } else if (database?.readSetting('creatorNameSource') == 'telegram') {
@@ -3665,7 +3668,11 @@ class WorkspaceController extends ChangeNotifier {
     return job.localPath;
   }
 
-  Future<bool> _matchesSavedSharedFile(String path, RemoteFile expected) async {
+  Future<bool> _matchesSavedSharedFile(
+    String path,
+    RemoteFile expected, {
+    Future<String> Function(File) digest = sha256File,
+  }) async {
     final file = File(path);
     try {
       if (await FileSystemEntity.type(path, followLinks: false) !=
@@ -3675,7 +3682,7 @@ class WorkspaceController extends ChangeNotifier {
       final before = await file.stat();
       if (before.type != FileSystemEntityType.file ||
           before.size != expected.bytes ||
-          await sha256File(file) != expected.sha256) {
+          await digest(file) != expected.sha256) {
         return false;
       }
       final after = await file.stat();

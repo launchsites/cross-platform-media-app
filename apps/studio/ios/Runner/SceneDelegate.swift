@@ -1,5 +1,6 @@
 import AVFoundation
 import AVKit
+import CryptoKit
 import Flutter
 import SwiftUI
 import UIKit
@@ -44,6 +45,13 @@ class SceneDelegate: FlutterSceneDelegate {
         let channel = FlutterMethodChannel(
             name: "studio.gift/presentation", binaryMessenger: flutter.binaryMessenger)
         channel.setMethodCallHandler { [weak self] call, result in
+            if call.method == "digest", let path = call.arguments as? String {
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let digest = try? PresentVideoFile.digest(path)
+                    DispatchQueue.main.async { result(digest) }
+                }
+                return
+            }
             guard call.method == "open" else {
                 result(FlutterMethodNotImplemented)
                 return
@@ -198,6 +206,20 @@ private struct PresentVideoFile: Equatable {
     let size: Int
     let modificationDate: Date?
 
+    static func digest(_ path: String) throws -> String {
+        let support = try FileManager.default.url(for: .applicationSupportDirectory,
+            in: .userDomainMask, appropriateFor: nil, create: false)
+        let file = try validate(path, in: support)
+        let handle = try FileHandle(forReadingFrom: file.url)
+        defer { try? handle.close() }
+        var hash = SHA256()
+        while let data = try handle.read(upToCount: 512 * 1024), !data.isEmpty {
+            hash.update(data: data)
+        }
+        guard try validate(path, in: support) == file else { throw PresentVideoError.unavailable }
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
     static func validate(_ path: String, in applicationSupport: URL) throws -> Self {
         guard path.hasPrefix("/"), path.utf8.count <= 4096,
               !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
@@ -336,6 +358,12 @@ private final class PresentPlayback: ObservableObject {
         if !active { pause() }
     }
 
+    func restart() {
+        guard phase == .playing, !stopped, sceneActive else { return }
+        clearPlayer()
+        playFromBeginning()
+    }
+
     func togglePause() {
         guard phase == .playing, !stopped, sceneActive else { return }
         if paused {
@@ -453,9 +481,13 @@ private struct PresentView: View {
                 VStack(spacing: 8) {
                     PresentVideoPlayer(player: playback.player)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    Button(playback.paused ? "Resume" : "Pause", action: playback.togglePause)
-                        .buttonStyle(.bordered)
-                        .padding(.bottom, 10)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 16) { playbackControls }
+                        VStack(spacing: 8) { playbackControls }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .padding(.bottom, 10)
                 }.padding(.top, 56)
             } else {
                 backdrop
@@ -490,6 +522,15 @@ private struct PresentView: View {
             if let item = event.object as? AVPlayerItem { playback.failed(item) }
         }
         .onDisappear { playback.stop() }
+    }
+
+    @ViewBuilder private var playbackControls: some View {
+        Button(action: playback.togglePause) {
+            Label(playback.paused ? "Resume" : "Pause", systemImage: playback.paused ? "play.fill" : "pause.fill")
+        }
+        Button(action: playback.restart) {
+            Label("Play from beginning", systemImage: "backward.end.fill")
+        }
     }
 
     private var backdrop: some View {
