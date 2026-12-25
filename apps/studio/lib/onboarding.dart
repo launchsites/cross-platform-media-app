@@ -77,7 +77,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
       ),
       _Step.sync => (
         'Every angle, in sync',
-        'Choose Prepare for CapCut to line up everyone’s videos. Start them together in your editor and switch between players.',
+        'Tap “Prepare for CapCut” to line up everyone’s videos. Then switch between players as you edit.',
       ),
       _Step.sharing when channel => (
         'Your channel is ready',
@@ -176,7 +176,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
                             : welcome
                             ? 54
                             : 46,
-                        fontWeight: FontWeight.w700,
+                        fontWeight: welcome ? FontWeight.w700 : FontWeight.w600,
                         letterSpacing: -1.1,
                         height: 1.12,
                       ),
@@ -189,6 +189,8 @@ class _OnboardingPageState extends State<OnboardingPage> {
                       textAlign: TextAlign.center,
                       style: theme.textTheme.bodyLarge?.copyWith(
                         fontSize: compact ? 18 : 23,
+                        fontWeight: FontWeight.w300,
+                        letterSpacing: 0,
                         height: 1.43,
                         color: theme.colorScheme.onSurfaceVariant,
                       ),

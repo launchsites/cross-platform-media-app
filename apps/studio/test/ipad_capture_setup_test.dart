@@ -157,6 +157,12 @@ void main() {
       expect(find.text('Already plugged in'), findsNothing);
       for (var i = 0; i < 4; i++) {
         await tap(find.text('Next'));
+        if (i == 2) {
+          final copy = tester.widget<Text>(
+            find.textContaining('Prepare for CapCut'),
+          );
+          expect(copy.style?.fontWeight, FontWeight.w300);
+        }
       }
       await tap(find.text('Open Studio'));
       expect(find.text('Help me connect'), findsOneWidget);
