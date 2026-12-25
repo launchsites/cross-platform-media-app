@@ -1384,12 +1384,30 @@ final class TelegramStorageProvider
           prefix >= offset - start + length;
     }
 
+    // After a seek or restart, TDLib reports only its latest download window
+    // in localFile. Earlier contiguous ranges can still be present on disk.
+    Future<bool> buffered(Map<String, Object?> local) async {
+      if (covers(local)) return true;
+      final path = local['path'];
+      if (path is! String || path.isEmpty) return false;
+      final reply = await account.request('getFileDownloadedPrefixSize', {
+        'file_id': fileId,
+        'offset': offset,
+      });
+      cancellation.throwIfCancelled();
+      final available = reply['size'];
+      return reply['@type'] == 'fileDownloadedPrefixSize' &&
+          available is int &&
+          available >= length &&
+          available <= remote.bytes - offset;
+    }
+
     Future<Uint8List> read({required bool cacheOnly}) async {
       var local = checkedLocal(
         await account.request('getFile', {'file_id': fileId}),
       );
       cancellation.throwIfCancelled();
-      if (!covers(local)) {
+      if (!await buffered(local)) {
         if (cacheOnly || local['is_downloading_active'] == true)
           throw unavailable;
         var finished = false;
@@ -1406,7 +1424,7 @@ final class TelegramStorageProvider
           );
           finished = true;
           local = checkedLocal(reply);
-          if (!covers(local)) throw unavailable;
+          if (!await buffered(local)) throw unavailable;
         } finally {
           if (!finished) {
             try {

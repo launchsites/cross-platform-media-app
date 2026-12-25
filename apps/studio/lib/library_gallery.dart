@@ -606,3 +606,50 @@ class _FlowingBorder extends CustomPainter {
   bool shouldRepaint(_FlowingBorder oldDelegate) =>
       oldDelegate.solid != solid || oldDelegate.phase != phase;
 }
+
+// Keep the viewport edge-to-edge. Scaffold supplies the actual height of the
+// floating controls, including the home indicator and larger accessibility text.
+class GalleryViewport extends StatelessWidget {
+  const GalleryViewport({
+    super.key,
+    required this.underNavigation,
+    required this.slivers,
+  });
+  final bool underNavigation;
+  final List<Widget> slivers;
+
+  @override
+  Widget build(BuildContext context) {
+    final inset = underNavigation ? MediaQuery.paddingOf(context).bottom : 0.0;
+    final scroll = CustomScrollView(
+      slivers: [
+        ...slivers,
+        if (inset > 0) SliverToBoxAdapter(child: SizedBox(height: inset)),
+      ],
+    );
+    if (inset == 0) return scroll;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        scroll,
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          height: inset,
+          child: const IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Color(0x00000000), Color(0x24000000)],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}

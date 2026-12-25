@@ -397,6 +397,7 @@ class _WorkspaceShellState extends State<WorkspaceShell>
         child: Scaffold(
           extendBody: !wide,
           body: StudioBackdrop(
+            safeBottom: !(ipad && page == 1 && !_showMoments),
             child: Row(
               children: [
                 if (wide)
@@ -1450,17 +1451,26 @@ class _WorkspaceShellState extends State<WorkspaceShell>
           ),
         Expanded(
           child: empty && m.indexing
-              ? _scrollableEmpty(const _GalleryLoading(refreshing: false))
-              : empty
-              ? _scrollableEmpty(
-                  const EmptyState(
-                    icon: Icons.video_library_outlined,
-                    title: 'A home for your footage',
-                    detail:
-                        'Record a session and your saved footage will appear here. Original recordings stay on your device until you choose to delete them.',
+              ? SafeArea(
+                  top: false,
+                  child: _scrollableEmpty(
+                    const _GalleryLoading(refreshing: false),
                   ),
                 )
-              : CustomScrollView(
+              : empty
+              ? SafeArea(
+                  top: false,
+                  child: _scrollableEmpty(
+                    const EmptyState(
+                      icon: Icons.video_library_outlined,
+                      title: 'A home for your footage',
+                      detail:
+                          'Record a session and your saved footage will appear here. Original recordings stay on your device until you choose to delete them.',
+                    ),
+                  ),
+                )
+              : GalleryViewport(
+                  underNavigation: _usesIpadLayout,
                   slivers: [
                     SliverPadding(
                       padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
@@ -1742,6 +1752,7 @@ class _WorkspaceShellState extends State<WorkspaceShell>
     title: recording.displayTitle,
     previewFile: recording.segments.firstOrNull?.remoteFile,
     localThumbnailKey: (
+      m.sharedIndexObservedUtc,
       m.recording || m.broadcastHealth.active,
       _playedCovers[_coverKey(
         recording.segments.firstOrNull?.remoteFile.sha256,

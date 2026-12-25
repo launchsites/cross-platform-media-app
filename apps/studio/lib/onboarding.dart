@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'package:lottie/lottie.dart';
 import 'package:material_ui/material_ui.dart';
 import 'branding.dart';
 import 'connections_page.dart';
@@ -160,17 +161,15 @@ class _OnboardingPageState extends State<OnboardingPage> {
                         width: artSize * 1.4,
                         child: _Consoles(still: reduced),
                       ),
-                      _ => Image.asset(
-                        'assets/guide/intro-${switch (step) {
+                      _ => OnboardingSticker(
+                        name: switch (step) {
                           _Step.record => 'streaming',
                           _Step.upload => 'saved_messages',
                           _Step.clips => 'gallery',
                           _Step.sync => 'schedule',
                           _ => 'private',
-                        }}.png',
-                        width: artSize * .85,
-                        height: artSize * .85,
-                        fit: BoxFit.contain,
+                        },
+                        size: artSize * .85,
                       ),
                     },
                   ),
@@ -511,6 +510,33 @@ class _ConsoleState extends State<_Consoles>
           ],
         ),
       ),
+    );
+  }
+}
+
+class OnboardingSticker extends StatelessWidget {
+  const OnboardingSticker({super.key, required this.name, required this.size});
+  final String name;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final still = Image.asset(
+      'assets/guide/intro-$name.png',
+      width: size,
+      height: size,
+      fit: BoxFit.contain,
+    );
+    if (MediaQuery.disableAnimationsOf(context)) return still;
+    return Lottie.asset(
+      'assets/guide/utyan_$name.json',
+      key: ValueKey(name),
+      width: size,
+      height: size,
+      fit: BoxFit.contain,
+      frameBuilder: (_, child, composition) =>
+          composition == null ? still : child,
+      errorBuilder: (_, _, _) => still,
     );
   }
 }

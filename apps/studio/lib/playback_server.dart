@@ -66,7 +66,24 @@ final class PlaybackServer {
     final pending = _pending[key];
     if (pending != null) return pending;
     final length = min(_block, _sizes[part] - start);
-    final future = _read(part, start, length, token);
+    Future<Uint8List> read() async {
+      for (var attempt = 0; ; attempt++) {
+        token.throwIfCancelled();
+        try {
+          return await _read(part, start, length, token);
+        } on ProviderFailure catch (e) {
+          if (!e.retryable ||
+              e.retryAfter != null ||
+              e.requiresAuthentication ||
+              attempt >= 2) {
+            rethrow;
+          }
+          await Future<void>.delayed(Duration(milliseconds: 250 << attempt));
+        }
+      }
+    }
+
+    final future = read();
     _pending[key] = future;
     try {
       final data = await future;

@@ -988,6 +988,49 @@ class WorkspaceController extends ChangeNotifier {
     );
   }
 
+  // Only coarse local status codes. Never record media paths or account data.
+  Future<Uint8List> _galleryBytes(
+    TelegramStorageProvider source,
+    RemoteFile file,
+    int start,
+    int length,
+    CancellationToken token, {
+    bool cover = false,
+  }) async {
+    try {
+      return await source.playbackRange(file, start, length, token);
+    } on ProviderFailure catch (e) {
+      final reason = e.requiresAuthentication
+          ? 'authentication'
+          : e.networkUnavailable
+          ? 'offline'
+          : e.message.contains('unsafe local cache')
+          ? 'cache-path'
+          : e.message.contains('identity')
+          ? 'identity'
+          : e.message.contains('still loading')
+          ? 'partial'
+          : e.retryable
+          ? 'temporary'
+          : 'unavailable';
+      try {
+        final log = File(
+          p.join(
+            support.path,
+            cover ? 'cover-status.txt' : 'playback-status.txt',
+          ),
+        );
+        if (await FileSystemEntity.type(log.path, followLinks: false) !=
+            FileSystemEntityType.link) {
+          await log.writeAsString(reason);
+        }
+      } on FileSystemException {
+        // A diagnostic failure must not change playback.
+      }
+      rethrow;
+    }
+  }
+
   Future<PlaybackServer> openPlayback(List<RemoteFile> files) async {
     final w = workspace;
     final account = connections?.telegram;
@@ -1021,7 +1064,7 @@ class WorkspaceController extends ChangeNotifier {
           workspace?.storageProviderId != 'telegram') {
         throw StateError('The active library changed.');
       }
-      return source.playbackRange(files[part], start, length, token);
+      return _galleryBytes(source, files[part], start, length, token);
     });
   }
 
@@ -2934,6 +2977,7 @@ class WorkspaceController extends ChangeNotifier {
         }
         return;
       }
+      _thumbnailQueue.retryFailed();
       _viewProvider = provider is TelegramStorageProvider ? provider : null;
       remoteRecordings = result.recordings;
       sharedFiles = result.sharedFiles;
@@ -4042,7 +4086,14 @@ class WorkspaceController extends ChangeNotifier {
           final cancel = CancellationToken();
           final timer = Timer(const Duration(seconds: 14), cancel.cancel);
           try {
-            return await provider.playbackRange(file, 0, length, cancel);
+            return await _galleryBytes(
+              provider,
+              file,
+              0,
+              length,
+              cancel,
+              cover: true,
+            );
           } finally {
             timer.cancel();
           }

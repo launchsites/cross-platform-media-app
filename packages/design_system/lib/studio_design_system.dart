@@ -99,7 +99,12 @@ abstract final class StudioTokens {
 
 /// A static wash under the floating controls, with no live blur over video.
 class StudioBackdrop extends StatelessWidget {
-  const StudioBackdrop({super.key, required this.child});
+  const StudioBackdrop({
+    super.key,
+    required this.child,
+    this.safeBottom = true,
+  });
+  final bool safeBottom;
   final Widget child;
   @override
   Widget build(BuildContext context) {
@@ -114,7 +119,7 @@ class StudioBackdrop extends StatelessWidget {
               : const [Color(0xffd9efff), Color(0xfff4f8fc), Color(0xffe6e6ff)],
         ),
       ),
-      child: SafeArea(child: child),
+      child: SafeArea(bottom: safeBottom, child: child),
     );
   }
 }

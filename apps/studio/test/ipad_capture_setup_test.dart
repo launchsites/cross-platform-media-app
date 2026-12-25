@@ -156,7 +156,10 @@ void main() {
       expect(find.text('Record your gameplay'), findsOneWidget);
       expect(find.text('Already plugged in'), findsNothing);
       for (var i = 0; i < 4; i++) {
-        await tap(find.text('Next'));
+        // The sticker loops, so wait for the page transition only.
+        await tester.tap(find.text('Next'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 450));
         if (i == 2) {
           final copy = tester.widget<Text>(
             find.textContaining('Prepare for CapCut'),
@@ -189,7 +192,10 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 450));
       for (var i = 0; i < 4; i++) {
-        await tap(find.text('Next'));
+        // The sticker loops, so wait for the page transition only.
+        await tester.tap(find.text('Next'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 450));
       }
       await tap(find.text('Done'));
       expect(find.text('Preview onboarding'), findsOneWidget);

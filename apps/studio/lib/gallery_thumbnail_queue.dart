@@ -39,6 +39,8 @@ class GalleryThumbnailQueue {
     return completion.future;
   }
 
+  void retryFailed() => _recentFailures.clear();
+
   Future<void> close() {
     _closed = true;
     return _tail;

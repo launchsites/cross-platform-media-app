@@ -313,6 +313,8 @@ final class TestTdHost implements TdJsonTransport {
           };
         }
         return _localMessage(message);
+      case 'getFileDownloadedPrefixSize':
+        return {'@type': 'fileDownloadedPrefixSize', 'size': 0};
       case 'getFile':
         final id = q['file_id'] as int;
         if (!cloud.bytes.containsKey(id))

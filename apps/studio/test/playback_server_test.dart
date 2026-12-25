@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:studio_storage/studio_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:studio_app/playback_server.dart';
 
@@ -55,6 +56,19 @@ void main() {
       expect((await get(null, url: server.url(1))).$2, [1, 2, 3, 4]);
     },
   );
+  test('a briefly unavailable range does not fail the native player', () async {
+    await server.close();
+    int attempts = 0;
+    server = await PlaybackServer.open([4], (i, start, size, t) async {
+      if (++attempts == 1) {
+        throw const ProviderFailure('loading', retryable: true);
+      }
+      return Uint8List.fromList([1, 2, 3, 4]);
+    });
+    expect((await get('bytes=0-1')).$2, [1, 2]);
+    expect(attempts, 2);
+  });
+
   test('invalid or unrelated requests never read media', () async {
     for (final range in [
       'bytes=5000000-',

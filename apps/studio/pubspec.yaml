@@ -43,6 +43,7 @@ dependencies:
   video_player_win: 3.3.2
   url_launcher: 6.3.3
   window_manager: 0.7.2
+  lottie: 3.8.2
 dev_dependencies:
   sqlite3: 3.9.2
   flutter_test:

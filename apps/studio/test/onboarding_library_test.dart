@@ -275,7 +275,9 @@ void main() {
         ]) {
           await tester.ensureVisible(find.text('Next'));
           await tester.tap(find.text('Next'));
-          await tester.pumpAndSettle();
+          // The sticker loops, so wait for the page transition only.
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 450));
           expect(find.text(title), findsOneWidget);
           expect(find.text('Already plugged in'), findsNothing);
           expect(find.text('Connect your equipment'), findsNothing);

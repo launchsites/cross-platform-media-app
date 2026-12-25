@@ -137,6 +137,27 @@ void main() {
     );
   });
 
+  test(
+    'reopen after seeking reads confirmed earlier bytes without redirecting TDLib',
+    () async {
+      await receiver.playbackRange(remote, 0, 1024, CancellationToken());
+      await receiver.playbackRange(remote, 100000, 1024, CancellationToken());
+      peer.requests.clear();
+      peer.responseOverride = (q) =>
+          q['@type'] == 'getFileDownloadedPrefixSize' && q['offset'] == 0
+          ? {'@type': 'fileDownloadedPrefixSize', 'size': 1024}
+          : null;
+      expect(await receiver.playbackRange(remote, 0, 5, CancellationToken()), [
+        0,
+        1,
+        2,
+        3,
+        4,
+      ]);
+      expect(peer.requests.where((q) => q['@type'] == 'downloadFile'), isEmpty);
+    },
+  );
+
   test('sparse bytes outside prefix never count as buffered', () async {
     await receiver.playbackRange(remote, 100000, 1024, CancellationToken());
     peer.responseOverride = (q) =>
