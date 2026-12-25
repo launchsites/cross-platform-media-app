@@ -6,6 +6,7 @@ import 'dart:math' as math;
 import 'editing_progress.dart';
 import 'export_sessions.dart';
 import 'gallery_thumbnail_queue.dart';
+import 'gallery_thumbnail_prefix.dart';
 import 'gift_tag.dart';
 import 'storage_policy.dart';
 import 'moments.dart';
@@ -3993,6 +3994,79 @@ class WorkspaceController extends ChangeNotifier {
 
   final _thumbnailQueue = GalleryThumbnailQueue();
 
+  Future<String?> remoteThumbnail(RemoteFile file) async {
+    final provider = _viewProvider;
+    if (provider == null ||
+        telegramVideoThumbnail(file) != null ||
+        !file.key.toLowerCase().endsWith('.mp4') ||
+        file.providerId != provider.id) {
+      return null;
+    }
+    bool current() =>
+        !_shuttingDown &&
+        !recording &&
+        !broadcastHealth.active &&
+        identical(_viewProvider, provider) &&
+        identical(connections?.telegram, provider.account) &&
+        provider.account.ready &&
+        workspace?.id == provider.id &&
+        workspace?.storageProviderId == 'telegram' &&
+        workspace?.storageDestinationId == provider.chatId.toString();
+    if (!current()) return null;
+    final cacheId = sha256
+        .convert(
+          utf8.encode(
+            jsonEncode([
+              provider.id,
+              provider.chatId,
+              file.key,
+              file.sha256,
+              file.bytes,
+            ]),
+          ),
+        )
+        .toString();
+    return _thumbnailQueue.run(
+      'remote:$cacheId',
+      () => galleryRemoteFrame(
+        support: support,
+        cacheKey: cacheId,
+        bytes: file.bytes,
+        current: current,
+        read: (length) async {
+          final cancel = CancellationToken();
+          final timer = Timer(const Duration(seconds: 5), cancel.cancel);
+          try {
+            return await provider.playbackRange(file, 0, length, cancel);
+          } finally {
+            timer.cancel();
+          }
+        },
+        decode: (source, output) {
+          const position = Duration(milliseconds: 250);
+          if (Platform.isIOS) {
+            return AppleRecordingEngine.thumbnail(
+              source,
+              position: position,
+            ).timeout(const Duration(seconds: 12));
+          }
+          return MediaThumbnailer(
+            MediaToolchain(
+              ffmpegPath: ffmpegPath,
+              ffprobePath: ffprobePath,
+              timeout: const Duration(seconds: 5),
+            ),
+          ).createPreview(
+            sourcePath: source,
+            destinationPath: output,
+            position: position,
+            cancellation: _mediaCancellation,
+          );
+        },
+      ),
+    );
+  }
+
   Future<String?> thumbnailFor(RecordingRecord recording) async {
     if (_shuttingDown) return null;
     final parts = database?.segments(recording.id) ?? const <SegmentRecord>[];
@@ -4031,9 +4105,9 @@ class WorkspaceController extends ChangeNotifier {
             FileSystemEntityType.file ||
         await source.length() != file.bytes ||
         _shuttingDown) {
-      return null;
+      return remoteThumbnail(file);
     }
-    // Only read an existing local copy. A thumbnail never enqueues a download.
+    // Prefer an existing local copy over requesting a preview range.
     return _thumbnail('shared:$hash:${file.sha256}', source.path, hash);
   }
 

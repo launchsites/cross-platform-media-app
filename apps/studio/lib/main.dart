@@ -1711,7 +1711,14 @@ class _WorkspaceShellState extends State<WorkspaceShell>
       previewFile: shared
           ? _sharedRecording(recording.id)?.segments.firstOrNull?.remoteFile
           : null,
-      loadLocalThumbnail: () => m.thumbnailFor(recording),
+      loadLocalThumbnail: () async {
+        final local = await m.thumbnailFor(recording);
+        final first = _sharedRecording(
+          recording.id,
+        )?.segments.firstOrNull?.remoteFile;
+        if (local != null || first == null) return local;
+        return m.remoteThumbnail(first);
+      },
       localThumbnailKey: (
         recording.id,
         segments.firstOrNull?.sha256,
@@ -1731,6 +1738,10 @@ class _WorkspaceShellState extends State<WorkspaceShell>
     key: ValueKey('library-shared-${recording.id}'),
     title: recording.displayTitle,
     previewFile: recording.segments.firstOrNull?.remoteFile,
+    localThumbnailKey: m.recording || m.broadcastHealth.active,
+    loadLocalThumbnail: recording.segments.isEmpty
+        ? null
+        : () => m.remoteThumbnail(recording.segments.first.remoteFile),
     creatorName: recording.creatorName,
     creatorKey: recording.creatorId ?? recording.creatorName,
     time: _galleryTime(recording.startUtc),
@@ -1773,20 +1784,59 @@ class _WorkspaceShellState extends State<WorkspaceShell>
       recording.isComplete &&
       !recording.hasGaps;
 
-  Future<void> _watchRecording(RemoteRecording recording) => _watch(
-    recording.displayTitle,
-    [for (final segment in recording.segments) segment.remoteFile],
-    [
-      for (final segment in recording.segments)
-        Duration(microseconds: segment.endOffsetUs - segment.startOffsetUs),
-    ],
-  );
+  Future<List<Map<String, Object?>>> Function(bool)? _voiceLoader(
+    DateTime? start,
+    Duration duration, {
+    Span? clip,
+  }) {
+    final workspace = m.workspace?.id;
+    if (start == null || workspace == null || duration <= Duration.zero) {
+      return null;
+    }
+    final begin = start.microsecondsSinceEpoch;
+    final whole = Span(begin, begin + duration.inMicroseconds);
+    final range = clip == null ? whole : whole.intersect(clip);
+    if (range == null) return null;
+    Map<String, Object?> gap(int length) => {
+      'path': null,
+      'offsetUs': 0,
+      'durationUs': length,
+    };
+    return (preview) async {
+      if (m.workspace?.id != workspace) return [];
+      final rows = await m.voicesForMoments(
+        [range],
+        previewOnly: preview,
+        includeRemote: true,
+      );
+      if (rows.isEmpty || m.workspace?.id != workspace) return [];
+      return [
+        if (range.start > begin) gap(range.start - begin),
+        ...rows,
+        if (range.end < whole.end) gap(whole.end - range.end),
+      ];
+    };
+  }
+
+  Future<void> _watchRecording(RemoteRecording recording, {Span? clip}) =>
+      _watch(
+        recording.displayTitle,
+        [for (final segment in recording.segments) segment.remoteFile],
+        [
+          for (final segment in recording.segments)
+            Duration(microseconds: segment.endOffsetUs - segment.startOffsetUs),
+        ],
+        start: recording.startUtc,
+        clip: clip,
+      );
 
   Future<void> _watch(
     String title,
     List<RemoteFile> files,
-    List<Duration> times,
-  ) async {
+    List<Duration> times, {
+    DateTime? start,
+    Span? clip,
+  }) async {
     if (_galleryPlayerOpen) return;
     if (m.recording || m.broadcastHealth.active) {
       throw StateError('Finish recording or streaming first.');
@@ -1812,6 +1862,17 @@ class _WorkspaceShellState extends State<WorkspaceShell>
           MaterialPageRoute<void>(
             builder: (_) => PlaybackPage(
               title: title,
+              voices: _voiceLoader(
+                start,
+                times.fold(Duration.zero, (a, b) => a + b),
+                clip: clip,
+              ),
+              from: clip?.utc.difference(start!),
+              until: clip == null
+                  ? null
+                  : Duration(
+                      microseconds: clip.end - start!.microsecondsSinceEpoch,
+                    ),
               autoPlay: true,
               cover: preview(0),
               previewForPart: preview,
@@ -2048,7 +2109,7 @@ class _WorkspaceShellState extends State<WorkspaceShell>
     ).whenComplete(() => _galleryDetailsOpen = false);
   }
 
-  Future<void> _play(RecordingRecord recording) async {
+  Future<void> _play(RecordingRecord recording, {Span? clip}) async {
     if (_galleryPlayerOpen) return;
     if (m.recording || m.broadcastHealth.active) {
       throw StateError(
@@ -2074,6 +2135,18 @@ class _WorkspaceShellState extends State<WorkspaceShell>
         MaterialPageRoute<void>(
           builder: (_) => PlaybackPage(
             title: current.displayTitle,
+            voices: _voiceLoader(
+              current.startUtc,
+              Duration(microseconds: segments.last.endOffsetUs),
+              clip: clip,
+            ),
+            from: clip?.utc.difference(current.startUtc),
+            until: clip == null
+                ? null
+                : Duration(
+                    microseconds:
+                        clip.end - current.startUtc.microsecondsSinceEpoch,
+                  ),
             autoPlay: true,
             cover: GalleryThumbnail(
               fallback: const SizedBox.shrink(),

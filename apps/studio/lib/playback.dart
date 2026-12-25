@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'playback_voices.dart';
 import 'dart:io';
 import 'dart:ui' show PointerDeviceKind;
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
@@ -63,6 +64,8 @@ class PlaybackTimeline {
 
 class PlaybackPage extends StatefulWidget {
   final String title;
+  final VoiceLoader? voices;
+  final Duration? from, until;
   final List<PlaybackPart> parts;
   final VideoPlayerController Function(File)? controllerFactory;
   final Future<String?> Function(bool Function() isCurrent)? prepare;
@@ -74,6 +77,9 @@ class PlaybackPage extends StatefulWidget {
   const PlaybackPage({
     super.key,
     required this.title,
+    this.voices,
+    this.from,
+    this.until,
     required this.parts,
     this.controllerFactory,
     this.prepare,
@@ -89,12 +95,51 @@ class PlaybackPage extends StatefulWidget {
 
 class _PlaybackPageState extends State<PlaybackPage>
     with WidgetsBindingObserver {
+  PlaybackVoices? _voices;
+  late final Duration _from, _until;
+  Duration get _length => _until - _from;
+  Duration _clamp(Duration t) => t < _from
+      ? _from
+      : t > _until
+      ? _until
+      : t;
+  bool _pausingAtEnd = false;
+  Future<void> _restart(bool play) {
+    final (part, offset) = timeline.locate(_from);
+    return _open(part, offset, play: play);
+  }
+
+  bool _foreground = true;
+  bool _seeking = false;
+  void _syncVoice() {
+    final p = controller;
+    final value = p?.value;
+    _voices?.follow(
+      changing ? null : p,
+      timeline.starts[index] + (value?.position ?? Duration.zero) - _from,
+      playing:
+          _foreground &&
+          !changing &&
+          !_seeking &&
+          !_dragging &&
+          error == null &&
+          value != null &&
+          value.isPlaying &&
+          !value.isBuffering &&
+          !value.hasError &&
+          !value.isCompleted,
+      rate: value?.playbackSpeed ?? 1,
+    );
+  }
+
   double _speed = 1;
   VideoPlayerController? _applyingSpeed;
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed) _stopBoost();
+    _foreground = state == AppLifecycleState.resumed;
+    if (!_foreground) _stopBoost();
+    _syncVoice();
   }
 
   void _stopBoost() => _changeSpeed(1);
@@ -253,6 +298,10 @@ class _PlaybackPageState extends State<PlaybackPage>
         value.isCompleted) {
       return;
     }
+    if (index + 1 < timeline.starts.length &&
+        timeline.starts[index + 1] >= _until) {
+      return;
+    }
     final remaining = value.duration - value.position;
     if (remaining <= const Duration(seconds: 12) &&
         index + 1 < timeline.parts.length &&
@@ -355,7 +404,10 @@ class _PlaybackPageState extends State<PlaybackPage>
                       errorBuilder: (_, _, _) => fallback,
                     ),
             ),
-            Text(_time(at), style: const TextStyle(color: Colors.white)),
+            Text(
+              _time(at - _from),
+              style: const TextStyle(color: Colors.white),
+            ),
           ],
         ),
       ),
@@ -367,7 +419,26 @@ class _PlaybackPageState extends State<PlaybackPage>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     timeline = PlaybackTimeline(widget.parts);
-    _open(0, Duration.zero, play: _autoPlay);
+    _from = widget.from ?? Duration.zero;
+    _until = widget.until ?? timeline.duration;
+    if (_from.isNegative || _until <= _from || _until > timeline.duration) {
+      throw ArgumentError('Invalid playback interval');
+    }
+    final loader = widget.voices;
+    if (loader != null) {
+      _voices = PlaybackVoices(
+        loader,
+        timeline.duration,
+        () {
+          if (mounted) setState(() {});
+        },
+        factory: widget.controllerFactory,
+        from: _from,
+        until: _until,
+      );
+      unawaited(_voices!.preview());
+    }
+    _restart(_autoPlay);
   }
 
   Future<void> _open(int next, Duration position, {required bool play}) async {
@@ -383,6 +454,7 @@ class _PlaybackPageState extends State<PlaybackPage>
     }
 
     changing = true;
+    _syncVoice();
     _opening = timeline.starts[next] + position;
     final warm = _warm;
     _warm = null;
@@ -457,6 +529,7 @@ class _PlaybackPageState extends State<PlaybackPage>
       error = null;
       player.addListener(_changed);
       changing = false;
+      _syncVoice();
       if (_speed != 1) unawaited(_applySpeed(player));
     } catch (_) {
       fail(
@@ -484,6 +557,7 @@ class _PlaybackPageState extends State<PlaybackPage>
   void _changed() {
     final player = controller;
     if (!mounted || changing || player == null) return;
+    _syncVoice();
     if (player.value.hasError) {
       _speed = 1;
       _failedOpen ??= (index, _lastGood);
@@ -495,6 +569,17 @@ class _PlaybackPageState extends State<PlaybackPage>
     }
     if (error != null) return;
     _lastGood = player.value.position;
+    if (widget.until != null && timeline.starts[index] + _lastGood >= _until) {
+      if (player.value.isPlaying && !_pausingAtEnd) {
+        _pausingAtEnd = true;
+        unawaited(
+          _control((p) => p.pause()).whenComplete(() => _pausingAtEnd = false),
+        );
+      }
+      if (_speed != 1) _stopBoost();
+      setState(() {});
+      return;
+    }
     _prefetch(player.value);
     if (!_dragging &&
         player.value.isCompleted &&
@@ -509,7 +594,7 @@ class _PlaybackPageState extends State<PlaybackPage>
   Future<void> _seek(Duration position) async {
     if (changing || controller == null || error != null) return;
     _stopBoost();
-    final (next, offset) = timeline.locate(position);
+    final (next, offset) = timeline.locate(_clamp(position));
     final playing = controller?.value.isPlaying ?? false;
     widget.onSeekTarget?.call(next, offset);
     if (next == index) {
@@ -520,15 +605,22 @@ class _PlaybackPageState extends State<PlaybackPage>
     if (next != index) {
       await _open(next, offset, play: playing);
     } else {
-      await _control((player) => player.seekTo(offset));
+      _seeking = true;
+      _syncVoice();
+      try {
+        await _control((player) => player.seekTo(offset));
+      } finally {
+        _seeking = false;
+        if (mounted) _syncVoice();
+      }
     }
   }
 
   Future<void> _togglePlayback(Duration position) async {
     if (changing || _toggling || controller == null || error != null) return;
     _stopBoost();
-    if (position >= timeline.duration) {
-      await _open(0, Duration.zero, play: true);
+    if (position >= _until) {
+      await _restart(true);
       return;
     }
     final currentGeneration = generation;
@@ -566,6 +658,7 @@ class _PlaybackPageState extends State<PlaybackPage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _voices?.dispose();
     generation++;
     _previewTimer?.cancel();
     _warm?.discard();
@@ -578,13 +671,43 @@ class _PlaybackPageState extends State<PlaybackPage>
   @override
   Widget build(BuildContext context) {
     final player = controller;
-    final position =
-        _drag ??
-        (player == null
-            ? _opening ?? Duration.zero
-            : timeline.starts[index] + player.value.position);
+    final position = _clamp(
+      _drag ??
+          (player == null
+              ? _opening ?? Duration.zero
+              : timeline.starts[index] + player.value.position),
+    );
+    final voices = _voices;
+    final available = voices != null && voices.windows.isNotEmpty;
     return Scaffold(
-      appBar: AppBar(title: Text(widget.title)),
+      appBar: AppBar(
+        title: Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+        actions: [
+          if (available)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: Semantics(
+                toggled: voices.enabled,
+                child: TextButton.icon(
+                  onPressed: voices.loading ? null : voices.toggle,
+                  icon: voices.loading
+                      ? const SizedBox.square(
+                          dimension: 18,
+                          child: CircularProgressIndicator.adaptive(
+                            strokeWidth: 2,
+                          ),
+                        )
+                      : Icon(
+                          voices.enabled
+                              ? Icons.record_voice_over
+                              : Icons.voice_over_off,
+                        ),
+                  label: Text(voices.failed ? 'Retry voices' : 'Voices'),
+                ),
+              ),
+            ),
+        ],
+      ),
       body: Column(
         children: [
           Expanded(
@@ -638,16 +761,42 @@ class _PlaybackPageState extends State<PlaybackPage>
               padding: const EdgeInsets.all(16),
               child: Column(
                 children: [
-                  Slider(
-                    value: position.inMilliseconds.toDouble().clamp(
-                      0,
-                      timeline.duration.inMilliseconds.toDouble(),
+                  if (available &&
+                      (voices.loading || voices.failed || voices.partial)) ...[
+                    Text(
+                      voices.failed
+                          ? 'Voices unavailable. Game audio only.'
+                          : voices.loading
+                          ? 'Loading voices…'
+                          : 'Voices available in marked sections',
+                      style: Theme.of(context).textTheme.bodySmall,
+                      textAlign: TextAlign.center,
                     ),
-                    max: timeline.duration.inMilliseconds.toDouble(),
-                    label: _time(position),
+                    if (voices.partial && !voices.failed)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(24, 6, 24, 0),
+                        child: CustomPaint(
+                          painter: VoiceCoverage(
+                            voices.windows,
+                            _length,
+                            Theme.of(context).colorScheme.primary,
+                          ),
+                          child: const SizedBox(
+                            width: double.infinity,
+                            height: 4,
+                          ),
+                        ),
+                      ),
+                  ],
+                  Slider(
+                    value: position.inMicroseconds / 1000,
+                    min: _from.inMicroseconds / 1000,
+                    max: _until.inMicroseconds / 1000,
+                    label: _time(position - _from),
                     onChangeStart: (_) {
                       _stopBoost();
                       _dragging = true;
+                      _syncVoice();
                     },
                     onChangeEnd: (v) {
                       if (!mounted) return;
@@ -656,12 +805,14 @@ class _PlaybackPageState extends State<PlaybackPage>
                         _dragging = false;
                         _drag = null;
                       });
-                      _seek(Duration(milliseconds: v.round()));
+                      _seek(Duration(microseconds: (v * 1000).round()));
                     },
                     onChanged: changing || player == null || error != null
                         ? null
                         : (v) {
-                            final at = Duration(milliseconds: v.round());
+                            final at = Duration(
+                              microseconds: (v * 1000).round(),
+                            );
                             if (!_dragging) {
                               _seek(at);
                               return;
@@ -673,13 +824,10 @@ class _PlaybackPageState extends State<PlaybackPage>
                   LayoutBuilder(
                     builder: (context, constraints) {
                       final times = <Widget>[
-                        Flexible(child: Text(_time(position))),
+                        Flexible(child: Text(_time(position - _from))),
                         const Spacer(),
                         Flexible(
-                          child: Text(
-                            _time(timeline.duration),
-                            textAlign: TextAlign.end,
-                          ),
+                          child: Text(_time(_length), textAlign: TextAlign.end),
                         ),
                       ];
                       final controls = <Widget>[
@@ -741,11 +889,11 @@ class _PlaybackPageState extends State<PlaybackPage>
                       }
                       return Row(
                         children: [
-                          Text(_time(position)),
+                          Text(_time(position - _from)),
                           const Spacer(),
                           ...controls,
                           const Spacer(),
-                          Text(_time(timeline.duration)),
+                          Text(_time(_length)),
                         ],
                       );
                     },

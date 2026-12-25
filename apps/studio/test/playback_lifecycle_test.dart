@@ -26,6 +26,99 @@ void main() {
   tearDown(() async => root.delete(recursive: true));
 
   testWidgets(
+    'bounded clip follows gameplay with optional call audio and restores volume across gaps',
+    (tester) async {
+      final calls = <bool>[];
+      final game = _Player(first), voice = _Player(second);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PlaybackPage(
+            title: 'Moment',
+            parts: [PlaybackPart(first.path, const Duration(seconds: 20))],
+            autoPlay: true,
+            from: const Duration(seconds: 4),
+            until: const Duration(seconds: 12),
+            controllerFactory: (file) => file.path == first.path ? game : voice,
+            voices: (preview) async {
+              calls.add(preview);
+              return [
+                {
+                  'path': preview ? 'preview' : second.path,
+                  'durationUs': 7000000,
+                  'offsetUs': 2000000,
+                },
+                {'path': null, 'durationUs': 13000000, 'offsetUs': 0},
+              ];
+            },
+          ),
+        ),
+      );
+      await _settle(tester, () => _ready(tester));
+      expect(calls, [true]);
+      expect(game.value.position, const Duration(seconds: 4));
+      final slider = tester.widget<Slider>(find.byType(Slider));
+      expect(slider.min, 4000);
+      expect(slider.max, 12000);
+      expect(find.textContaining('marked sections'), findsOneWidget);
+      await tester.tap(find.text('Voices'));
+      await _settle(tester, () => voice.value.isPlaying);
+      expect(calls, [true, false]);
+      expect(voice.value.position, const Duration(seconds: 6));
+      expect(game.value.volume, .32);
+      await game.setPlaybackSpeed(2);
+      await _settle(tester, () => voice.value.playbackSpeed == 2);
+      await game.pause();
+      await _settle(tester, () => !voice.value.isPlaying);
+      await game.play();
+      await _settle(tester, () => voice.value.isPlaying);
+      slider.onChanged!(9000);
+      await _settle(
+        tester,
+        () => !voice.value.isPlaying && game.value.volume == 1,
+      );
+      slider.onChanged!(5000);
+      await _settle(tester, () => voice.value.isPlaying);
+      expect(voice.value.position, const Duration(seconds: 7));
+      await tester.tap(find.text('Voices'));
+      await _settle(
+        tester,
+        () => voice.disposals == 1 && game.value.volume == 1,
+      );
+      game.value = game.value.copyWith(position: const Duration(seconds: 12));
+      await _settle(tester, () => !game.value.isPlaying);
+      expect(game.value.position, const Duration(seconds: 12));
+    },
+  );
+
+  testWidgets('failure to open call audio keeps the video playing', (
+    tester,
+  ) async {
+    final game = _Player(first), voice = _Player(second)..failInitialize = true;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PlaybackPage(
+          title: 'Recording',
+          autoPlay: true,
+          parts: [PlaybackPart(first.path, const Duration(seconds: 20))],
+          controllerFactory: (file) => file.path == first.path ? game : voice,
+          voices: (preview) async => [
+            {'path': second.path, 'durationUs': 20000000, 'offsetUs': 0},
+          ],
+        ),
+      ),
+    );
+    await _settle(tester, () => _ready(tester));
+    await tester.tap(find.text('Voices'));
+    await _settle(
+      tester,
+      () => find.text('Retry voices').evaluate().isNotEmpty,
+    );
+    expect(game.value.volume, 1);
+    expect(game.value.isPlaying, isTrue);
+    expect(voice.disposals, 1);
+  });
+
+  testWidgets(
     'iPad hold boosts across parts and releases on lift or cancellation',
     (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
@@ -353,6 +446,11 @@ final class _Player extends VideoPlayerController {
   Future<void> setPlaybackSpeed(double speed) async {
     rates.add(speed);
     value = value.copyWith(playbackSpeed: speed);
+  }
+
+  @override
+  Future<void> setVolume(double volume) async {
+    value = value.copyWith(volume: volume);
   }
 
   int initializations = 0, disposals = 0, plays = 0, seeks = 0;

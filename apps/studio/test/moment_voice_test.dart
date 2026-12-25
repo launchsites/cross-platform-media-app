@@ -158,6 +158,24 @@ void main() {
         },
       );
       final requests = <String>[];
+      final coverage = await momentVoices(
+        [Span(start - 1000000, start + 3000000)],
+        [records.last],
+        documents: docs,
+        shared: [mix(sum, records.last)],
+        previewOnly: true,
+        download: (f) async {
+          requests.add(f.sha256);
+          return backup.path;
+        },
+      );
+      expect(requests, isEmpty);
+      expect(coverage.map((row) => row['path']), [null, 'available', null]);
+      expect(coverage.map((row) => row['durationUs']), [
+        1000000,
+        1500000,
+        1500000,
+      ]);
       final output = await momentVoices(
         [Span(start, start + 2000000)],
         records,

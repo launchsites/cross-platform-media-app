@@ -130,17 +130,50 @@ extension SharedVoiceMixes on WorkspaceController {
   Future<List<Map<String, Object?>>> voicesForMoments(
     List<Span> ranges, {
     Set<String>? recordingIds,
+    bool previewOnly = false,
+    bool includeRemote = false,
   }) async {
     final w = workspace;
     if (w == null || discordVoice.saving) return [];
     final current = library()
         .where((r) => recordingIds == null || recordingIds.contains(r.id))
         .toList();
+    if (includeRemote) {
+      final known = current.map((r) => r.id).toSet();
+      for (final r in remoteRecordings) {
+        if (r.creatorId == null ||
+            !r.isComplete ||
+            r.hasGaps ||
+            (recordingIds != null && !recordingIds.contains(r.id)) ||
+            r.segments.isEmpty ||
+            r.segments.any((s) => s.remoteFile.providerId != w.id) ||
+            !known.add(r.id)) {
+          continue;
+        }
+        try {
+          current.add(
+            RecordingRecord(
+              id: r.id,
+              workspaceId: w.id,
+              startUtc: r.startUtc,
+              creatorId: r.creatorId,
+              creatorName: r.creatorName,
+              sourceName: r.sourceName,
+            ),
+          );
+        } on FormatException {
+          continue;
+        } on ArgumentError {
+          continue;
+        }
+      }
+    }
     final files = sharedFiles.where((f) => f.providerId == w.id).toList();
     final voices = await momentVoices(
       ranges,
       current,
       shared: files,
+      previewOnly: previewOnly,
       download: (file) async {
         if (_shuttingDown || workspace?.id != w.id) {
           throw StateError('Gallery changed.');

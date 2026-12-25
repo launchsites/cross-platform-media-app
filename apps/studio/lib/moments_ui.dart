@@ -419,7 +419,7 @@ extension _MomentsUI on _WorkspaceShellState {
       end += length;
     }
     if (m.workspace?.storageProviderId == 'telegram') {
-      return _watch('Replay', parts, times);
+      return _watch('Replay', parts, times, start: importedStart(parts.first));
     }
     _galleryPlayerOpen = true;
     final files = <PlaybackPart>[];
@@ -441,6 +441,10 @@ extension _MomentsUI on _WorkspaceShellState {
         MaterialPageRoute<void>(
           builder: (_) => PlaybackPage(
             title: 'Replay',
+            voices: _voiceLoader(
+              importedStart(parts.first),
+              Duration(microseconds: end),
+            ),
             parts: files,
             prepare: (_) async => null,
           ),
@@ -529,6 +533,69 @@ extension _MomentsUI on _WorkspaceShellState {
       ],
     ),
   );
+  Future<void> _watchMoment(Moment clip) async {
+    if (_galleryPlayerOpen) return;
+    final choices = <String, ({String name, Future<void> Function() play})>{};
+    for (final r in m.remoteRecordings.where(_canWatch)) {
+      final at = r.startUtc.microsecondsSinceEpoch;
+      final range = clip.intersect(Span(at, at + r.duration.inMicroseconds));
+      if (range != null) {
+        choices[r.id] = (
+          name: r.creatorName,
+          play: () => _watchRecording(r, clip: range),
+        );
+      }
+    }
+    for (final r in m.library()) {
+      final at = r.startUtc.microsecondsSinceEpoch;
+      if (at >= clip.end ||
+          (r.endUtc?.microsecondsSinceEpoch ?? at) <= clip.start) {
+        continue;
+      }
+      final segments = m.database!.segments(r.id);
+      if (segments.isEmpty ||
+          _inspectGalleryParts(
+                segments,
+                expectedCount: r.expectedSegmentCount,
+              ).problem !=
+              null) {
+        continue;
+      }
+      final range = clip.intersect(Span(at, at + segments.last.endOffsetUs));
+      if (range != null) {
+        choices[r.id] = (
+          name: r.creatorName,
+          play: () => _play(r, clip: range),
+        );
+      }
+    }
+    if (choices.isEmpty) {
+      throw StateError(
+        'This clip’s footage isn’t ready yet. Refresh the Gallery after sharing finishes.',
+      );
+    }
+    if (choices.length == 1) return choices.values.single.play();
+    final pick = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            const ListTile(title: Text('Whose view?')),
+            for (final entry in choices.entries)
+              ListTile(
+                leading: const Icon(Icons.play_circle_outline),
+                title: Text(entry.value.name),
+                onTap: () => Navigator.pop(ctx, entry.key),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (mounted && pick != null) await choices[pick]?.play();
+  }
+
   Widget _momentCover(Moment clip) {
     final local = m
         .library()
@@ -633,7 +700,18 @@ extension _MomentsUI on _WorkspaceShellState {
                         selected: _chosenMoments.contains(clip.id),
                         leading: _chosenMoments.contains(clip.id)
                             ? const Icon(Icons.check_circle)
-                            : _momentCover(clip),
+                            : Stack(
+                                alignment: Alignment.center,
+                                children: [
+                                  _momentCover(clip),
+                                  IconButton.filledTonal(
+                                    tooltip: 'Play clip',
+                                    onPressed: () =>
+                                        run(() => _watchMoment(clip)),
+                                    icon: const Icon(Icons.play_arrow_rounded),
+                                  ),
+                                ],
+                              ),
                         title: Text(
                           '${clip.label} · ${TimeOfDay.fromDateTime(clip.utc.toLocal()).format(context)}',
                         ),

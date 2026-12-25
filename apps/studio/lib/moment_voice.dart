@@ -177,6 +177,7 @@ Future<List<Map<String, Object?>>> momentVoices(
   Iterable<RecordingRecord> recordings, {
   Directory? documents,
   Iterable<RemoteFile> shared = const [],
+  bool previewOnly = false,
   Future<String> Function(RemoteFile)? download,
 }) async {
   if (ranges.isEmpty) return [];
@@ -207,7 +208,10 @@ Future<List<Map<String, Object?>>> momentVoices(
         }
       }
     }
-    if (download != null) {
+    // Availability comes from linked metadata. Never fetch call audio just
+    // because somebody opened the player.
+    final coverage = <Span>[...candidates];
+    if (previewOnly || download != null) {
       final records = {for (final r in recordings) r.id: r};
       for (final file in shared) {
         final ref = file.metadata['studioVoice'];
@@ -242,7 +246,11 @@ Future<List<Map<String, Object?>>> momentVoices(
           continue;
         }
         try {
-          final source = File(await download(file));
+          if (previewOnly) {
+            coverage.add(Span(start, start + (file.bytes - 44) * 1000 ~/ 96));
+            continue;
+          }
+          final source = File(await download!(file));
           final take = await _open(source, start);
           if (take == null ||
               await source.length() != file.bytes ||
@@ -257,6 +265,17 @@ Future<List<Map<String, Object?>>> momentVoices(
           continue;
         }
       }
+    }
+    if (previewOnly) {
+      if (coverage.isEmpty) return [];
+      return [
+        for (final s in timelineSlices(ranges, coverage))
+          {
+            'path': s.source == null ? null : 'available',
+            'durationUs': s.length,
+            'offsetUs': 0,
+          },
+      ];
     }
     candidates.sort((a, b) {
       final cmp = b.length.compareTo(a.length);

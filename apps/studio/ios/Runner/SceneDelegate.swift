@@ -361,6 +361,83 @@ private final class PresentPlayback: ObservableObject {
     }
 }
 
+private struct RibbonPresent: View {
+    let size: CGFloat
+    let gold: Color
+    let opening: Bool
+    let unwrap: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @GestureState private var pull: CGFloat = 0
+    private var lift: CGFloat { reduced ? 0 : pull }
+    private var distance: CGFloat { max(36, size * 0.28) }
+
+    private var tug: some Gesture {
+        DragGesture(minimumDistance: 10, coordinateSpace: .global)
+            .updating($pull) { value, progress, _ in
+                progress = min(1, max(0, -value.translation.height / distance))
+            }
+            .onEnded { value in
+                if -value.translation.height >= distance { unwrap() }
+            }
+    }
+
+    private func spark(_ index: Int) -> some View {
+        let angle = Double(index) * .pi / 7
+        let radius = size * (opening ? (index.isMultiple(of: 2) ? 0.82 : 0.58) : 0.12)
+        return Image(systemName: "sparkle")
+            .font(.system(size: size * (index.isMultiple(of: 3) ? 0.11 : 0.065)))
+            .foregroundStyle(index.isMultiple(of: 2) ? gold : Color.white)
+            .rotationEffect(.degrees(opening ? 120 : 0))
+            .scaleEffect(opening ? 1 : 0.01)
+            .offset(x: radius * CGFloat(cos(angle)), y: radius * CGFloat(sin(angle)) * 0.65 - size * 0.12)
+            .opacity(opening ? 0 : 1)
+            .animation(.easeIn(duration: 0.42).delay(Double(index % 4) * 0.023), value: opening)
+    }
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(RadialGradient(colors: [gold.opacity(0.78), gold.opacity(0)], center: .center,
+                                     startRadius: 0, endRadius: size * 0.67))
+                .frame(width: size * 1.35, height: size * 1.35)
+                .opacity(opening ? 1 : 0.16 + Double(pull) * 0.64)
+            RoundedRectangle(cornerRadius: size * 0.055)
+                .fill(LinearGradient(colors: [Color(red: 0.92, green: 0.2, blue: 0.23), Color(red: 0.58, green: 0.035, blue: 0.10)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                .frame(width: size * 0.88, height: size * 0.63)
+                .overlay { Rectangle().fill(gold.gradient).frame(width: size * 0.135) }
+                .offset(y: size * 0.155)
+            ZStack {
+                ForEach([-1.0, 1.0], id: \.self) { side in
+                    Capsule().stroke(gold.gradient, lineWidth: size * 0.047)
+                        .frame(width: size * 0.34, height: size * 0.156)
+                        .scaleEffect(x: 1 - lift * 0.18, y: 1 + lift * 0.28)
+                        .rotationEffect(.degrees(side * (-31 - Double(lift) * 14)))
+                        .offset(x: side * size * 0.15, y: -size * 0.16)
+                }
+                RoundedRectangle(cornerRadius: size * 0.036)
+                    .fill(Color(red: 0.94, green: 0.22, blue: 0.24).gradient)
+                    .frame(width: size, height: size * 0.18)
+                    .overlay { Rectangle().fill(gold.gradient).frame(width: size * 0.135) }
+                    .shadow(color: .black.opacity(0.20), radius: 4, y: 5)
+            }
+            .rotationEffect(.degrees(opening && !reduced ? -24 : -Double(lift) * 5))
+            .offset(y: -size * (opening && !reduced ? 0.76 : 0.15 + lift * 0.18))
+            .opacity(opening ? 0 : 1)
+            if !reduced {
+                ForEach(0..<14, id: \.self) { index in
+                    spark(index)
+                }
+            }
+        }
+        .frame(width: size, height: size)
+        .shadow(color: .black.opacity(0.23), radius: 22, y: 14)
+        .contentShape(Rectangle())
+        .highPriorityGesture(tug)
+        .animation(reduced || pull > 0 ? nil : (opening ? .easeOut(duration: 0.52) : .spring(response: 0.32, dampingFraction: 0.68)), value: pull)
+        .accessibilityHidden(true)
+    }
+}
+
 private struct PresentView: View {
     let firstName: String
     @ObservedObject var playback: PresentPlayback
@@ -384,7 +461,7 @@ private struct PresentView: View {
                 backdrop
                 GeometryReader { geometry in
                     ScrollView {
-                        presentCard
+                        presentCard(size: min(270, max(124, min(geometry.size.width, geometry.size.height) * 0.32)))
                             .frame(maxWidth: 480)
                             .frame(maxWidth: .infinity, minHeight: max(0, geometry.size.height - 88))
                             .padding(.horizontal, 24)
@@ -435,10 +512,16 @@ private struct PresentView: View {
         }.ignoresSafeArea()
     }
 
-    private var presentCard: some View {
+    private func unwrap() {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.52)) {
+            playback.unwrap(animationDelay: reduceMotion ? 0 : 560_000_000)
+        }
+    }
+
+    private func presentCard(size: CGFloat) -> some View {
         VStack(spacing: 24) {
-            Text(firstName.isEmpty ? "A present for you" : "A present for \(firstName)")
-                .font(.largeTitle.weight(.semibold))
+            Text(firstName.isEmpty ? "Merry Christmas!" : "Merry Christmas, \(firstName)!")
+                .font(.system(size: min(54, size * 0.21), weight: .semibold, design: .serif))
                 .multilineTextAlignment(.center)
             if playback.phase == .failed {
                 Text("This video could not be played.")
@@ -448,21 +531,10 @@ private struct PresentView: View {
                     .tint(gold)
                     .foregroundStyle(.black)
             } else {
-                Button {
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.45)) {
-                        playback.unwrap(animationDelay: reduceMotion ? 0 : 460_000_000)
-                    }
-                } label: {
-                    VStack(spacing: 22) {
-                        Image(systemName: playback.phase == .finished ? "gift" : "gift.fill")
-                            .font(.system(size: 112, weight: .regular))
-                            .symbolRenderingMode(.palette)
-                            .foregroundStyle(gold, Color(red: 0.77, green: 0.27, blue: 0.28))
-                            .shadow(color: gold.opacity(0.25), radius: 28)
-                            .scaleEffect(playback.phase == .opening && !reduceMotion ? 1.15 : 1)
-                            .opacity(playback.phase == .opening && !reduceMotion ? 0.2 : 1)
-                            .accessibilityHidden(true)
-                        Text(playback.phase == .finished ? "Replay" : "Open present")
+                Button(action: unwrap) {
+                    VStack(spacing: 24) {
+                        RibbonPresent(size: size, gold: gold, opening: playback.phase == .opening, unwrap: unwrap)
+                        Text(playback.phase == .finished ? "Watch again" : "Pull the bow up or tap")
                             .font(.headline)
                             .padding(.vertical, 12)
                             .padding(.horizontal, 26)
@@ -474,6 +546,9 @@ private struct PresentView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(playback.phase == .opening)
+                .accessibilityLabel(playback.phase == .finished ? "Watch again" : "Unwrap your present")
+                .accessibilityHint("Plays your Christmas video")
+                .accessibilityIdentifier("gift.unwrap")
                 if playback.phase == .finished {
                     Button("Done", action: dismiss).buttonStyle(.bordered)
                 }
