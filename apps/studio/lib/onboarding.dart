@@ -5,7 +5,8 @@ import 'connections_page.dart';
 import 'workspace_controller.dart';
 
 class OnboardingPage extends StatefulWidget {
-  const OnboardingPage({super.key, required this.model});
+  const OnboardingPage({super.key, required this.model, this.preview = false});
+  final bool preview;
   final WorkspaceController model;
   @override
   State<OnboardingPage> createState() => _OnboardingPageState();
@@ -18,6 +19,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
   bool working = false;
   String? failure;
   bool forward = true;
+  bool? previewUploads;
 
   void move(int delta) {
     final next = step.index + delta;
@@ -96,15 +98,24 @@ class _OnboardingPageState extends State<OnboardingPage> {
         'Your videos stay on this device. You can choose a shared folder later in Settings.',
       ),
     };
-    final more = last && !channel && (connected || canLink);
+    final more = !widget.preview && last && !channel && (connected || canLink);
     final action = !last
         ? 'Next'
+        : widget.preview
+        ? 'Done'
         : channel || !more
         ? 'Open Studio'
         : connected
         ? 'Choose private channel'
         : 'Sign in with Telegram';
-    void finish() => m.completeOnboarding();
+    void finish() {
+      if (widget.preview) {
+        Navigator.of(context).pop();
+        return;
+      }
+      m.completeOnboarding();
+    }
+
     void primary() {
       if (!last) return move(1);
       if (!more) return finish();
@@ -201,8 +212,10 @@ class _OnboardingPageState extends State<OnboardingPage> {
                     SwitchListTile.adaptive(
                       title: const Text('Upload automatically'),
                       subtitle: Text(m.workspace!.name),
-                      value: m.workspace!.autoShare,
-                      onChanged: working
+                      value: previewUploads ?? m.workspace!.autoShare,
+                      onChanged: widget.preview
+                          ? (value) => setState(() => previewUploads = value)
+                          : working
                           ? null
                           : (value) => run(
                               () => m.saveWorkspace(
@@ -243,19 +256,27 @@ class _OnboardingPageState extends State<OnboardingPage> {
                           children: [
                             SizedBox(
                               height: compact ? 58 : 80,
-                              child: Align(
-                                alignment: Alignment.centerLeft,
-                                child: welcome
-                                    ? null
-                                    : IconButton(
-                                        tooltip: 'Back',
-                                        icon: const Icon(
-                                          Icons.arrow_back_ios_new_rounded,
-                                        ),
-                                        onPressed: working
-                                            ? null
-                                            : () => move(-1),
+                              child: Row(
+                                children: [
+                                  if (!welcome)
+                                    IconButton(
+                                      tooltip: 'Back',
+                                      icon: const Icon(
+                                        Icons.arrow_back_ios_new_rounded,
                                       ),
+                                      onPressed: working
+                                          ? null
+                                          : () => move(-1),
+                                    ),
+                                  if (widget.preview) ...[
+                                    const Spacer(),
+                                    IconButton(
+                                      tooltip: 'Close preview',
+                                      onPressed: finish,
+                                      icon: const Icon(Icons.close_rounded),
+                                    ),
+                                  ],
+                                ],
                               ),
                             ),
                             Expanded(

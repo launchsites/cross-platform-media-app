@@ -2669,7 +2669,21 @@ class _WorkspaceShellState extends State<WorkspaceShell>
                 _SettingsPage.stream,
               ),
             ]),
-            if (gifts.isNotEmpty) group(gifts),
+            group([
+              item(
+                Icons.auto_stories_rounded,
+                const Color(0xff086edc),
+                null,
+                name: 'Preview onboarding',
+                action: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    fullscreenDialog: true,
+                    builder: (_) => OnboardingPage(model: m, preview: true),
+                  ),
+                ),
+              ),
+              ...gifts,
+            ]),
             group([
               item(
                 Icons.videocam_rounded,

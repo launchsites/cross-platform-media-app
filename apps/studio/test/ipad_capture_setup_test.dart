@@ -180,6 +180,21 @@ void main() {
             matching: find.byType(Scrollable),
           )
           .first;
+      final before = model.workspace;
+      await tap(find.text('Preview onboarding'));
+      expect(find.text('Welcome to Studio'), findsOneWidget);
+      await tap(find.byTooltip('Close preview'));
+      await tap(find.text('Preview onboarding'));
+      await tester.tap(find.text('Next'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 450));
+      for (var i = 0; i < 4; i++) {
+        await tap(find.text('Next'));
+      }
+      await tap(find.text('Done'));
+      expect(find.text('Preview onboarding'), findsOneWidget);
+      expect(model.workspace, same(before));
+      expect(model.onboardingRequired, isFalse);
       await tap(find.text('Uploads and sharing'));
       final wait = find.text('Wait until I stop recording');
       await tester.scrollUntilVisible(
