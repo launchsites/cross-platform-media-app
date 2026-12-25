@@ -273,3 +273,6 @@ The pinned [Windows Directory.createTemp implementation](https://github.com/dart
 The clean Windows install job uses [actions/download-artifact v7.0.0](https://github.com/actions/download-artifact/tree/37930b1c2abaa49bbe596cd826c3c89aef350131) pinned to its reviewed commit. It consumes the unsigned, unconfigured setup from the same workflow run on a fresh runner.
 
 Setup diagnostics use the [Inno Setup ExecAndLogOutput signature](https://jrsoftware.org/ishelp/topic_isxfunc_execandlogoutput.htm) with a synchronous wait for media provisioning and package activation. The clean-runner job uses only unconfigured packages.
+
+### Windows private bootstrap
+[GitHub release asset links](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases) provide the fixed latest/download path. Bind the artifact to a local RSA-3072 public key with [RSA.VerifyData](https://learn.microsoft.com/en-us/dotnet/api/system.security.cryptography.rsa.verifydata) and SHA-256 PKCS#1 signatures. Publisher test tooling uses the OpenSSL CLI. The NSIS 3.13 launcher and private setup are separate from the pinned Inno distribution.

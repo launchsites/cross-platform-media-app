@@ -10,6 +10,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  windows-update:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Verify updates using the built-in Windows PowerShell host
+        shell: powershell
+        run: ./packaging/windows/test-online-update.ps1
+      - name: Test release signing with disposable keys
+        shell: bash
+        run: python scripts/test_sign_windows_update.py
+
   shared-tests:
     # Linux is a shared-code/media test host, not an application release target.
     runs-on: ubuntu-24.04

@@ -133,3 +133,28 @@ On a disposable Windows x64 build host with the pinned Flutter SDK, Git, Python 
 ```
 
 Use a fresh folder outside the checkout. The script downloads the pinned FFmpeg archive for qualification and installs the verified Inno Setup 7.1.1 compiler into the work folder. Supply `-InnoCompiler` and `-ExternalMediaArchive` to reuse reviewed local inputs. The unsigned EXE in `installer` is for private testing. It requires internet access on first setup. A hosted rehearsal has no accounts configured. For local Telegram testing only, add `-AccountConfiguration` and `-TdlibDirectory` together using the private registration file outside the checkout and the verified Windows payload. Keep both the private input and that configured build out of CI.
+
+## Private Windows setup with GitHub updates
+
+The NSIS bootstrap checks a separate detached release signature. The initial private installer is still an unsigned Windows development installer. Never publish that installer. Older installers and the Inno setup do not acquire this bootstrap automatically.
+
+On a trusted packaging Mac with Python 3.11+, OpenSSL and NSIS 3.13, prepare a private qualified payload with TDLib, application registration, voice libraries and final file hashes. Keep the release key outside the repository and back it up securely. Generate it once per distribution.
+
+```sh
+umask 077
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$PRIVATE/release.pem"
+openssl rsa -in "$PRIVATE/release.pem" -noout -modulus | cut -d= -f2 | xxd -r -p | openssl base64 -A > "$PRIVATE/public.modulus"
+python3 scripts/build-private-windows-setup.py "$PAYLOAD" "$PRIVATE/public.modulus" "$PRIVATE/setup"
+```
+
+For each update, build a newer four-part version with the same registration. Inspect the release tree and licence requirements before signing. Use a fresh output folder.
+
+```sh
+python3 scripts/sign-windows-update.py "$PAYLOAD" "$PRIVATE/release.pem" "$PUBLIC_OUTPUT"
+```
+
+Attach studio-windows.json and the versioned ZIP from the output directory to a draft GitHub Release on launchsites/cross-platform-media-app. Include required corresponding source and notices. Verify the assets before publishing as latest stable. Studio checks this repository at launch and from the Start menu. A push alone does not distribute an update. The manifest pins the registration bytes but the ZIP omits the file. A changed registration or lost signing key requires a new private setup. Never publish the private setup, account files, user data or keys.
+
+The launcher opens the installed version on a declined or failed check. Accepted updates require Studio and OBS to be closed. The installed bootstrap verifies the RSA signature, archive size and digest, restores the local registration, checks the release tree and database compatibility, then uses update-apply.ps1 under the lifecycle mutex. The prior version remains available via the existing manual rollback procedure. Bootstrap changes require a new setup. Keep user data in the original account and support directories.
+
+Run scripts/test_sign_windows_update.py and packaging/windows/test-online-update.ps1 for isolated fixtures. A signed test feed and synthetic release tree do not establish a successful live public upgrade.

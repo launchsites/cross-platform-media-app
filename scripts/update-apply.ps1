@@ -6,6 +6,7 @@ param(
   [string]$DataRoot = (Join-Path $env:LOCALAPPDATA 'MediaWorkspace\Capture'),
   [string]$ExpectedThumbprint,
   [switch]$AllowUnsignedDevelopment,
+  [string]$RequiredCurrentVersion,
   [switch]$AlreadyInstalled
 )
 $ErrorActionPreference = 'Stop'
@@ -26,6 +27,15 @@ Assert-NoReparsePath $root
 $lock = [IO.File]::Open((Join-Path $root 'maintenance.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
 try {
   Assert-DesktopQuiescent
+  if ($RequiredCurrentVersion) {
+    Assert-ReleaseVersion $RequiredCurrentVersion
+    $pointer = Join-Path $root 'current.version'
+    Assert-NoReparsePath $pointer
+    if ([IO.File]::ReadAllText($pointer).Trim() -cne $RequiredCurrentVersion -or
+        [version]$manifest.Version -le [version]$RequiredCurrentVersion) {
+      throw 'The installed version changed during the update.'
+    }
+  }
   $destination = Join-Path (Join-Path $root 'versions') $manifest.Version
   if ($AlreadyInstalled) {
     if ($source -ne [IO.Path]::GetFullPath($destination)) { throw 'Installer payload directory mismatch.' }
