@@ -65,6 +65,51 @@ Future<void> generate(File file) async {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   test(
+    'Apple recovery resolves both var aliases before and after relocation',
+    () async {
+      final root = await Directory(
+        '/private/var/tmp',
+      ).createTemp('studio-alias-');
+      try {
+        final parent = p.join(root.path, 'Containers', 'Data', 'Application');
+        final current = Directory(p.join(parent, bId));
+        await support(current).create(recursive: true);
+        await docs(current).create(recursive: true);
+        final f = File(
+          p.join(support(current).path, 'Capture', rId, 'Part004.mp4'),
+        );
+        await f.parent.create(recursive: true);
+        await f.writeAsString('validated');
+        for (final physical in [true, false]) {
+          final c = physical ? current : Directory(current.path.substring(8));
+          final resolver = ManagedSandboxPaths(
+            support: support(c),
+            documents: docs(c),
+          );
+          final input = physical ? f.path.substring(8) : f.path;
+          final expected = physical ? f.path : f.path.substring(8);
+          for (final path in [input, input.replaceFirst(bId, aId)]) {
+            expect(resolver.resolve(path), expected);
+            expect(resolver.forIO(path), expected);
+          }
+          expect(
+            () => resolver.forIO(input.replaceFirst('/Capture/', '/Secrets/')),
+            throwsA(isA<FileSystemException>()),
+          );
+          final link = Link(p.join(f.parent.path, 'linked-$physical'));
+          await link.create(f.path);
+          expect(
+            () => resolver.forIO(p.join(p.dirname(input), 'linked-$physical')),
+            throwsA(isA<FileSystemException>()),
+          );
+        }
+      } finally {
+        await root.delete(recursive: true);
+      }
+    },
+    skip: !Platform.isMacOS,
+  );
+  test(
     'managed relocation refuses foreign, malformed, existing and linked paths',
     () async {
       final root = await Directory.systemTemp.createTemp(

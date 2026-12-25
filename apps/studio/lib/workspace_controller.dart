@@ -862,7 +862,11 @@ class WorkspaceController extends ChangeNotifier {
           );
       connections!.addListener(_connectionsChanged);
       _buildQueue();
-      if (restoredOwner && owner.autoShare) await _retryRestoredSegments(owner);
+      if (owner.autoShare &&
+          owner.storageProviderId == 'telegram' &&
+          (restoredOwner || _managedSandboxPaths != null)) {
+        await _retryRestoredSegments(owner, restoredOwner: restoredOwner);
+      }
       await _bindEngine(_createEngine());
       if (_shuttingDown) return;
       // Never classify a surviving OBS output as interrupted before querying it.
@@ -1454,9 +1458,12 @@ class WorkspaceController extends ChangeNotifier {
     }
   }
 
-  // On the one-time return to the original channel, only retry a failed
+  // After restoring a channel or repairing a sandbox path, retry a failed
   // file read if the local recording still matches the queued upload.
-  Future<void> _retryRestoredSegments(WorkspaceRecord owner) async {
+  Future<void> _retryRestoredSegments(
+    WorkspaceRecord owner, {
+    required bool restoredOwner,
+  }) async {
     for (final job in jobs) {
       if (_shuttingDown ||
           transferDatabase!.pendingCount >= maximumPendingTransfers) {
@@ -1470,6 +1477,12 @@ class WorkspaceController extends ChangeNotifier {
               'The file or sharing drive is unavailable. Check the drive and available space.' ||
           segment is! Map ||
           segment['recordingId'] is! String) {
+        continue;
+      }
+      final marker = 'repairedUploadPath.${job.id}';
+      if (!restoredOwner &&
+          (job.storedLocalPath == job.localPath ||
+              database!.readSetting(marker) == true)) {
         continue;
       }
       final id = segment['recordingId'] as String;
@@ -1488,6 +1501,7 @@ class WorkspaceController extends ChangeNotifier {
             !_shuttingDown &&
             transferDatabase!.get(job.id)?.status == TransferStatus.failed) {
           transfers!.resume(job.id);
+          database!.writeSetting(marker, true);
         }
       } on FileSystemException {
         // Leave unavailable originals in Transfers for a manual retry.

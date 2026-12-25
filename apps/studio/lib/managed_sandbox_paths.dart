@@ -63,11 +63,47 @@ final class ManagedSandboxPaths {
     return null;
   }
 
+  // Foundation may return the physical /private/var spelling during
+  // recovery while path_provider uses /var. Map only the known Apple
+  // alias and only for managed paths under the same container parent.
+  String _appleAlias(String path) {
+    if (!Platform.isIOS && !Platform.isMacOS) return path;
+    final parsed = _container(path);
+    if (parsed == null || p.dirname(parsed.$1) == _parent) return path;
+    String logical(String value) => value.startsWith('/private/var/')
+        ? value.substring('/private'.length)
+        : value;
+    if (logical(p.dirname(parsed.$1)) != logical(_parent) ||
+        _target(parsed.$2) == null) {
+      return path;
+    }
+    try {
+      final alternate = _root.startsWith('/private/var/')
+          ? logical(_root)
+          : '/private$_root';
+      if (Directory(alternate).resolveSymbolicLinksSync() !=
+          Directory(_root).resolveSymbolicLinksSync()) {
+        return path;
+      }
+      final candidate = p.join(_parent, p.basename(parsed.$1), parsed.$2);
+      if (p.basename(parsed.$1) == p.basename(_root)) {
+        _check(candidate);
+      } else if (FileSystemEntity.typeSync(candidate, followLinks: false) !=
+          FileSystemEntityType.notFound) {
+        return path;
+      }
+      return candidate;
+    } on FileSystemException {
+      return path;
+    }
+  }
+
   /// Unknown/external paths stay untouched: no foreign path is granted managed
   /// ownership. Existing provider/media validators retain their normal policy.
   /// A recognized moved managed path is refused if its current subtree links or
   /// is not an ordinary local file/directory. Missing output tails are allowed.
-  String resolve(String path) {
+  String resolve(String original) {
+    final path = _appleAlias(original);
     final parsed = _container(path);
     if (parsed == null ||
         p.dirname(parsed.$1) != _parent ||
@@ -107,7 +143,8 @@ final class ManagedSandboxPaths {
   }
 
   /// Used inside existing per-item I/O error handling, never while listing rows.
-  String forIO(String path) {
+  String forIO(String original) {
+    final path = _appleAlias(original);
     final parsed = _container(path);
     if (parsed == null || p.dirname(parsed.$1) != _parent) {
       throw FileSystemException(
