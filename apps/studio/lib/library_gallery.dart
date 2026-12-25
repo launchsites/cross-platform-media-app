@@ -197,20 +197,27 @@ class _GalleryCard extends StatelessWidget {
   final VoidCallback? onActivate;
 
   static const _creatorColors = [
-    Color(0xff7962aa),
-    Color(0xff457b9a),
-    Color(0xff3c8578),
-    Color(0xffaa596e),
-    Color(0xff9b7340),
-    Color(0xff5e68b1),
+    Color(0xff7951bc),
+    Color(0xff157c99),
+    Color(0xff268157),
+    Color(0xffbb4164),
+    Color(0xffa26314),
+    Color(0xff565ac1),
+    Color(0xff007f76),
+    Color(0xffac4598),
+    Color(0xff3070be),
+    Color(0xff607e1c),
+    Color(0xffba5528),
+    Color(0xff874cc0),
   ];
 
   Color get _creatorColor {
+    // Stable between app launches and devices, including older name-only imports.
     var index = 0;
-    for (final codeUnit in creatorKey.codeUnits) {
-      index = (index * 31 + codeUnit) % _creatorColors.length;
+    for (final codeUnit in creatorKey.trim().toLowerCase().codeUnits) {
+      index = (index * 31 + codeUnit) % 2147483647;
     }
-    return _creatorColors[index];
+    return _creatorColors[index % _creatorColors.length];
   }
 
   @override
@@ -222,14 +229,17 @@ class _GalleryCard extends StatelessWidget {
     );
     final dark = theme.brightness == Brightness.dark;
     final creatorColor = dark
-        ? Color.lerp(_creatorColor, Colors.white, .32)!
+        ? Color.lerp(_creatorColor, Colors.white, .40)!
         : _creatorColor;
-    final titleColor = selected && dark ? scheme.primary : scheme.onSurface;
+    final titleColor = selected && dark && !MediaQuery.highContrastOf(context)
+        ? creatorColor
+        : scheme.onSurface;
     final ipad = theme.platform == TargetPlatform.iOS;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _GalleryHighlight(
+          color: creatorColor,
           selected: selected,
           child: AspectRatio(
             aspectRatio: 16 / 9,
@@ -477,7 +487,12 @@ class _GalleryCard extends StatelessWidget {
 }
 
 class _GalleryHighlight extends StatefulWidget {
-  const _GalleryHighlight({required this.selected, required this.child});
+  const _GalleryHighlight({
+    required this.selected,
+    required this.child,
+    required this.color,
+  });
+  final Color color;
   final bool selected;
   final Widget child;
   @override
@@ -550,6 +565,7 @@ class _GalleryHighlightState extends State<_GalleryHighlight>
                   key: const ValueKey('gallery-focus-ring'),
                   painter: _FlowingBorder(
                     _phase,
+                    widget.color,
                     MediaQuery.highContrastOf(context)
                         ? Theme.of(context).colorScheme.primary
                         : null,
@@ -565,8 +581,9 @@ class _GalleryHighlightState extends State<_GalleryHighlight>
 
 /// Only the ring repaints. The thumbnail and text stay in their own layer.
 class _FlowingBorder extends CustomPainter {
-  _FlowingBorder(this.phase, this.solid) : super(repaint: phase);
+  _FlowingBorder(this.phase, this.color, this.solid) : super(repaint: phase);
   final Animation<double> phase;
+  final Color color;
   final Color? solid;
 
   @override
@@ -584,7 +601,13 @@ class _FlowingBorder extends CustomPainter {
     } else {
       // Keep a strong, steady silhouette. Two soft highlights travel at
       // constant speed around the perimeter, including the short edges.
-      stroke.color = const Color(0xff007aff);
+      stroke.color = color;
+      final hue = HSLColor.fromColor(color);
+      final glow = hue
+          .withHue((hue.hue + 20) % 360)
+          .withSaturation(.86)
+          .withLightness(.69)
+          .toColor();
       canvas.drawRRect(outline, stroke);
       final contour = (Path()..addRRect(outline)).computeMetrics().first;
       for (final offset in [0.0, .5]) {
@@ -592,7 +615,11 @@ class _FlowingBorder extends CustomPainter {
         stroke.shader = ui.Gradient.radial(
           contour.getTangentForOffset(center)!.position,
           bounds.shortestSide * .88,
-          const [Color(0xff69ffe1), Color(0xff00dbea), Color(0x0000dbea)],
+          [
+            Color.lerp(glow, Colors.white, .57)!,
+            glow,
+            glow.withValues(alpha: 0),
+          ],
           const [0, .38, 1],
         );
         canvas.drawRRect(outline, stroke);
@@ -604,7 +631,9 @@ class _FlowingBorder extends CustomPainter {
 
   @override
   bool shouldRepaint(_FlowingBorder oldDelegate) =>
-      oldDelegate.solid != solid || oldDelegate.phase != phase;
+      oldDelegate.color != color ||
+      oldDelegate.solid != solid ||
+      oldDelegate.phase != phase;
 }
 
 // Keep the viewport edge-to-edge. Scaffold supplies the actual height of the
