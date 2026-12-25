@@ -484,7 +484,7 @@ extension _MomentsUI on _WorkspaceShellState {
                     if (path != null && mounted) await _sendExport(path);
                   }),
           ),
-        if (!_showMoments)
+        if (!_showMoments || _ipadGalleryHeader)
           TextButton.icon(
             icon: const Icon(Icons.add_link),
             label: const Text('Import stream'),
@@ -650,7 +650,7 @@ extension _MomentsUI on _WorkspaceShellState {
     }
     return Column(
       children: [
-        _galleryTabs(),
+        if (!_ipadGalleryHeader) _galleryTabs(),
         if (clips.isEmpty)
           const Expanded(
             child: Center(

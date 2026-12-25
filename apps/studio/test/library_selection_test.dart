@@ -98,6 +98,20 @@ void main() {
         expect(find.text('Ready'), findsNothing);
         final rings = find.byKey(const ValueKey('gallery-focus-ring'));
         expect(rings, findsNothing);
+        final initialTop = tester
+            .getTopLeft(find.text('Gameplay other-day'))
+            .dy;
+        if (ipad) {
+          final headerY = tester.getCenter(find.text('Transfers')).dy;
+          expect(
+            tester.getCenter(find.text('Recordings')).dy,
+            closeTo(headerY, 4),
+          );
+          expect(
+            tester.getCenter(find.text('Import stream')).dy,
+            closeTo(headerY, 4),
+          );
+        }
         await tester.tap(newerDayRecording);
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
@@ -106,6 +120,19 @@ void main() {
           findsOneWidget,
         );
         expect(rings, findsOneWidget);
+        if (ipad) {
+          expect(
+            tester.getTopLeft(find.text('Gameplay other-day')).dy,
+            closeTo(initialTop, 0.5),
+          );
+          expect(
+            tester.getCenter(find.text('Clear selection')).dy,
+            closeTo(
+              tester.getCenter(find.byTooltip('Refresh shared library')).dy,
+              3,
+            ),
+          );
+        }
         expect(
           tester.getBottomLeft(rings).dy,
           lessThan(tester.getTopLeft(find.text('Gameplay other-day')).dy),

@@ -572,6 +572,11 @@ class _WorkspaceShellState extends State<WorkspaceShell>
     },
   );
 
+  bool get _ipadGalleryHeader =>
+      _usesIpadLayout &&
+      MediaQuery.sizeOf(context).width >= 760 &&
+      MediaQuery.textScalerOf(context).scale(14) <= 17;
+
   Widget _header(bool wide) {
     final ipad = _usesIpadLayout;
     final theme = Theme.of(context);
@@ -602,6 +607,10 @@ class _WorkspaceShellState extends State<WorkspaceShell>
           if (season != null && page == 3) ...[
             season,
             const SizedBox(width: 12),
+          ],
+          if (page == 1 && _ipadGalleryHeader) ...[
+            _galleryTabs(),
+            const SizedBox(width: 8),
           ],
           if (page == 1)
             TextButton.icon(
@@ -1325,9 +1334,37 @@ class _WorkspaceShellState extends State<WorkspaceShell>
       ...clipsByDay.keys,
     }.toList()..sort((a, b) => b.compareTo(a));
     final empty = dates.isEmpty && sharedDocs.isEmpty;
+    final selecting = selected.isNotEmpty || selectedClips.isNotEmpty;
+    final selectionActions = Wrap(
+      alignment: WrapAlignment.center,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 12,
+      runSpacing: 4,
+      children: [
+        FilledButton.icon(
+          onPressed: exporting ? null : () => run(_exportSelection),
+          icon: Icon(
+            _usesIpadLayout
+                ? Icons.download_rounded
+                : Icons.movie_creation_outlined,
+          ),
+          label: Text(
+            exporting
+                ? 'Preparing…'
+                : _usesIpadLayout
+                ? 'Download ($_selectedVideoCount)'
+                : 'Prepare $_selectedVideoCount for editing',
+          ),
+        ),
+        TextButton(
+          onPressed: exporting ? null : () => setState(_clearSelection),
+          child: const Text('Clear selection'),
+        ),
+      ],
+    );
     return Column(
       children: [
-        _galleryTabs(),
+        if (!_ipadGalleryHeader) _galleryTabs(),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
           child: LayoutBuilder(
@@ -1402,12 +1439,35 @@ class _WorkspaceShellState extends State<WorkspaceShell>
                   ],
                 );
               }
-              return Row(
-                children: [
-                  Expanded(child: search),
-                  const SizedBox(width: 12),
-                  actions,
-                ],
+              final inline = _usesIpadLayout && selecting;
+              final compact =
+                  constraints.maxWidth < 660 ||
+                  MediaQuery.textScalerOf(context).scale(14) > 18;
+              return ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 56),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Stack(
+                        alignment: Alignment.centerLeft,
+                        children: [
+                          Visibility(
+                            visible: !(inline && compact),
+                            maintainState: true,
+                            child: search,
+                          ),
+                          if (inline && compact) selectionActions,
+                        ],
+                      ),
+                    ),
+                    if (inline && !compact) ...[
+                      const SizedBox(width: 16),
+                      selectionActions,
+                    ],
+                    const SizedBox(width: 12),
+                    actions,
+                  ],
+                ),
               );
             },
           ),
@@ -1418,36 +1478,10 @@ class _WorkspaceShellState extends State<WorkspaceShell>
             child: Text(m.sharedLibraryStatus),
           ),
         if (m.indexing && !empty) const _GalleryLoading(refreshing: true),
-        if (selected.isNotEmpty || selectedClips.isNotEmpty)
+        if (!_usesIpadLayout && selecting)
           Padding(
             padding: const EdgeInsets.fromLTRB(24, 4, 24, 8),
-            child: Wrap(
-              alignment: WrapAlignment.center,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: 12,
-              runSpacing: 4,
-              children: [
-                FilledButton.icon(
-                  onPressed: exporting ? null : () => run(_exportSelection),
-                  icon: Icon(
-                    _usesIpadLayout
-                        ? Icons.download_rounded
-                        : Icons.movie_creation_outlined,
-                  ),
-                  label: Text(
-                    exporting
-                        ? 'Preparing…'
-                        : _usesIpadLayout
-                        ? 'Download ($_selectedVideoCount)'
-                        : 'Prepare $_selectedVideoCount for editing',
-                  ),
-                ),
-                TextButton(
-                  onPressed: exporting ? null : () => setState(_clearSelection),
-                  child: const Text('Clear selection'),
-                ),
-              ],
-            ),
+            child: selectionActions,
           ),
         Expanded(
           child: empty && m.indexing
