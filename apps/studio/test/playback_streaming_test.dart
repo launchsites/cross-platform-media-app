@@ -14,6 +14,45 @@ const _parts = [
 
 void main() {
   testWidgets(
+    'transport controls stay centred across the hour and stacked skips',
+    (tester) async {
+      final video = _Fake(Uri.parse(_parts.first.path), null);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PlaybackPage(
+            title: 'Recording',
+            parts: [PlaybackPart(_parts.first.path, const Duration(hours: 2))],
+            controllerFactory: (_) => video,
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      final middle = tester.getCenter(find.byType(Scaffold)).dx;
+      List<double> positions() => [
+        for (final label in ['Back 10 seconds', 'Pause', 'Forward 10 seconds'])
+          tester.getCenter(find.byTooltip(label)).dx,
+      ];
+      final initial = positions();
+      expect(initial[1], middle);
+      final slider = tester.widget<Slider>(find.byType(Slider));
+      slider.onChangeStart!(0);
+      for (final time in [3601000.0, 3599000.0, 3000000.0]) {
+        slider.onChanged!(time);
+        await tester.pump();
+        expect(positions(), initial);
+      }
+      slider.onChangeEnd!(3000000);
+      await tester.pump();
+      await tester.pump();
+      await tester.tap(find.byTooltip('Back 10 seconds'));
+      await tester.pump();
+      expect(positions(), initial);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
     'holding without moving cancels and sliding up restores the whole timeline',
     (tester) async {
       final players = <_Fake>[];

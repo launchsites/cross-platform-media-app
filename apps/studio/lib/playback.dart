@@ -1065,11 +1065,14 @@ class _PlaybackPageState extends State<PlaybackPage>
                       }
                       return Row(
                         children: [
-                          Text(timeLabel),
-                          const Spacer(),
+                          Expanded(child: Text(timeLabel)),
                           ...controls,
-                          const Spacer(),
-                          Text(_time(_length)),
+                          Expanded(
+                            child: Text(
+                              _time(_length),
+                              textAlign: TextAlign.end,
+                            ),
+                          ),
                         ],
                       );
                     },
