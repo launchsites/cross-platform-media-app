@@ -13,7 +13,7 @@ Section
   auto:
     StrCpy $0 ""
   check:
-    ExecWait '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -STA -WindowStyle Hidden -File "$EXEDIR\maintenance\check-update.ps1" $0' $1
+    ExecWait '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -STA -WindowStyle Hidden -File "$EXEDIR\maintenance\check-update.ps1" $0' $1
     StrCmp $0 "-Manual" 0 launch
     StrCmp $1 "10" launch done
   launch:
