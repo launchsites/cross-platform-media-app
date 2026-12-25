@@ -128,6 +128,23 @@ void main() {
             .where((checkbox) => checkbox.value == true);
         expect(selected, hasLength(2));
         expect(rings, findsNWidgets(2));
+        await tester.drag(
+          find.byType(CustomScrollView).last,
+          const Offset(0, 750),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.tap(newerDayRecording);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(find.text('Unselect day'), findsNWidgets(2));
+        await tester.tap(find.text('Unselect day').first);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(find.text('Select day'), findsOneWidget);
+        expect(find.text('Unselect day'), findsOneWidget);
+        expect(tester.widget<Checkbox>(newerDayRecording).value, isFalse);
+        expect(rings, findsNWidgets(2));
         await tester.tap(
           find.text(ipad ? 'Download (2)' : 'Prepare 2 for editing'),
         );
@@ -217,6 +234,11 @@ void main() {
         await model.addMoment(Span(start, start + 30000000));
         await tester.tap(find.text('Clips'));
         await tester.pumpAndSettle();
+        await tester.tap(find.text('Select day'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Unselect day'));
+        await tester.pumpAndSettle();
+        expect(find.text('Prepare for editing (1)'), findsNothing);
         await tester.tap(find.text('Select day'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Prepare for editing (1)'));

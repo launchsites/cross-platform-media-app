@@ -1,3 +1,4 @@
+import 'playback_scrubber.dart';
 import 'playback_trace.dart';
 import 'dart:async';
 import 'dart:typed_data';
@@ -410,10 +411,8 @@ class _PlaybackPageState extends State<PlaybackPage>
   Widget _scrubView(Duration at) {
     final key = _frameKey(at);
     final path = _frames[key];
-    final fallback =
-        widget.previewForPart?.call(key.$1) ??
-        widget.cover ??
-        const SizedBox.shrink();
+    final fallback = widget.previewForPart?.call(key.$1) ?? widget.cover;
+    if (path == null && fallback == null) return const SizedBox.shrink();
     return ColoredBox(
       color: Colors.black,
       child: Center(
@@ -422,11 +421,12 @@ class _PlaybackPageState extends State<PlaybackPage>
           children: [
             Flexible(
               child: path == null
-                  ? fallback
+                  ? fallback!
                   : Image.file(
                       File(path),
                       fit: BoxFit.contain,
-                      errorBuilder: (_, _, _) => fallback,
+                      errorBuilder: (_, _, _) =>
+                          fallback ?? const SizedBox.shrink(),
                     ),
             ),
             Text(
@@ -679,7 +679,57 @@ class _PlaybackPageState extends State<PlaybackPage>
     setState(() {});
   }
 
+  Timer? _skipTimer;
+  Duration? _skipTarget, _skipOrigin, _inFlight;
+  bool _skipReady = false;
+
+  void _clearSkips() {
+    _skipTimer?.cancel();
+    _skipTarget = _skipOrigin = null;
+    _skipReady = false;
+  }
+
+  void _skip(int seconds, Duration position) {
+    _skipOrigin ??= _inFlight ?? position;
+    _skipTimer?.cancel();
+    setState(() {
+      _skipReady = false;
+      _skipTarget = _clamp(
+        (_skipTarget ?? _skipOrigin!) + Duration(seconds: seconds),
+      );
+    });
+    _skipTimer = Timer(const Duration(milliseconds: 320), () {
+      _skipReady = true;
+      _flushSkips();
+    });
+  }
+
+  void _flushSkips() {
+    if (!mounted || !_skipReady || _inFlight != null || changing) return;
+    final target = _skipTarget;
+    final origin = _skipOrigin;
+    setState(_clearSkips);
+    if (error == null && target != null && target != origin) {
+      unawaited(_seek(target));
+    }
+  }
+
   Future<void> _seek(Duration position) async {
+    if (changing || controller == null || error != null) return;
+    _clearSkips();
+    final target = _clamp(position);
+    setState(() => _inFlight = target);
+    try {
+      await _seekNow(target);
+    } finally {
+      if (mounted && identical(_inFlight, target)) {
+        setState(() => _inFlight = null);
+        _flushSkips();
+      }
+    }
+  }
+
+  Future<void> _seekNow(Duration position) async {
     if (changing || controller == null || error != null) return;
     _stopBoost();
     final (next, offset) = timeline.locate(_clamp(position));
@@ -762,6 +812,7 @@ class _PlaybackPageState extends State<PlaybackPage>
     WidgetsBinding.instance.removeObserver(this);
     _voices?.dispose();
     generation++;
+    _clearSkips();
     _previewTimer?.cancel();
     _warm?.discard();
     controller?.removeListener(_changed);
@@ -775,11 +826,24 @@ class _PlaybackPageState extends State<PlaybackPage>
     final player = controller;
     final position = _clamp(
       _drag ??
+          _skipTarget ??
+          _inFlight ??
           (player == null
               ? _opening ?? Duration.zero
               : timeline.starts[index] + player.value.position),
     );
     final voices = _voices;
+    final canSkip =
+        error == null &&
+        !_dragging &&
+        (_inFlight != null || (!changing && player != null));
+    final delta =
+        (_skipTarget ?? Duration.zero) - (_skipOrigin ?? Duration.zero);
+    final timeLabel =
+        _time(position - _from) +
+        (_skipTarget == null
+            ? ''
+            : '  ${delta.isNegative ? "" : "+"}${delta.inSeconds}s');
     final available = voices != null && voices.windows.isNotEmpty;
     return Scaffold(
       appBar: AppBar(
@@ -897,13 +961,22 @@ class _PlaybackPageState extends State<PlaybackPage>
                         ),
                       ),
                   ],
-                  Slider(
+                  PlaybackScrubber(
+                    onCancel: () {
+                      _previewTimer?.cancel();
+                      setState(() {
+                        _dragging = false;
+                        _drag = null;
+                      });
+                      _syncVoice();
+                    },
                     value: position.inMicroseconds / 1000,
                     min: _from.inMicroseconds / 1000,
                     max: _until.inMicroseconds / 1000,
                     label: _time(position - _from),
                     onChangeStart: (_) {
                       _stopBoost();
+                      _clearSkips();
                       _dragging = true;
                       _syncVoice();
                     },
@@ -933,7 +1006,7 @@ class _PlaybackPageState extends State<PlaybackPage>
                   LayoutBuilder(
                     builder: (context, constraints) {
                       final times = <Widget>[
-                        Flexible(child: Text(_time(position - _from))),
+                        Flexible(child: Text(timeLabel)),
                         const Spacer(),
                         Flexible(
                           child: Text(_time(_length), textAlign: TextAlign.end),
@@ -942,11 +1015,9 @@ class _PlaybackPageState extends State<PlaybackPage>
                       final controls = <Widget>[
                         IconButton(
                           tooltip: 'Back 10 seconds',
-                          onPressed: changing || player == null || error != null
-                              ? null
-                              : () => _seek(
-                                  position - const Duration(seconds: 10),
-                                ),
+                          onPressed: canSkip
+                              ? () => _skip(-10, position)
+                              : null,
                           icon: const Icon(Icons.replay_10),
                         ),
                         IconButton(
@@ -976,11 +1047,7 @@ class _PlaybackPageState extends State<PlaybackPage>
                         ),
                         IconButton(
                           tooltip: 'Forward 10 seconds',
-                          onPressed: changing || player == null || error != null
-                              ? null
-                              : () => _seek(
-                                  position + const Duration(seconds: 10),
-                                ),
+                          onPressed: canSkip ? () => _skip(10, position) : null,
                           icon: const Icon(Icons.forward_10),
                         ),
                       ];
@@ -998,7 +1065,7 @@ class _PlaybackPageState extends State<PlaybackPage>
                       }
                       return Row(
                         children: [
-                          Text(_time(position - _from)),
+                          Text(timeLabel),
                           const Spacer(),
                           ...controls,
                           const Spacer(),

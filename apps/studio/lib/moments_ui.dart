@@ -689,7 +689,7 @@ extension _MomentsUI on _WorkspaceShellState {
                       }),
                       child: Text(
                         day.value.every((c) => _chosenMoments.contains(c.id))
-                            ? 'Clear day'
+                            ? 'Unselect day'
                             : 'Select day',
                       ),
                     ),

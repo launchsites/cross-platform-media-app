@@ -14,6 +14,113 @@ const _parts = [
 
 void main() {
   testWidgets(
+    'holding without moving cancels and sliding up restores the whole timeline',
+    (tester) async {
+      final players = <_Fake>[];
+      final jumps = <(int, Duration)>[];
+      await _mount(tester, players, jumps: jumps);
+      players.single.value = players.single.value.copyWith(
+        position: const Duration(seconds: 180),
+      );
+      await tester.pump();
+      final rect = tester.getRect(find.byType(Slider));
+      final track = rect.width - 48;
+      final touch = Offset(rect.left + 24 + .2 * track, rect.center.dy);
+      final still = await tester.startGesture(touch);
+      await tester.pump(const Duration(milliseconds: 420));
+      await still.up();
+      await tester.pump();
+      expect(jumps, isEmpty);
+      final g = await tester.startGesture(touch);
+      await tester.pump(const Duration(milliseconds: 420));
+      await g.moveBy(Offset(track / 3, -120));
+      await tester.pump();
+      expect(find.textContaining('Fine seeking'), findsNothing);
+      await g.up();
+      await tester.pump();
+      expect(jumps.single, (1, const Duration(seconds: 180)));
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('rapid skips stack across a boundary in both directions', (
+    tester,
+  ) async {
+    final players = <_Fake>[];
+    final jumps = <(int, Duration)>[];
+    await _mount(tester, players, jumps: jumps);
+    players.single.value = players.single.value.copyWith(
+      position: const Duration(seconds: 280),
+    );
+    await tester.pump();
+    for (var i = 0; i < 4; i++) {
+      await tester.tap(find.byTooltip('Forward 10 seconds'));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(jumps, isEmpty);
+    expect(find.textContaining('+40s'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 321));
+    await tester.pump();
+    expect(jumps, [(1, const Duration(seconds: 20))]);
+    for (var i = 0; i < 4; i++) {
+      await tester.tap(find.byTooltip('Back 10 seconds'));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    await tester.pump(const Duration(milliseconds: 321));
+    await tester.pump();
+    expect(jumps.last, (0, const Duration(seconds: 280)));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a second skip while seeking uses the outstanding target', (
+    tester,
+  ) async {
+    final players = <_Fake>[];
+    final jumps = <(int, Duration)>[];
+    await _mount(tester, players, jumps: jumps);
+    final gate = Completer<void>();
+    players.first.seekGate = gate;
+    for (var i = 0; i < 2; i++) {
+      await tester.tap(find.byTooltip('Forward 10 seconds'));
+      await tester.pump(const Duration(milliseconds: 360));
+    }
+    expect(jumps.length, 1);
+    gate.complete();
+    await tester.pump();
+    await tester.pump();
+    expect(jumps.last, (0, const Duration(seconds: 20)));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('near misses stay put and a long hold gives fine control', (
+    tester,
+  ) async {
+    final players = <_Fake>[];
+    final jumps = <(int, Duration)>[];
+    await _mount(tester, players, jumps: jumps);
+    players.single.value = players.single.value.copyWith(
+      position: const Duration(seconds: 180),
+    );
+    await tester.pump();
+    final rect = tester.getRect(find.byType(Slider));
+    final track = rect.width - 48;
+    final touch = Offset(rect.left + 24 + .2 * track + 16, rect.center.dy);
+    await tester.tapAt(touch);
+    await tester.pump();
+    expect(jumps, isEmpty);
+    final g = await tester.startGesture(touch);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.textContaining('Fine seeking'), findsOneWidget);
+    await g.moveBy(Offset(track / 8, 0));
+    await tester.pump();
+    expect(jumps, isEmpty);
+    await g.up();
+    await tester.pump();
+    expect(jumps.single, (0, const Duration(seconds: 210)));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
     'a stalled same-part seek gives feedback and can retry at the requested spot',
     (tester) async {
       final players = <_Fake>[];

@@ -1554,6 +1554,10 @@ class _WorkspaceShellState extends State<WorkspaceShell>
     required Set<String> sharedIds,
   }) {
     final groups = groupGalleryFiles(clips);
+    final dayIds = {for (final r in local) r.id, for (final r in shared) r.id};
+    final wholeDay =
+        selected.containsAll(dayIds) &&
+        clips.every((clip) => selectedClips.containsKey(clip.key));
     final compactDate =
         MediaQuery.sizeOf(context).width < 550 ||
         MediaQuery.textScalerOf(context).scale(1) > 1.3;
@@ -1570,36 +1574,41 @@ class _WorkspaceShellState extends State<WorkspaceShell>
         SliverToBoxAdapter(
           child: Padding(
             padding: const EdgeInsets.only(top: 16, bottom: 10),
-            child: Row(
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 12,
               children: [
-                Expanded(
-                  child: Semantics(
-                    header: true,
-                    child: Text(
-                      switch (DateTime.tryParse(date)) {
-                        final day? =>
-                          compactDate
-                              ? dates.formatShortDate(day)
-                              : dates.formatFullDate(day),
-                        null => date,
-                      },
-                      style: compactDate
-                          ? Theme.of(context).textTheme.titleMedium
-                          : Theme.of(context).textTheme.headlineSmall,
-                    ),
+                Semantics(
+                  header: true,
+                  child: Text(
+                    switch (DateTime.tryParse(date)) {
+                      final day? =>
+                        compactDate
+                            ? dates.formatShortDate(day)
+                            : dates.formatFullDate(day),
+                      null => date,
+                    },
+                    style: compactDate
+                        ? Theme.of(context).textTheme.titleMedium
+                        : Theme.of(context).textTheme.headlineSmall,
                   ),
                 ),
                 TextButton(
                   onPressed: () => setState(() {
-                    for (final clip in clips) {
-                      selectedClips[clip.key] = clip;
+                    if (wholeDay) {
+                      selected.removeAll(dayIds);
+                      for (final clip in clips) {
+                        selectedClips.remove(clip.key);
+                      }
+                    } else {
+                      selected.addAll(dayIds);
+                      for (final clip in clips) {
+                        selectedClips[clip.key] = clip;
+                      }
                     }
-                    selected.addAll([
-                      for (final r in local) r.id,
-                      for (final r in shared) r.id,
-                    ]);
                   }),
-                  child: const Text('Select day'),
+                  child: Text(wholeDay ? 'Unselect day' : 'Select day'),
                 ),
               ],
             ),
