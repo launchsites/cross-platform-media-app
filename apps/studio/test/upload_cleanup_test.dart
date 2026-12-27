@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:studio_app/upload_cleanup.dart';
 import 'package:studio_database/studio_database.dart';
 import 'package:studio_storage/studio_storage.dart';
@@ -8,7 +9,7 @@ import 'package:studio_storage/studio_storage.dart';
 void main() {
   test('desktop recovery requires a complete distinct local OBS journal', () {
     final root = Directory('captures').absolute;
-    final file = File('captures/obs/game.mkv').absolute;
+    final file = File(p.join(root.path, 'obs', 'game.mkv')).absolute;
     final entry = {
       'path': file.path,
       'root': file.parent.path,
@@ -24,7 +25,7 @@ void main() {
       ], 1),
       isNull,
     );
-    final outside = File('captures/export/game.mkv').absolute;
+    final outside = File(p.join(root.path, 'export', 'game.mkv')).absolute;
     expect(
       obsRecoveryFiles(root, [
         {...entry, 'path': outside.path, 'root': outside.parent.path},
@@ -219,10 +220,10 @@ void main() {
     () async {
       final tmp = await Directory.systemTemp.createTemp('storage-test');
       addTearDown(() => tmp.delete(recursive: true));
-      final folder = await Directory('${tmp.path}/game').create();
-      final path = '${folder.path}/Part001.mp4';
+      final folder = await Directory(p.join(tmp.path, 'game')).create();
+      final path = p.join(folder.path, 'Part001.mp4');
       final source = await File(
-        '${folder.path}/Part001.fragmented.mp4',
+        p.join(folder.path, 'Part001.fragmented.mp4'),
       ).writeAsBytes([1, 2, 3]);
       final journal = File('${source.path}.json');
       expect(await recoveryCopy(path, part), isNull);

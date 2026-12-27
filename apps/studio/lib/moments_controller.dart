@@ -92,7 +92,7 @@ extension SharedMoments on WorkspaceController {
         .firstOrNull;
     if (part == null) return null;
     final offset = Duration(microseconds: us - part.startOffsetUs);
-    if (Platform.isWindows) {
+    if (recorder?.engine is WindowsRecordingEngine) {
       return windowsFrame(part, offset, active);
     }
     final path = await _thumbnailQueue.run(

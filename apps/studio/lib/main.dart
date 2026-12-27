@@ -1136,7 +1136,7 @@ class _WorkspaceShellState extends State<WorkspaceShell>
     var refresh = false;
     final selectedSource = await showDialog<CaptureSource>(
       context: context,
-      builder: (c) => Platform.isWindows
+      builder: (c) => Platform.isWindows && !_usesIpadLayout
           ? WindowsSourcePicker(
               sources: m.sources,
               onRefresh: () {
