@@ -628,7 +628,10 @@ class _WorkspaceShellState extends State<WorkspaceShell>
               icon: const Icon(Icons.swap_vert_rounded),
               label: const Text('Transfers'),
             )
-          else if (page == 2 && m.jobs.isNotEmpty)
+          else if (page == 2 &&
+              m.jobs.any(
+                (job) => !job.terminal || job.status == TransferStatus.failed,
+              ))
             TextButton(
               onPressed: () => run(_shareFile),
               child: const Text('Share file'),
@@ -717,9 +720,7 @@ class _WorkspaceShellState extends State<WorkspaceShell>
       _banner(m.notice!, false, embedded: embedded),
     if (m.sharingPausedForCapture)
       _banner(
-        m.waitingForRecording
-            ? 'Transfers will resume after recording.'
-            : 'Sharing is paused to protect recording performance and storage.',
+        m.captureHoldLabel ?? 'Transfers paused',
         false,
         embedded: embedded,
       ),
@@ -1794,8 +1795,16 @@ class _WorkspaceShellState extends State<WorkspaceShell>
       selected: selected.contains(recording.id),
       onSelected: (value) => _selectGalleryRecording(recording.id, value),
       actionLabel: 'Recording details',
-      actionIcon: Icons.chevron_right,
+      actionIcon: Icons.more_horiz,
       onActivate: () => _details(recording),
+      onPlay: parts.problem == null
+          ? () => run(() => _play(recording))
+          : switch (_sharedRecording(recording.id)) {
+              final remote? when _canWatch(remote) => () => run(
+                () => _watchRecording(remote),
+              ),
+              _ => null,
+            },
     );
   }
 
@@ -1883,6 +1892,7 @@ class _WorkspaceShellState extends State<WorkspaceShell>
         [range],
         previewOnly: preview,
         includeRemote: true,
+        playback: true,
       );
       if (rows.isEmpty || m.workspace?.id != workspace) return [];
       return [
@@ -1891,6 +1901,33 @@ class _WorkspaceShellState extends State<WorkspaceShell>
         if (range.end < whole.end) gap(whole.end - range.end),
       ];
     };
+  }
+
+  Widget _voiceProgress() {
+    final queue = m.transfers;
+    return StreamBuilder<List<TransferJob>>(
+      stream: queue?.changes,
+      builder: (context, snapshot) {
+        final id = queue?.playbackDownload;
+        final job = id == null ? null : queue?.database.get(id);
+        final total = job?.totalBytes ?? 0;
+        final eta = job?.estimatedRemaining;
+        final remaining = eta == null
+            ? ''
+            : ' · About ${(eta.inMilliseconds / 1000).ceil()}s left';
+        final label = switch (job?.status) {
+          TransferStatus.waiting => 'Voices queued…',
+          TransferStatus.paused => 'Voices paused in Transfers',
+          TransferStatus.waitingForNetwork => 'Waiting for network…',
+          TransferStatus.waitingForProvider => 'Waiting for Telegram…',
+          TransferStatus.verifying => 'Checking voices…',
+          TransferStatus.downloading when total > 0 =>
+            'Loading voices · ${(job!.transferredBytes * 100 ~/ total).clamp(0, 100)}%$remaining',
+          _ => 'Loading voices…',
+        };
+        return Text(label, style: Theme.of(context).textTheme.bodySmall);
+      },
+    );
   }
 
   Future<void> _watchRecording(RemoteRecording recording, {Span? clip}) =>
@@ -1938,6 +1975,7 @@ class _WorkspaceShellState extends State<WorkspaceShell>
           MaterialPageRoute<void>(
             builder: (_) => PlaybackPage(
               title: title,
+              voiceProgress: _voiceProgress(),
               voices: _voiceLoader(
                 start,
                 times.fold(Duration.zero, (a, b) => a + b),
@@ -2238,6 +2276,7 @@ class _WorkspaceShellState extends State<WorkspaceShell>
         MaterialPageRoute<void>(
           builder: (_) => PlaybackPage(
             title: current.displayTitle,
+            voiceProgress: _voiceProgress(),
             voices: _voiceLoader(
               current.startUtc,
               Duration(microseconds: segments.last.endOffsetUs),
@@ -2260,12 +2299,26 @@ class _WorkspaceShellState extends State<WorkspaceShell>
                 ? (i, at, bytes) =>
                       frames.remember(segments[i].sha256, at, bytes)
                 : null,
-            requestScrubImage: Platform.isIOS
+            requestScrubImage: Platform.isIOS || Platform.isWindows
                 ? (i, at) async {
                     final segment = segments[i];
                     if (frames.lookup(segment.sha256, at) != null ||
                         m.recording ||
                         m.broadcastHealth.active) {
+                      return;
+                    }
+                    if (Platform.isWindows) {
+                      final bytes = await m.windowsFrame(
+                        segment,
+                        at,
+                        () =>
+                            mounted &&
+                            !m.recording &&
+                            identical(m.previewFrames, frames),
+                      );
+                      if (bytes != null) {
+                        frames.remember(segment.sha256, at, bytes);
+                      }
                       return;
                     }
                     final path = await AppleRecordingEngine.thumbnail(
@@ -2309,6 +2362,7 @@ class _WorkspaceShellState extends State<WorkspaceShell>
         ),
       );
     } finally {
+      m.closeVoiceStreams();
       _galleryPlayerOpen = false;
     }
   }
@@ -2572,132 +2626,255 @@ class _WorkspaceShellState extends State<WorkspaceShell>
     ),
   );
 
-  Widget _transfers() => m.jobs.isEmpty
-      ? _scrollableEmpty(
-          EmptyState(
-            icon: Icons.cloud_upload_outlined,
-            title: 'Nothing waiting to share',
-            detail:
-                'Completed recording segments and files you choose to share appear here. Sharing never removes your originals.',
-            action: OutlinedButton.icon(
-              onPressed: () => run(_shareFile),
-              icon: const Icon(Icons.upload_file),
-              label: const Text('Share file'),
-            ),
-          ),
+  bool _queueExpanded = false;
+  Widget _transfers() {
+    final destinations = {for (final w in m.workspaces) w.id: w};
+    final active = <TransferJob>[],
+        queued = <TransferJob>[],
+        attention = <TransferJob>[];
+    // TransferDatabase.list uses the worker's creation-time and ID order.
+    for (final job in m.jobs) {
+      switch (job.status) {
+        case TransferStatus.cancelled:
+          continue;
+        case TransferStatus.completed:
+          if (job.direction == TransferDirection.download &&
+              m.database?.readSetting(m.importErrorMarker(job.id)) != null) {
+            attention.add(job);
+          }
+        case TransferStatus.failed:
+        case TransferStatus.paused:
+          attention.add(job);
+        case TransferStatus.uploading:
+        case TransferStatus.downloading:
+        case TransferStatus.preparing:
+        case TransferStatus.verifying:
+          active.add(job);
+        default:
+          queued.add(job);
+      }
+    }
+    final now = DateTime.now().toUtc();
+    final ready = queued
+        .where(
+          (j) =>
+              j.nextAttemptUtc?.isAfter(now) != true &&
+              (j.status != TransferStatus.waitingForProvider ||
+                  j.nextAttemptUtc != null),
         )
-      : ListView.separated(
-          padding: const EdgeInsets.all(24),
-          itemCount: m.jobs.length + 1,
-          separatorBuilder: (_, index) => const Divider(),
-          itemBuilder: (context, index) {
-            if (index == 0) {
-              final telegram = m.jobs.any(
-                (j) => m.workspaces.any(
-                  (w) =>
-                      w.id == j.providerId && w.storageProviderId == 'telegram',
-                ),
-              );
-              return Padding(
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                child: Text(
-                  telegram
-                      ? 'Uploads finish when Telegram confirms receipt. Studio checks downloads before marking them complete. Cancelling cannot recall an upload Telegram has already accepted.'
-                      : 'Completed means your workspace folder accepted the file. If you use cloud sync, check Files or your cloud app for any remaining sync.',
-                ),
-              );
-            }
-            final j = m.jobs[index - 1];
-            final destination = m.workspaces
-                .where((w) => w.id == j.providerId)
-                .firstOrNull;
-            final metadata = j.remoteFile?.metadata ?? j.metadata;
-            final recording = metadata['recording'];
-            final title = recording is Map && recording['sourceName'] is String
-                ? '${recording['sourceName']} · ${recording['creatorName'] ?? 'Player'}'
-                : metadata['displayName'] as String? ?? p.basename(j.localPath);
-            return Padding(
-              key: ValueKey(j.id),
-              padding: const EdgeInsets.symmetric(vertical: 16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
+        .toList();
+    final eligible = ready.toSet();
+    final deferred = queued.where((j) => !eligible.contains(j)).toList();
+    final telegram = destinations.values.any(
+      (d) => d.storageProviderId == 'telegram',
+    );
+    final collapsed = telegram && !_queueExpanded && ready.length > 1;
+    final visible = [
+      ...active,
+      ...ready.take(collapsed ? 1 : ready.length),
+      ...deferred,
+      ...attention,
+    ];
+    final hold = switch (m.transfers?.holdReason) {
+      TransferHoldReason.userPaused => m.captureHoldLabel ?? 'Transfers paused',
+      TransferHoldReason.noNetwork => 'Waiting for internet',
+      TransferHoldReason.streamPriority ||
+      TransferHoldReason.networkCongestion => 'Waiting for a better connection',
+      TransferHoldReason.appInactive => 'Keep Studio open to continue',
+      null => null,
+    };
+    return visible.isEmpty
+        ? _scrollableEmpty(
+            EmptyState(
+              icon: Icons.cloud_upload_outlined,
+              title: 'Nothing waiting to share',
+              detail:
+                  'Completed recording segments and files you choose to share appear here. Sharing never removes your originals.',
+              action: OutlinedButton.icon(
+                onPressed: () => run(_shareFile),
+                icon: const Icon(Icons.upload_file),
+                label: const Text('Share file'),
+              ),
+            ),
+          )
+        : ListView.separated(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 112),
+            itemCount: visible.length + 1,
+            separatorBuilder: (_, index) => const Divider(),
+            itemBuilder: (context, index) {
+              if (index == 0) {
+                if (telegram) {
+                  return Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      Icon(
-                        j.direction == TransferDirection.upload
-                            ? Icons.north_east
-                            : Icons.south_west,
+                      Text(
+                        hold ??
+                            '${active.length} active · ${queued.length} waiting${attention.isEmpty ? '' : ' · ${attention.length} need attention'}',
                       ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Text(
-                          title,
-                          style: const TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                      ),
-                      Flexible(child: Text(_transferLabel(j.status))),
-                      if (!j.terminal)
-                        IconButton(
-                          tooltip: j.status == TransferStatus.paused
-                              ? 'Resume'
-                              : 'Pause',
-                          onPressed: () => setState(
-                            () => j.status == TransferStatus.paused
-                                ? m.transfers!.resume(j.id)
-                                : m.transfers!.pause(j.id),
-                          ),
+                      if (ready.length > 1)
+                        TextButton.icon(
+                          onPressed: () =>
+                              setState(() => _queueExpanded = !_queueExpanded),
                           icon: Icon(
-                            j.status == TransferStatus.paused
-                                ? Icons.play_arrow
-                                : Icons.pause,
+                            collapsed ? Icons.expand_more : Icons.expand_less,
                           ),
-                        ),
-                      if (j.status == TransferStatus.failed)
-                        IconButton(
-                          tooltip: 'Retry',
-                          onPressed: () => m.transfers!.resume(j.id),
-                          icon: const Icon(Icons.refresh),
-                        ),
-                      if (!j.terminal)
-                        IconButton(
-                          tooltip: 'Cancel transfer',
-                          onPressed: () => m.transfers!.cancel(j.id),
-                          icon: const Icon(Icons.close),
+                          label: Text(
+                            collapsed
+                                ? 'Show queue (${ready.length})'
+                                : 'Collapse queue',
+                          ),
                         ),
                     ],
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    '${destination?.name ?? 'Workspace'} · ${j.direction == TransferDirection.upload ? 'Sharing' : 'Downloading'}',
-                  ),
-                  const SizedBox(height: 12),
-                  TransferProgressDetails(
-                    job: j,
-                    progressAge: () =>
-                        m.transfers?.timeSinceLastMeasuredProgress(j.id),
-                  ),
-                  if (m.database?.readSetting(m.importErrorMarker(j.id)) !=
-                      null)
-                    TextButton.icon(
-                      onPressed: () => run(() => m.retryMediaImport(j.id)),
-                      icon: const Icon(Icons.warning_amber),
-                      label: const Text(
-                        'Saved download needs recovery · retry validation',
-                      ),
+                  );
+                }
+                return const Text(
+                  'Completed means your workspace folder accepted the file. If you use cloud sync, check Files or your cloud app for any remaining sync.',
+                );
+              }
+              final j = visible[index - 1];
+              final destination = destinations[j.providerId];
+              final metadata = j.remoteFile?.metadata ?? j.metadata;
+              final recording = metadata['recording'];
+              final segment = metadata['segment'];
+              final name = recording is Map
+                  ? recording['creatorName']
+                  : metadata['creatorName'];
+              final label = recording is Map
+                  ? recording['title']
+                  : metadata['displayName'];
+              final part = segment is Map ? segment['sequence'] : null;
+              final kind = metadata['kind'] == 'recordingManifest'
+                  ? 'Recording details'
+                  : metadata['studioClips'] != null && segment == null
+                  ? 'Highlights'
+                  : label is String && label.trim().isNotEmpty
+                  ? label
+                  : recording is Map
+                  ? 'Video'
+                  : p.basename(j.localPath);
+              final title = [
+                if (name is String && name.isNotEmpty) name,
+                kind,
+                if (part is int) 'Part ${part + 1}',
+              ].join(' · ');
+              final rank = index - active.length;
+              final status = j.status == TransferStatus.waiting && rank > 0
+                  ? (rank == 1 ? 'Up next' : 'Queue $rank')
+                  : _transferLabel(j.status);
+              return Padding(
+                key: ValueKey(j.id),
+                padding: const EdgeInsets.symmetric(vertical: 3),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          j.direction == TransferDirection.upload
+                              ? Icons.north_east
+                              : Icons.south_west,
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                title,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              if (telegram)
+                                Text(
+                                  '${destination?.name ?? 'Studio'} · $status',
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                )
+                              else ...[
+                                Text(status),
+                                Text(
+                                  '${destination?.name ?? 'Workspace'} · ${j.direction == TransferDirection.upload ? 'Sharing' : 'Downloading'}',
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        if (!j.terminal)
+                          IconButton(
+                            tooltip: j.status == TransferStatus.paused
+                                ? 'Resume'
+                                : 'Pause',
+                            onPressed: () => setState(
+                              () => j.status == TransferStatus.paused
+                                  ? m.transfers!.resume(j.id)
+                                  : m.transfers!.pause(j.id),
+                            ),
+                            icon: Icon(
+                              j.status == TransferStatus.paused
+                                  ? Icons.play_arrow
+                                  : Icons.pause,
+                            ),
+                          ),
+                        if (j.status == TransferStatus.failed)
+                          IconButton(
+                            tooltip: 'Retry',
+                            onPressed: () => m.transfers!.resume(j.id),
+                            icon: const Icon(Icons.refresh),
+                          ),
+                        if (!j.terminal)
+                          IconButton(
+                            tooltip: 'Cancel transfer',
+                            onPressed: () => m.transfers!.cancel(j.id),
+                            icon: const Icon(Icons.close),
+                          ),
+                      ],
                     ),
-                  if (j.error != null)
-                    Text(
-                      j.error!,
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.error,
+                    if (index <= active.length)
+                      StreamBuilder<List<TransferJob>>(
+                        stream: m.transfers?.changes,
+                        builder: (_, snapshot) => TransferProgressDetails(
+                          compact: telegram,
+                          job:
+                              snapshot.data
+                                  ?.where((item) => item.id == j.id)
+                                  .firstOrNull ??
+                              j,
+                          progressAge: () =>
+                              m.transfers?.timeSinceLastMeasuredProgress(j.id),
+                        ),
+                      )
+                    else if (!telegram || j.nextAttemptUtc != null)
+                      TransferProgressDetails(
+                        job: j,
+                        compact: telegram,
+                        progressAge: () => null,
                       ),
-                    ),
-                ],
-              ),
-            );
-          },
-        );
+                    if (m.database?.readSetting(m.importErrorMarker(j.id)) !=
+                        null)
+                      TextButton.icon(
+                        onPressed: () => run(() => m.retryMediaImport(j.id)),
+                        icon: const Icon(Icons.warning_amber),
+                        label: const Text(
+                          'Saved download needs recovery · retry validation',
+                        ),
+                      ),
+                    if (j.error != null)
+                      Text(
+                        j.error!,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                      ),
+                  ],
+                ),
+              );
+            },
+          );
+  }
+
   Future<void> _downloadSharedFile(RemoteFile file) async {
     final path = await m.downloadSharedFile(file);
     if (!mounted) return;
@@ -3128,14 +3305,15 @@ class _WorkspaceShellState extends State<WorkspaceShell>
           DropdownMenuItem(
             value: 0,
             child: Text(
-              'Automatic · prioritise streams and calls',
+              'Automatic · up to 4 Mbps for uploads',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
           ),
-          DropdownMenuItem(value: 500000, child: Text('Slow · 4 Mbps')),
+          DropdownMenuItem(value: 250000, child: Text('Gaming · 2 Mbps')),
+          DropdownMenuItem(value: 500000, child: Text('4 Mbps')),
           DropdownMenuItem(value: 750000, child: Text('Shared Wi-Fi · 6 Mbps')),
-          DropdownMenuItem(value: 1250000, child: Text('Gaming · 10 Mbps')),
+          DropdownMenuItem(value: 1250000, child: Text('10 Mbps')),
           DropdownMenuItem(value: 2000000, child: Text('Fast · 16 Mbps')),
           DropdownMenuItem(value: 5000000, child: Text('Very fast · 40 Mbps')),
         ],

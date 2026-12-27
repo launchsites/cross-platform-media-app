@@ -87,6 +87,10 @@ You can also configure a YouTube, Twitch or custom RTMP/RTMPS destination under 
 
 Advanced settings contain audio processing, extra sources, overlays, diagnostics, engine versions and safe idle-engine closure. The overlay page manages ordered text, image, video, browser, live-chat and subscriber layers with position, visibility and size controls. Stream-only composition preserves clean gameplay by default; Windows includes a layer in recording only when explicitly selected. Its independent native stream route must verify its binding before streaming. iPad supports up to eight layers, including one silent video and one browser, through a bounded separate compositor. Browser layers load the HTTPS address you choose and can contact that website; service chat is rendered as text. Physical clean-output, browser, GPU and network behavior remains unverified. Sharing bandwidth controls and stream priority reduce competing transfers.
 
+On Windows, Settings → Storage shows the Studio app folder and indexed recordings. These can include the same files, so do not add the two totals together. When space gets tight, a stream import can clear temporary Telegram media and verified downloads. Studio asks before removing original OBS files. Select **Keep videos for editing** to keep the playable copies. Exports stay untouched.
+
+For Telegram, Automatic paces new uploads at up to 4 Mbps. Choose Gaming for 2 Mbps when someone else is playing. Cached retries may run faster. If iPad storage fills up, free space under Settings → Storage in Studio. If Studio cannot open, use iPad Settings → General → iPad Storage to remove an unrelated offline download. Keep Studio installed until all uploads have finished and been checked.
+
 Clock checks are optional and explicit. A network estimate is used only after opt-in and while fresh. Redacted diagnostic exports preserve technical evidence without including passwords, stream keys or account sessions. About links and appearance follow the central branding configuration.
 
 ## Installation, updates and recovery

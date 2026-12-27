@@ -45,6 +45,68 @@ void main() {
       );
 
   test(
+    'automatic limits uploads and respects a slower stream budget',
+    () async {
+      final probe = RateProbe(provider);
+      final q = queue = TransferQueue(
+        database: database,
+        providers: {'folder': probe},
+        automaticUploadLimit: 500000,
+      );
+      enqueue(q);
+      q.start();
+      final token = await probe.entered.future.timeout(
+        const Duration(seconds: 3),
+      );
+      expect(token.bytesPerSecond, 500000);
+      q.setNetworkPolicy(
+        streaming: true,
+        congested: false,
+        backgroundBytesPerSecond: 125000,
+      );
+      expect(token.bytesPerSecond, 125000);
+      q.setNetworkPolicy(streaming: false, congested: false);
+      q.setBandwidthLimit(750000);
+      expect(token.bytesPerSecond, 750000);
+      q.setBandwidthLimit(null);
+      expect(token.bytesPerSecond, 500000);
+      probe.release.complete();
+    },
+  );
+
+  test(
+    'playback can pass a busy queue but respects pause and the worker bound',
+    () async {
+      final blocking = BlockingProvider(provider);
+      final q = createQueue(override: blocking);
+      enqueue(q);
+      TransferJob voice(String name) => q.enqueueDownload(
+        providerId: 'folder',
+        remoteKey: name,
+        destinationPath: '${directory.path}/$name',
+      );
+      final older = voice('older.wav');
+      final current = voice('current.wav');
+      final done = expectLater(
+        q.awaitPlaybackDownload(current.id),
+        throwsA(isA<TransferWaitFailure>()),
+      );
+      try {
+        expect(blocking.availabilityChecks, 0);
+        q.start();
+        await blocking.entered.future;
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(blocking.availabilityChecks, 2);
+        expect(database.get(older.id)!.status, TransferStatus.waiting);
+        expect(database.get(current.id)!.status, isNot(TransferStatus.waiting));
+      } finally {
+        blocking.release.complete();
+      }
+      await done;
+    },
+  );
+
+  test(
     'does not share until explicitly started and confirms completion with integrity evidence',
     () async {
       final q = createQueue();
@@ -176,6 +238,26 @@ void main() {
       await sub.cancel();
     },
   );
+
+  test('no space blocks later files until storage can be freed', () async {
+    final fault = FaultProvider(provider, alwaysFail: true, storageFull: true);
+    final q = createQueue(override: fault);
+    enqueue(q);
+    q.enqueueUpload(
+      providerId: 'folder',
+      sourcePath: source.path,
+      remoteKey: 'other.mp4',
+      id: 'other',
+    );
+    q.start();
+    await waitFor(
+      q,
+      (jobs) => jobs.any((j) => j.status == TransferStatus.waitingForProvider),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(fault.calls, 1);
+    expect(q.jobs.where((j) => j.attempts == 0), hasLength(1));
+  });
 
   test('honors provider retry interval then allows a manual retry', () async {
     final fault = FaultProvider(
@@ -385,10 +467,12 @@ class FaultProvider implements StorageProvider {
     this.failAfterFirstUpload = false,
     this.alwaysFail = false,
     this.retryAfter,
+    this.storageFull = false,
   });
   final StorageProvider delegate;
   final bool failAfterFirstUpload;
   bool alwaysFail;
+  final bool storageFull;
   final Duration? retryAfter;
   final uploadTimes = <DateTime>[];
   int get calls => uploadTimes.length;
@@ -429,6 +513,7 @@ class FaultProvider implements StorageProvider {
         'Provider unavailable.',
         retryable: true,
         retryAfter: retryAfter,
+        storageFull: storageFull,
       );
     final result = await delegate.upload(
       sourcePath: sourcePath,
@@ -444,6 +529,30 @@ class FaultProvider implements StorageProvider {
       );
     }
     return result;
+  }
+}
+
+class RateProbe extends FaultProvider {
+  RateProbe(super.delegate);
+  final entered = Completer<CancellationToken>();
+  final release = Completer<void>();
+  @override
+  Future<RemoteFile> upload({
+    required String sourcePath,
+    required String key,
+    required CancellationToken cancellation,
+    required ProgressCallback onProgress,
+    Map<String, Object?> metadata = const {},
+  }) async {
+    entered.complete(cancellation);
+    await Future.any([release.future, cancellation.whenCancelled]);
+    return super.upload(
+      sourcePath: sourcePath,
+      key: key,
+      cancellation: cancellation,
+      onProgress: onProgress,
+      metadata: metadata,
+    );
   }
 }
 

@@ -35,6 +35,21 @@ void main() {
     return (res, await res.expand((e) => e).toList());
   }
 
+  test('voice seek in a 1.2 GB WAV reads just one distant block', () async {
+    await server.close();
+    server = await PlaybackServer.open([1208619052], (i, start, size, t) async {
+      reads.add((i, start, size));
+      return Uint8List(size);
+    }, wav: true);
+    const target = 44 + 96000 * 3600;
+    final response = await get('bytes=$target-${target + 95999}');
+    expect(response.$1.statusCode, 206);
+    expect(response.$1.headers.contentType?.mimeType, 'audio/wav');
+    expect(response.$2.length, 96000);
+    expect(reads.single.$2, greaterThan(345000000));
+    expect(reads.single.$3, 256 * 1024);
+  });
+
   test(
     'seek reads only requested blocks and shares overlapping probes',
     () async {

@@ -1,9 +1,33 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
+
+/// Only generated highlight batches carry this content-addressed key.
+bool verifiedHighlightBatch({
+  required String path,
+  required String key,
+  required Map<String, Object?> metadata,
+  required String digest,
+  required int bytes,
+}) {
+  final batch = metadata['studioClips'];
+  if (metadata['schemaVersion'] != 1 ||
+      metadata['kind'] != 'sharedFile' ||
+      metadata['displayName'] != 'Highlights.json' ||
+      batch is! Map ||
+      batch['version'] != 1 ||
+      batch['marks'] is! List ||
+      key != 'shared-files/$digest/Highlights.json' ||
+      !path.replaceAll('\\', '/').endsWith('/$digest/Highlights.json'))
+    return false;
+  final encoded = utf8.encode(jsonEncode(batch));
+  return encoded.length == bytes &&
+      sha256.convert(encoded).toString() == digest;
+}
 
 final class ProviderCapabilities {
   const ProviderCapabilities({
@@ -121,6 +145,7 @@ final class ProviderFailure implements Exception {
     this.retryAfter,
     this.networkUnavailable = false,
     this.requiresAuthentication = false,
+    this.storageFull = false,
     this.invalidListingEntry = false,
   });
   final String message;
@@ -131,6 +156,7 @@ final class ProviderFailure implements Exception {
   /// A user/account event is needed, not a timed network retry. The queue
   /// preserves this wait without consuming its transient-failure attempt budget.
   final bool requiresAuthentication;
+  final bool storageFull;
 
   /// A single malformed post, independent of listing completeness or access.
   final bool invalidListingEntry;
@@ -175,6 +201,12 @@ abstract interface class RelocatedUploadProvider {
 }
 
 Future<String> sha256File(File file, {CancellationToken? cancellation}) async {
+  cancellation?.throwIfCancelled();
+  if (await file.length() >= 2 * 1024 * 1024) {
+    final result = await _backgroundDigest(file.path, cancellation);
+    cancellation?.throwIfCancelled();
+    return result;
+  }
   final digest = await sha256
       .bind(
         file.openRead().map((chunk) {
@@ -197,3 +229,36 @@ List<int> secureRandomBytes(int length) {
 }
 
 final Random _random = Random.secure();
+
+Future<void> _digestWorker((String, SendPort) input) async {
+  final (path, reply) = input;
+  try {
+    reply.send((await sha256.bind(File(path).openRead()).first).toString());
+  } on FileSystemException catch (e) {
+    reply.send(e);
+  }
+}
+
+Future<String> _backgroundDigest(String path, CancellationToken? token) async {
+  final replies = ReceivePort();
+  Isolate? worker;
+  try {
+    worker = await Isolate.spawn(
+      _digestWorker,
+      (path, replies.sendPort),
+      onExit: replies.sendPort,
+      onError: replies.sendPort,
+    );
+    final value = await Future.any<Object?>([
+      replies.first,
+      if (token != null) token.whenCancelled,
+    ]);
+    token?.throwIfCancelled();
+    if (value is String) return value;
+    if (value is FileSystemException) throw value;
+    throw const FileSystemException('Could not check the saved file.');
+  } finally {
+    worker?.kill(priority: Isolate.immediate);
+    replies.close();
+  }
+}

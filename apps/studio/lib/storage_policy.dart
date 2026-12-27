@@ -105,3 +105,38 @@ List<T> newestWholeRecordings<T>(
   }
   return selected;
 }
+
+/// Additional disk space, excluding bytes already written. A joined file may
+/// coexist with its source tracks. Splitting is checked separately at publish.
+int replayWorkingBytes(int downloaded, int total, {required bool join}) {
+  if (total <= 0) return 256000000;
+  final remaining = math.max(0, total - downloaded);
+  return remaining + (join ? total : 0);
+}
+
+typedef ReplayRoom =
+    Future<void> Function(
+      int bytes,
+      void Function(String) status,
+      bool Function() active,
+    );
+
+/// Re-measure after each tier. APFS clones and concurrent downloads make file
+/// lengths unreliable as a measure of how much space was actually returned.
+Future<int> reclaimForReplay({
+  required int requiredBytes,
+  required Future<int?> Function() capacity,
+  required bool Function() active,
+  required List<Future<void> Function(int)> stages,
+}) async {
+  if (requiredBytes <= 0 || !active()) return 0;
+  var free = await capacity();
+  if (free == null) return 0;
+  for (final stage in stages) {
+    if (!active() || free! >= requiredBytes) return 0;
+    await stage(requiredBytes - free);
+    free = await capacity();
+    if (free == null) return 0;
+  }
+  return math.max(0, requiredBytes - free!);
+}

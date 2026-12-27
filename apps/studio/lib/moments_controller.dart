@@ -48,6 +48,24 @@ extension SharedMoments on WorkspaceController {
 
   /// Only the live capture's tiny preview buffer or a finalized local part
   /// may supply a frame. Never open the writer's current file or fetch media.
+  static final _decoding = Expando<bool>();
+  Future<Uint8List?> windowsFrame(
+    SegmentRecord part,
+    Duration offset,
+    bool Function() current,
+  ) async {
+    bool ready() => !_shuttingDown && !broadcastHealth.active && current();
+    if (_decoding[this] == true || !ready()) return null;
+    _decoding[this] = true;
+    try {
+      final file = File(part.path);
+      if ((await file.stat()).size != part.sizeBytes) return null;
+      return await desktopPreviewFrame(ffmpegPath, file, offset, ready);
+    } finally {
+      _decoding[this] = false;
+    }
+  }
+
   Future<Uint8List?> highlightPreview(
     String recordingId,
     Duration position,
@@ -61,10 +79,9 @@ extension SharedMoments on WorkspaceController {
         !_pressureReasons.contains('thermal') &&
         !_pressureReasons.contains('disk');
     if (!active() || position.isNegative || position > duration) return null;
-    final recent = await AppleRecordingEngine.recentGameFrame(
-      recordingId,
-      position,
-    );
+    final recent = !Platform.isIOS
+        ? null
+        : await AppleRecordingEngine.recentGameFrame(recordingId, position);
     if (!active()) return null;
     if (recent != null) return recent;
     if (broadcastHealth.active) return null;
@@ -75,6 +92,9 @@ extension SharedMoments on WorkspaceController {
         .firstOrNull;
     if (part == null) return null;
     final offset = Duration(microseconds: us - part.startOffsetUs);
+    if (Platform.isWindows) {
+      return windowsFrame(part, offset, active);
+    }
     final path = await _thumbnailQueue.run(
       'clip:$recordingId:${part.sequence}:$us',
       () async {

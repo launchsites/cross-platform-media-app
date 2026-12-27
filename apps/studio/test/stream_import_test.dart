@@ -8,6 +8,24 @@ import 'package:studio_media/studio_media.dart';
 import 'package:studio_app/stream_import_service.dart';
 
 void main() {
+  test(
+    'Windows preflight only estimates and budgets merge and resume space',
+    () {
+      final args = replayArguments(
+        ReplayLink.parse('https://twitch.tv/videos/123'),
+        'ffmpeg.exe',
+        estimate: true,
+      );
+      expect(args, contains('--simulate'));
+      expect(args, isNot(contains('--no-simulate')));
+      expect(args, contains('--ignore-config'));
+      expect(replayWorkingBytes('size|1000|3000', 0), 2000);
+      expect(replayWorkingBytes('size|NA|1000.5', 500), 1502);
+      expect(replayWorkingBytes('size|1000|NA', 5000), 1000);
+      expect(replayWorkingBytes('size|Infinity|-1', 0), isNull);
+      expect(replayWorkingBytes('date|1000|0', 0), isNull);
+    },
+  );
   TestWidgetsFlutterBinding.ensureInitialized();
   test(
     'preserve replay start in UTC and fall back to valid publication time',

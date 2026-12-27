@@ -127,6 +127,16 @@ void main() {
       host.requests.where((r) => r['@type'] == 'sendMessage').toList();
 
   test(
+    'lost final upload notification is recovered without a second publication',
+    () async {
+      host.missFinalFileUpdate = true;
+      final remote = await upload();
+      expect(remote.bytes, await source.length());
+      expect(host.cloud.messages, hasLength(2));
+    },
+  );
+
+  test(
     'uncapped media prepares in full and can reuse native-confirmed bytes after reopening',
     () async {
       final cancellation = CancellationToken();

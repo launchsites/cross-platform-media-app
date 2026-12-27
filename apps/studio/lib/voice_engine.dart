@@ -5,6 +5,10 @@ import 'dart:isolate';
 import 'package:ffi/ffi.dart';
 import 'discord_call.dart';
 
+abstract interface class VoiceLevels {
+  int takePeak();
+}
+
 abstract interface class VoiceEngine {
   bool get supported;
   int get state;
@@ -25,7 +29,17 @@ int _finishVoice(int us) =>
       'studio_voice_stop_at',
     )(us);
 
-class NativeVoiceEngine implements VoiceEngine {
+class NativeVoiceEngine implements VoiceEngine, VoiceLevels {
+  static final _peak = _voice.providesSymbol('studio_voice_peak')
+      ? _voice.lookupFunction<Int32 Function(), int Function()>(
+          'studio_voice_peak',
+        )
+      : null;
+
+  bool get hasMeter => _peak != null;
+  @override
+  int takePeak() => _peak?.call() ?? 0;
+
   const NativeVoiceEngine();
   @override
   bool get supported {
@@ -59,7 +73,18 @@ class NativeVoiceEngine implements VoiceEngine {
       view.setAll(0, bytes);
       final code = invoke(ptr.cast());
       if (code == -4) {
-        throw const VoiceFailure('Unsupported Discord voice address.');
+        // Never expose the host, route, voice token or session in an error.
+        final raw = config['endpoint'];
+        final port = raw is String
+            ? RegExp(
+                r'^(?:wss://)?[a-zA-Z0-9.-]+[.]discord[.]media:([0-9]{1,5})(?:/|$)',
+              ).firstMatch(raw)?.group(1)
+            : null;
+        throw VoiceFailure(
+          port == null
+              ? 'Discord returned an unsupported voice address. Retry voices.'
+              : 'Discord returned an unsupported voice address on port $port. Retry voices.',
+        );
       }
       return code == 1;
     } finally {

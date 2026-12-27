@@ -13,6 +13,64 @@ void main() {
       LiveTestWidgetsFlutterBindingFramePolicy.onlyPumps;
 
   testWidgets(
+    'Telegram shows the next video and expands in queue order without capture hardware',
+    (tester) async {
+      final dir = await Directory.systemTemp.createTemp();
+      final h = await support.LibraryHarness.open(dir);
+      try {
+        final w = h.model.workspace!.copyWith(
+          storageProviderId: 'telegram',
+          storageDestinationId: '-1001234567890',
+        );
+        h.model.database!.saveWorkspace(w);
+        h.model.workspace = w;
+        h.model.database!.writeSetting('onboardingComplete', true);
+        for (var i = 0; i < 3; i++) {
+          final file = await File(
+            p.join(dir.path, 'part$i.mp4'),
+          ).writeAsBytes([1, 2]);
+          h.model.transfers!.enqueueUpload(
+            providerId: w.id,
+            id: 'p$i',
+            sourcePath: file.path,
+            remoteKey: 'game/part$i.mp4',
+            metadata: {
+              'recording': {
+                'creatorName': 'Player',
+                'sourceName': 'Capture adapter',
+              },
+              'segment': {'sequence': i},
+            },
+          );
+        }
+        await support.mount(
+          tester,
+          h.model,
+          size: const Size(1100, 800),
+          textScale: 1,
+        );
+        await support.navigateTo(tester, 'Transfers');
+        expect(find.text('Player · Video · Part 1'), findsOneWidget);
+        expect(find.textContaining('Capture adapter'), findsNothing);
+        expect(find.text('Player · Video · Part 2'), findsNothing);
+        await tester.tap(find.text('Show queue (3)'));
+        await tester.pumpAndSettle();
+        expect(
+          tester.getTopLeft(find.text('Player · Video · Part 2')).dy,
+          lessThan(tester.getTopLeft(find.text('Player · Video · Part 3')).dy),
+        );
+        await tester.tap(find.text('Collapse queue'));
+        await tester.pumpAndSettle();
+        expect(find.text('Player · Video · Part 2'), findsNothing);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await support.closeWidget(tester, h);
+        await dir.delete(recursive: true);
+      }
+    },
+  );
+
+  testWidgets(
     'populated transfers fit narrow large text and disclose folder versus cloud confirmation',
     (tester) async {
       final root = await Directory.systemTemp.createTemp(
@@ -134,7 +192,7 @@ void main() {
   );
 
   testWidgets(
-    'confirmed empty files finish at full progress while unknown waiting totals show no spinner',
+    'completed files leave the list while waiting transfers remain visible',
     (tester) async {
       final root = await Directory.systemTemp.createTemp(
         'studio-transfer-progress-',
@@ -194,18 +252,10 @@ void main() {
         );
         await support.mount(tester, harness.model);
         await support.navigateTo(tester, 'Transfers');
-        expect(find.text('Completed'), findsOneWidget);
+        expect(find.text('Completed'), findsNothing);
+        expect(find.text('Confirmed empty project file'), findsNothing);
         expect(find.text('Waiting for destination'), findsOneWidget);
-        expect(find.byType(LinearProgressIndicator), findsOneWidget);
-        expect(
-          tester
-              .widget<LinearProgressIndicator>(
-                find.byType(LinearProgressIndicator),
-              )
-              .value,
-          1.0,
-        );
-        expect(find.text('100.0%'), findsOneWidget);
+        expect(find.text('100.0%'), findsNothing);
         expect(await empty.exists(), isTrue);
         expect(await pending.exists(), isTrue);
         expect(tester.takeException(), isNull);

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:studio_storage/studio_storage.dart';
@@ -66,6 +67,64 @@ void main() {
     );
     return wanted;
   }
+
+  test(
+    'highlight recovery requires both the queued batch and the file digest',
+    () async {
+      final batch = {'version': 1, 'marks': []};
+      await media.writeAsString(jsonEncode(batch));
+      final hash = await sha256File(media);
+      bool check(Map data) => verifiedHighlightBatch(
+        path: '/dir/$hash/Highlights.json',
+        key: 'shared-files/$hash/Highlights.json',
+        metadata: {
+          'schemaVersion': 1,
+          'kind': 'sharedFile',
+          'displayName': 'Highlights.json',
+          'studioClips': data,
+        },
+        digest: hash,
+        bytes: media.lengthSync(),
+      );
+      expect(check(batch), isTrue);
+      expect(
+        check({
+          'version': 1,
+          'marks': [1],
+        }),
+        isFalse,
+      );
+    },
+  );
+
+  test('relocation accepts only the exact queued final manifest', () async {
+    final m = RecordingFinalManifest(
+      recording: recording,
+      expectedSegments: [await part(1)],
+      captureComplete: true,
+      finalEndOffsetUs: 1000000,
+    );
+    final f = File(
+      '${directory.path}/session-a/Shared Recording Manifest.json',
+    );
+    await f.parent.create();
+    await f.writeAsString(jsonEncode(m.toJson()));
+    Future<RecordingFinalManifest?> check({String? path, String? key}) async =>
+        RecordingFinalManifest.verifiedCopy(
+          path: path ?? f.path,
+          key: key ?? 'session-a/Recording Manifest.json',
+          metadata: m.toJson(),
+          digest: await sha256File(f),
+          bytes: await f.length(),
+        );
+    expect((await check())?.id, m.id);
+    expect(await check(key: 'other/Recording Manifest.json'), isNull);
+    expect(await check(path: 'other/Shared Recording Manifest.json'), isNull);
+    await f.writeAsString(
+      jsonEncode(m.toJson()).replaceFirst('Player', 'Change'),
+    );
+    expect(await check(), isNull);
+  });
 
   Future<void> publish(
     List<ExpectedRemoteSegment> parts, {

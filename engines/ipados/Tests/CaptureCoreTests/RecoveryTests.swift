@@ -3,6 +3,15 @@ import XCTest
 @testable import CaptureCore
 
 final class RecoveryTests: XCTestCase {
+    func testSmallInitialAudioOffsetOnlyAtStart() {
+        for exported in [true, false] {
+            XCTAssertTrue(FragmentStore.coversAudio(start: 0.001417, end: 300, expected: 300, finalPart: false, exported: exported, firstPart: true))
+            XCTAssertFalse(FragmentStore.coversAudio(start: 0.001417, end: 300, expected: 300, finalPart: false, exported: exported))
+            XCTAssertFalse(FragmentStore.coversAudio(start: 0.006, end: 300, expected: 300, finalPart: false, exported: exported, firstPart: true))
+            XCTAssertFalse(FragmentStore.coversAudio(start: 0.001417, end: 299, expected: 300, finalPart: false, exported: exported, firstPart: true))
+        }
+    }
+
     func testPassthroughRoundingAtFiveMinuteJoin() {
         let expected = 600.0333333333333 - 300.0316666666667
         XCTAssertFalse(FragmentStore.coversAudio(start: 0, end: 300, expected: expected, finalPart: false))

@@ -48,7 +48,9 @@ void main() {
     await tester.pumpWidget(MaterialApp(home: OnboardingPage(model: model)));
     expect(find.byType(TextField), findsNothing);
     await tester.tap(find.text('Next'));
-    await tester.pumpAndSettle();
+    // The console illustration loops continuously on this page.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('Record your gameplay'), findsOneWidget);
     expect(find.text('Connect your equipment'), findsNothing);
     await tester.ensureVisible(find.byTooltip('Back'));

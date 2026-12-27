@@ -4,6 +4,7 @@ import 'package:studio_media/studio_media.dart' show MediaToolchain;
 import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 import 'stream_import_direct.dart';
+import 'storage_policy.dart';
 import 'stream_import_embedded.dart';
 import 'stream_import_service.dart';
 export 'stream_import_service.dart' show StreamImport;
@@ -12,13 +13,15 @@ Future<void> importStream(
   BuildContext context, {
   required Directory support,
   required String workspaceId,
+  ReplayRoom? makeRoom,
   required String? ffmpegPath,
   required Future<void> Function(StreamImport item) publish,
 }) async {
   final sent = await showDialog<bool>(
     context: context,
     barrierDismissible: false,
-    builder: (_) => _ImportDialog(support, workspaceId, ffmpegPath, publish),
+    builder: (_) =>
+        _ImportDialog(support, workspaceId, ffmpegPath, publish, makeRoom),
   );
   if (sent == true && context.mounted) {
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(
@@ -28,7 +31,14 @@ Future<void> importStream(
 }
 
 class _ImportDialog extends StatefulWidget {
-  const _ImportDialog(this.support, this.workspace, this.ffmpeg, this.publish);
+  const _ImportDialog(
+    this.support,
+    this.workspace,
+    this.ffmpeg,
+    this.publish,
+    this.makeRoom,
+  );
+  final ReplayRoom? makeRoom;
   final Directory support;
   final String workspace;
   final String? ffmpeg;
@@ -43,7 +53,24 @@ class _ImportDialogState extends State<_ImportDialog> {
   late final _service = StreamImportService(widget.support, widget.workspace);
   late final _direct = DirectReplay(widget.support, widget.workspace);
   final _embedded = EmbeddedReplay();
+  bool _paused = false;
+  Future<void> _reserve(int bytes, [void Function()? pauseForSpace]) async {
+    final callback = widget.makeRoom;
+    if (callback == null) return;
+    bool active() => mounted && !_paused;
+    await callback(bytes, (message) {
+      pauseForSpace?.call();
+      if (active()) setState(() => _progress = ImportProgress(message));
+    }, active);
+    if (!active()) {
+      throw const ImportFailure(
+        'Download paused. Use the same link to continue.',
+      );
+    }
+  }
+
   void _pause() {
+    _paused = true;
     _embedded.pause();
     _service.pause();
     _direct.pause();
@@ -95,6 +122,7 @@ class _ImportDialogState extends State<_ImportDialog> {
   Future<void> _run(Future<void> Function() action) async {
     if (_busy) return;
     setState(() {
+      _paused = false;
       _error = null;
       _progress = const ImportProgress('Checking video…');
     });
@@ -127,7 +155,7 @@ class _ImportDialogState extends State<_ImportDialog> {
       });
       _video = await _direct.download(_link.text, (progress) {
         if (mounted) setState(() => _progress = progress);
-      });
+      }, reserveBytes: widget.makeRoom == null ? null : _reserve);
       _source = 'File';
       _recorded = null;
       return;
@@ -139,9 +167,24 @@ class _ImportDialogState extends State<_ImportDialog> {
         _progress = const ImportProgress('Finding replay…');
       });
       final file = _service.replay(link);
-      final date = await _embedded.download(link, file, (progress) {
-        if (mounted) setState(() => _progress = progress);
-      });
+      DateTime? date;
+      for (var retry = 0; ; retry++) {
+        try {
+          date = await _embedded.download(link, file, (progress) {
+            if (mounted) setState(() => _progress = progress);
+          }, reserveBytes: widget.makeRoom == null ? null : _reserve);
+          break;
+        } on ReplaySpacePause {
+          if (_paused || !mounted || retry >= 3) {
+            throw const ImportFailure(
+              'Download paused. Use the same link to continue.',
+            );
+          }
+          setState(
+            () => _progress = const ImportProgress('Resuming download…'),
+          );
+        }
+      }
       _video = file;
       _source = link.platform;
       _recorded = date?.toLocal();
@@ -194,7 +237,7 @@ class _ImportDialogState extends State<_ImportDialog> {
     });
     final date = await _service.download(link, widget.ffmpeg!, (value) {
       if (mounted) setState(() => _progress = value);
-    });
+    }, reserveBytes: widget.makeRoom == null ? null : _reserve);
     _video = _service.replay(link);
     _source = link.platform;
     _recorded = date?.toLocal();
@@ -306,6 +349,7 @@ class _ImportDialogState extends State<_ImportDialog> {
                       ? null
                       : () => setState(() {
                           _video = null;
+                          _paused = false;
                           _error = null;
                         }),
                   child: const Text('Choose another video'),

@@ -64,7 +64,7 @@ void main() {
       await _settle(tester, () => voice.value.isPlaying);
       expect(calls, [true, false]);
       expect(voice.value.position, const Duration(seconds: 6));
-      expect(game.value.volume, .32);
+      expect(game.value.volume, .15);
       await game.setPlaybackSpeed(2);
       await _settle(tester, () => voice.value.playbackSpeed == 2);
       await game.pause();
@@ -90,9 +90,58 @@ void main() {
     },
   );
 
-  testWidgets('failure to open call audio keeps the video playing', (
-    tester,
-  ) async {
+  for (final cancel in [true, false]) {
+    testWidgets('voice startup holds video, cancel = $cancel', (tester) async {
+      final game = _Player(first),
+          voice = _Player(second)..initialization = Completer<void>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PlaybackPage(
+            title: 'Recording',
+            autoPlay: true,
+            parts: [PlaybackPart(first.path, const Duration(seconds: 20))],
+            controllerFactory: (file) => file.path == first.path ? game : voice,
+            voices: (preview) async => [
+              {'path': second.path, 'durationUs': 20000000, 'offsetUs': 0},
+            ],
+          ),
+        ),
+      );
+      await _settle(tester, () => _ready(tester));
+      await tester.tap(find.text('Voices'));
+      await _settle(tester, () => voice.initializations == 1);
+      expect(game.value.isPlaying, isFalse);
+      expect(find.textContaining('Loading voices'), findsOneWidget);
+      if (cancel) {
+        await tester.tap(find.text('Turn off voices'));
+        await _settle(tester, () => game.value.isPlaying);
+        expect(game.value.volume, 1);
+      }
+      voice.initialization!.complete();
+      await tester.pump();
+      if (cancel) {
+        expect(voice.plays, 0);
+        expect(game.value.isPlaying, isTrue);
+      } else {
+        await _settle(
+          tester,
+          () => voice.value.isPlaying && game.value.isPlaying,
+        );
+        expect(game.value.volume, .15);
+        voice.value = voice.value.copyWith(isBuffering: true);
+        await _settle(tester, () => !game.value.isPlaying);
+        voice.value = voice.value.copyWith(isBuffering: false);
+        await _settle(tester, () => game.value.isPlaying);
+        await tester.tap(find.byTooltip('Pause'));
+        await _settle(tester, () => !game.value.isPlaying);
+        await tester.tap(find.text('Voices'));
+        await tester.pump();
+        expect(game.value.isPlaying, isFalse);
+      }
+    });
+  }
+
+  testWidgets('failure to open call audio waits for opt-out', (tester) async {
     final game = _Player(first), voice = _Player(second)..failInitialize = true;
     await tester.pumpWidget(
       MaterialApp(
@@ -113,8 +162,10 @@ void main() {
       tester,
       () => find.text('Retry voices').evaluate().isNotEmpty,
     );
+    expect(game.value.isPlaying, isFalse);
+    await tester.tap(find.text('Turn off voices'));
+    await _settle(tester, () => game.value.isPlaying);
     expect(game.value.volume, 1);
-    expect(game.value.isPlaying, isTrue);
     expect(voice.disposals, 1);
   });
 

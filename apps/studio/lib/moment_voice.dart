@@ -12,6 +12,31 @@ class _Take extends Span {
   final int origin;
 }
 
+bool validVoiceHeader(Uint8List b, int bytes) {
+  if (b.length != 44) return false;
+  final h = ByteData.sublistView(b);
+  int u16(int i) => h.getUint16(i, Endian.little);
+  int u32(int i) => h.getUint32(i, Endian.little);
+  final size = u32(40);
+  if (String.fromCharCodes(b, 0, 4) != 'RIFF' ||
+      String.fromCharCodes(b, 8, 16) != 'WAVEfmt ' ||
+      String.fromCharCodes(b, 36, 40) != 'data' ||
+      u32(16) != 16 ||
+      u16(20) != 1 ||
+      u16(22) != 1 ||
+      u32(24) != 48000 ||
+      u32(28) != 96000 ||
+      u16(32) != 2 ||
+      u16(34) != 16 ||
+      size == 0 ||
+      size.isOdd ||
+      size + 44 != bytes ||
+      u32(4) != size + 36) {
+    return false;
+  }
+  return true;
+}
+
 /// Only trust the PCM file produced by Studio's Rust voice engine. A partial
 /// speaker stem or an unrelated Discord call is never eligible.
 Future<_Take?> _open(File file, int start) async {
@@ -22,27 +47,10 @@ Future<_Take?> _open(File file, int start) async {
   final input = await file.open();
   try {
     final b = await input.read(44);
-    if (b.length != 44) return null;
-    final h = ByteData.sublistView(b);
-    int u16(int i) => h.getUint16(i, Endian.little);
-    int u32(int i) => h.getUint32(i, Endian.little);
-    final size = u32(40);
-    if (String.fromCharCodes(b, 0, 4) != 'RIFF' ||
-        String.fromCharCodes(b, 8, 16) != 'WAVEfmt ' ||
-        String.fromCharCodes(b, 36, 40) != 'data' ||
-        u32(16) != 16 ||
-        u16(20) != 1 ||
-        u16(22) != 1 ||
-        u32(24) != 48000 ||
-        u32(28) != 96000 ||
-        u16(32) != 2 ||
-        u16(34) != 16 ||
-        size == 0 ||
-        size.isOdd ||
-        size + 44 != await input.length() ||
-        u32(4) != size + 36) {
-      return null;
-    }
+    final size = b.length == 44
+        ? ByteData.sublistView(b).getUint32(40, Endian.little)
+        : 0;
+    if (!validVoiceHeader(b, await input.length())) return null;
     return _Take(file, start, start, start + size * 1000 ~/ 96);
   } finally {
     await input.close();
@@ -140,6 +148,10 @@ final _game = RegExp(
   r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$',
 );
 
+Future<_Take?> _mix(Directory dir, int start) async =>
+    await _open(File(p.join(dir.path, 'Recovered.wav')), start) ??
+    await _open(File(p.join(dir.path, 'Voices.wav')), start);
+
 Future<File> localVoiceForSharing(
   RecordingRecord record, {
   Directory? documents,
@@ -152,10 +164,7 @@ Future<File> localVoiceForSharing(
           _game.firstMatch(p.basename(entry.path))?.group(1) != record.id) {
         continue;
       }
-      final take = await _open(
-        File(p.join(entry.path, 'Voices.wav')),
-        record.startUtc.microsecondsSinceEpoch,
-      );
+      final take = await _mix(entry, record.startUtc.microsecondsSinceEpoch);
       if (take != null) takes.add(take.file);
     }
   }
@@ -179,6 +188,7 @@ Future<List<Map<String, Object?>>> momentVoices(
   Iterable<RemoteFile> shared = const [],
   bool previewOnly = false,
   Future<String> Function(RemoteFile)? download,
+  Future<String> Function(RemoteFile)? streamVoice,
 }) async {
   if (ranges.isEmpty) return [];
   try {
@@ -195,10 +205,7 @@ Future<List<Map<String, Object?>>> momentVoices(
         final start = starts[match?.group(1)];
         if (start == null || !ranges.any((r) => r.end > start)) continue;
         try {
-          final take = await _open(
-            File(p.join(entity.path, 'Voices.wav')),
-            start,
-          );
+          final take = await _mix(entity, start);
           if (take != null && ranges.any((r) => r.intersect(take) != null)) {
             localIds.add(match!.group(1)!);
             candidates.add(take);
@@ -211,7 +218,8 @@ Future<List<Map<String, Object?>>> momentVoices(
     // Availability comes from linked metadata. Never fetch call audio just
     // because somebody opened the player.
     final coverage = <Span>[...candidates];
-    if (previewOnly || download != null) {
+    final remoteSources = <int, RemoteFile>{};
+    if (previewOnly || download != null || streamVoice != null) {
       final records = {for (final r in recordings) r.id: r};
       for (final file in shared) {
         final ref = file.metadata['studioVoice'];
@@ -246,7 +254,8 @@ Future<List<Map<String, Object?>>> momentVoices(
           continue;
         }
         try {
-          if (previewOnly) {
+          if (previewOnly || streamVoice != null) {
+            remoteSources[coverage.length] = file;
             coverage.add(Span(start, start + (file.bytes - 44) * 1000 ~/ 96));
             continue;
           }
@@ -276,6 +285,26 @@ Future<List<Map<String, Object?>>> momentVoices(
             'offsetUs': 0,
           },
       ];
+    }
+    // During playback open only the takes actually used by this timeline.
+    // Exports still verify and analyse every complete overlapping WAV.
+    if (streamVoice != null && remoteSources.isNotEmpty) {
+      final paths = <int, String>{};
+      final rows = <Map<String, Object?>>[];
+      for (final slice in timelineSlices(ranges, coverage)) {
+        final i = slice.source;
+        if (i != null && !paths.containsKey(i)) {
+          paths[i] = i < candidates.length
+              ? candidates[i].file.path
+              : await streamVoice(remoteSources[i]!);
+        }
+        rows.add({
+          'path': paths[i],
+          'offsetUs': slice.offset,
+          'durationUs': slice.length,
+        });
+      }
+      return rows;
     }
     candidates.sort((a, b) {
       final cmp = b.length.compareTo(a.length);

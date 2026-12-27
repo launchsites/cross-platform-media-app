@@ -38,7 +38,7 @@ class VoiceWindow {
   }
 }
 
-/// Follow the video clock. Audio never drives a seek or stalls gameplay playback.
+/// Pause only for voice-covered sections, preserving the user’s play intent.
 class PlaybackVoices {
   PlaybackVoices(
     this.load,
@@ -79,7 +79,7 @@ class PlaybackVoices {
   Future<void> preview() async {
     try {
       final list = _parse(await load(true));
-      if (_closed) return;
+      if (_closed || _resolved) return;
       windows = list;
       if (windows.isNotEmpty) refresh();
     } catch (_) {
@@ -87,26 +87,118 @@ class PlaybackVoices {
     }
   }
 
+  // A voice hold differs from Pause. Only a hold resumes automatically.
+  bool held = false;
+  Duration? _priming;
+
+  int _request = 0;
+  Timer? _ticker;
+  final _clock = Stopwatch();
+  static int? _lastLoadMs;
+  int? get remainingSeconds {
+    final estimate = _lastLoadMs;
+    if (!loading ||
+        estimate == null ||
+        estimate <= _clock.elapsedMilliseconds) {
+      return null;
+    }
+    return ((estimate - _clock.elapsedMilliseconds) / 1000).ceil();
+  }
+
+  void _loading(bool value, {bool completed = false}) {
+    if (loading == value) return;
+    loading = value;
+    _ticker?.cancel();
+    if (value) {
+      _clock
+        ..reset()
+        ..start();
+      _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (_clock.elapsed >= const Duration(seconds: 25)) {
+          ++_request;
+          failed = true;
+          _resolved = false;
+          _loading(false);
+          unawaited(_discard());
+        } else {
+          refresh();
+        }
+      });
+    } else {
+      _clock.stop();
+      if (completed && _clock.elapsedMilliseconds >= 300) {
+        _lastLoadMs = _clock.elapsedMilliseconds;
+      }
+    }
+    refresh();
+  }
+
+  void _hold() {
+    final game = _game;
+    if (!_playing || game == null) return;
+    held = true;
+    if (game.value.isPlaying) unawaited(game.pause().catchError((Object _) {}));
+  }
+
+  void pauseIntent() {
+    held = false;
+    _playing = false;
+    _queue();
+    refresh();
+  }
+
+  void playIntent() {
+    held = true;
+    _playing = true;
+    _queue();
+    refresh();
+  }
+
   Future<void> toggle() async {
-    if (_closed || loading) return;
-    failed = false;
-    if (!_resolved) {
-      loading = true;
+    if (_closed) return;
+    if (enabled) {
+      ++_request;
+      enabled = false;
+      failed = false;
+      _loading(false);
+      unawaited(_discard());
+      final game = _game;
+      final resume = held && _playing;
+      held = false;
       refresh();
+      if (game != null) {
+        await game.setVolume(1);
+        if (resume && !_closed && !enabled && identical(game, _game)) {
+          await game.play();
+        }
+      }
+      return;
+    }
+    enabled = true;
+    await retry();
+  }
+
+  Future<void> retry() async {
+    if (_closed || !enabled) return;
+    final request = ++_request;
+    failed = false;
+    if (active != null) _hold();
+    if (!_resolved) {
+      _loading(true);
       try {
         final list = _parse(await load(false));
-        if (_closed) return;
+        if (_closed || request != _request) return;
         if (list.isEmpty) throw const FormatException('Missing voices');
         windows = list;
         _resolved = true;
       } catch (_) {
-        if (_closed) return;
+        if (_closed || request != _request) return;
         failed = true;
-      } finally {
-        loading = false;
+        _loading(false);
+        refresh();
+        return;
       }
     }
-    enabled = _resolved && !enabled;
     refresh();
     _queue();
   }
@@ -117,6 +209,7 @@ class PlaybackVoices {
     required bool playing,
     required double rate,
   }) {
+    if (!identical(player, _game)) held = false;
     _game = player;
     _position = position.inMicroseconds;
     _playing = playing;
@@ -145,77 +238,135 @@ class PlaybackVoices {
     }
   }
 
+  void _voiceChanged() {
+    final v = _audio?.value;
+    if (_closed || !enabled || v == null) return;
+    if (v.hasError || v.isBuffering || held) _queue();
+  }
+
   Future<void> _drain() async {
     try {
       while (_dirty && !_closed) {
         _dirty = false;
         final game = _game;
-        final slice = enabled && _playing && game != null ? active : null;
-        if (slice == null || game == null) {
+        if (!enabled) continue;
+        final slice = active;
+        if (game == null || !_playing || slice == null) {
+          _priming = null;
           if (_audio?.value.isPlaying == true) await _audio!.pause();
-          if (!enabled) await _discard();
-          if (game != null &&
-              identical(game, _game) &&
-              game.value.volume != 1) {
+          if (game != null && game == _game && game.value.volume != 1) {
             await game.setVolume(1);
+          }
+          if (_resolved) _loading(false);
+          if (game != null &&
+              game == _game &&
+              held &&
+              _playing &&
+              slice == null &&
+              active == null) {
+            held = false;
+            await game.play();
           }
           continue;
         }
-        if (_path != slice.path) {
-          await _discard();
-          if (_closed || _dirty) continue;
-          final file = File(slice.path);
-          final voice = factory?.call(file) ?? VideoPlayerController.file(file);
-          _audio = voice;
-          await voice.initialize().timeout(const Duration(seconds: 15));
-          _path = slice.path;
-          _dirty = true;
+        if (!_resolved || failed) {
+          _hold();
           continue;
         }
-        final voice = _audio!;
-        if (voice.value.hasError) {
-          throw StateError('Voice playback unavailable');
-        }
-        final target = Duration(
-          microseconds: slice.offset + _position - slice.start,
-        );
-        if (!voice.value.isPlaying ||
-            (voice.value.position - target).abs() >
-                const Duration(milliseconds: 200)) {
-          await voice.seekTo(target);
-        }
-        if (_closed ||
-            !_playing ||
-            !enabled ||
-            !identical(game, _game) ||
-            active != slice) {
-          continue;
-        }
-        if (voice.value.playbackSpeed != _rate) {
-          await voice.setPlaybackSpeed(_rate);
-        }
-        if (_closed ||
-            !_playing ||
-            !enabled ||
-            !identical(game, _game) ||
-            active != slice) {
-          continue;
-        }
-        if (!voice.value.isPlaying) await voice.play();
-        if (!_closed && identical(game, _game) && game.value.volume != .32) {
-          await game.setVolume(.32);
-        }
-      }
-    } catch (_) {
-      if (!_closed) {
-        failed = true;
-        enabled = false;
-        _resolved = false;
-        await _discard();
+        final request = _request;
+        bool current() =>
+            !_closed &&
+            enabled &&
+            request == _request &&
+            _playing &&
+            identical(game, _game) &&
+            active == slice;
         try {
-          await _game?.setVolume(1);
-        } catch (_) {}
-        if (!_closed) refresh();
+          if (_path != slice.path) {
+            _hold();
+            _loading(true);
+            await _discard();
+            if (!current()) continue;
+            final uri = Uri.tryParse(slice.path);
+            final streaming =
+                uri != null &&
+                uri.scheme == 'http' &&
+                uri.host == '127.0.0.1' &&
+                uri.hasPort &&
+                uri.path.endsWith('.wav');
+            final voice = streaming
+                ? VideoPlayerController.networkUrl(uri)
+                : factory?.call(File(slice.path)) ??
+                      VideoPlayerController.file(File(slice.path));
+            _audio = voice;
+            await voice.initialize().timeout(const Duration(seconds: 15));
+            if (_closed || request != _request) continue;
+            voice.addListener(_voiceChanged);
+            _path = slice.path;
+            _dirty = true;
+            continue;
+          }
+          final voice = _audio!;
+          if (voice.value.hasError) {
+            throw StateError('Voice playback unavailable');
+          }
+          final target = Duration(
+            microseconds: slice.offset + _position - slice.start,
+          );
+          // play() can be acknowledged before the native decoder receives
+          // audio. Require a moving clock at the requested position.
+          if (_priming != null &&
+              _priming == target &&
+              voice.value.isPlaying &&
+              voice.value.position <= target &&
+              !voice.value.isCompleted) {
+            continue;
+          }
+          if (!voice.value.isPlaying ||
+              (voice.value.position - target).abs() >
+                  const Duration(milliseconds: 200)) {
+            _hold();
+            _loading(true);
+            if (factory == null) _priming = target;
+            await voice.seekTo(target).timeout(const Duration(seconds: 15));
+          }
+          if (!current()) continue;
+          if (voice.value.playbackSpeed != _rate) {
+            await voice.setPlaybackSpeed(_rate);
+          }
+          if (!current()) continue;
+          if (!voice.value.isPlaying) {
+            await voice.play().timeout(const Duration(seconds: 15));
+          }
+          if (!current()) continue;
+          if (voice.value.isBuffering ||
+              !voice.value.isPlaying ||
+              (_priming != null &&
+                  voice.value.position <= target &&
+                  !voice.value.isCompleted)) {
+            _hold();
+            _loading(true);
+            continue;
+          }
+          _priming = null;
+          if (game.value.volume != .15) await game.setVolume(.15);
+          if (!current()) continue;
+          if (held) {
+            held = false;
+            await game.play();
+          }
+          if (current()) _loading(false, completed: true);
+        } catch (_) {
+          if (_closed || request != _request) continue;
+          await _discard();
+          if (_closed || request != _request) continue;
+          if (active != slice) continue;
+          _hold();
+          failed = true;
+          _resolved = false;
+          _loading(false);
+          refresh();
+        }
       }
     } finally {
       _busy = false;
@@ -224,7 +375,9 @@ class PlaybackVoices {
 
   Future<void> _discard() async {
     final voice = _audio;
+    voice?.removeListener(_voiceChanged);
     _audio = null;
+    _priming = null;
     _path = null;
     try {
       await voice?.dispose();
@@ -233,6 +386,7 @@ class PlaybackVoices {
 
   void dispose() {
     _closed = true;
+    _ticker?.cancel();
     unawaited(_discard());
   }
 }

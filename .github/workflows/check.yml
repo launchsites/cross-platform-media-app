@@ -10,6 +10,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  windows-voice:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Check Discord mixer, endpoints and Windows voice DLL
+        working-directory: engines/discord_voice
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Rust toolchain installation failed.' }
+          cargo +1.95.0 test --locked --lib
+          if ($LASTEXITCODE -ne 0) { throw 'Voice checks failed.' }
+          cargo +1.95.0 rustc --locked --release --lib --crate-type cdylib --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path target/x86_64-pc-windows-msvc/release/studio_voice.dll)) { throw 'Voice build failed.' }
+
   windows-update:
     runs-on: windows-2022
     timeout-minutes: 8
@@ -167,6 +185,9 @@ jobs:
         working-directory: apps/studio
         shell: pwsh
         run: |
+          $env:STUDIO_TEST_FFMPEG = (Get-Command ffmpeg.exe).Source
+          flutter test --no-pub test/windows_preview_test.dart test/upload_cleanup_test.dart test/storage_inventory_test.dart test/storage_policy_test.dart test/voice_meter_test.dart test/discord_voice_test.dart test/stream_import_test.dart test/playback_server_test.dart test/transfers_failure_layout_test.dart
+          if ($LASTEXITCODE -ne 0) { throw 'Windows playback, storage or transfer checks failed.' }
           flutter test --no-pub test/widget_test.dart test/apple_bridge_test.dart test/workspace_destination_test.dart test/local_transfer_test.dart test/nearby_send_test.dart test/replay_phase_test.dart test/replay_fingerprint_test.dart test/moments_sync_test.dart
           if ($LASTEXITCODE -ne 0) { throw 'Native smoke tests failed.' }
       - name: Compile Windows application source

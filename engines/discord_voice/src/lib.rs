@@ -89,10 +89,13 @@ fn voice_endpoint(raw: &str) -> Option<String> {
         .unwrap_or(raw)
         .trim_end_matches('/');
     let (authority, path) = raw.split_once('/').unwrap_or((raw, ""));
-    let host = authority
-        .strip_suffix(":443")
-        .or_else(|| authority.strip_suffix(":8443"))
-        .unwrap_or(authority);
+    // Discord can allocate a different TLS edge port per voice session.
+    // Preserve the allocated port and routing path when connecting.
+    let host = match authority.split_once(':') {
+        Some((host, "443" | "2053" | "2083" | "2087" | "2096" | "8443")) => host,
+        Some(_) => return None,
+        None => authority,
+    };
     if !host.ends_with(".discord.media")
         || host.split('.').any(|label| {
             label.is_empty()
@@ -229,6 +232,26 @@ pub extern "C" fn studio_voice_state() -> i32 {
         .and_then(|slot| slot.as_ref()?.sink.0.lock().ok().map(|rx| rx.state))
         .unwrap_or(0)
 }
+// Never wait for file I/O on the UI thread. A missed poll can be skipped.
+#[no_mangle]
+pub extern "C" fn studio_voice_peak() -> i32 {
+    let Ok(slot) = ACTIVE.try_lock() else {
+        return 0;
+    };
+    let Some(session) = slot.as_ref() else {
+        return 0;
+    };
+    let Ok(mut rx) = session.sink.0.try_lock() else {
+        return 0;
+    };
+    if rx.state != 3 {
+        return 0;
+    }
+    rx.audio
+        .as_mut()
+        .map_or(0, |audio| i32::from(audio.take_peak()))
+}
+
 // Called on a worker isolate. Finalising long files must not block game capture.
 #[no_mangle]
 pub extern "C" fn studio_voice_stop_at(timeline_us: i64) -> i32 {
@@ -266,6 +289,10 @@ mod endpoint_tests {
             "example.discord.media:443",
             "example.discord.media",
             "example.discord.media:443/1234",
+            "example.discord.media:2053",
+            "c-lhr09-12345678.discord.media:2083",
+            "example.discord.media:2087/1234",
+            "example.discord.media:2096/route-1/1234",
         ] {
             assert_eq!(voice_endpoint(address).as_deref(), Some(address));
         }
@@ -274,6 +301,11 @@ mod endpoint_tests {
     fn require_known_authority() {
         for address in [
             "example.discord.media:80",
+            "example.discord.media:2083:443",
+            "example.discord.media:2083@other.example",
+            "example.discord.media:2096/../",
+            "example.discord.media:2087/route?token",
+            "localhost:2053",
             "localhost:8443",
             "example.discord.media.example.org",
             "evil@example.discord.media",

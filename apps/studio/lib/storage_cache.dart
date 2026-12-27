@@ -1,6 +1,9 @@
 part of 'workspace_controller.dart';
 
 extension StudioStorage on WorkspaceController {
+  static final _progress = Expando<ValueNotifier<(String, double?)?>>();
+  ValueNotifier<(String, double?)?> get cleanupProgress =>
+      _progress[this] ??= ValueNotifier<(String, double?)?>(null);
   static final _clearing = Expando<bool>();
   static final _usageRevision = Expando<int>();
   bool get clearingDownloads => _clearing[this] == true;
@@ -44,7 +47,7 @@ extension StudioStorage on WorkspaceController {
         _storageApprovedId == id) {
       return;
     }
-    if (storagePolicy.aboveTarget(used + forecastPartBytes)) {
+    if (storagePolicy.aboveTarget(used + forecastRetainedBytes)) {
       _storageWarningId = id;
       notifyListeners();
     }
@@ -58,6 +61,8 @@ extension StudioStorage on WorkspaceController {
               as num?
         : null,
   );
+
+  int get forecastRetainedBytes => forecastPartBytes * (Platform.isIOS ? 2 : 1);
 
   int get forecastSpaceNeeded {
     final destination = workspace?.destinationPath;
@@ -79,7 +84,13 @@ extension StudioStorage on WorkspaceController {
     final paths = <String>{};
     for (final r in database!.recordings()) {
       for (final s in database!.segments(r.id)) {
-        paths.add(resolveLocalMediaPath(s.path));
+        final path = resolveLocalMediaPath(s.path);
+        paths.add(path);
+        if (Platform.isIOS &&
+            p.dirname(p.dirname(path)) == p.join(support.path, 'Capture') &&
+            path.endsWith('.mp4')) {
+          paths.add(p.setExtension(path, '.fragmented.mp4'));
+        }
       }
       final saved = database!.readSetting(
         'originals.${sha256.convert(utf8.encode(r.id))}',
@@ -98,7 +109,7 @@ extension StudioStorage on WorkspaceController {
     return total;
   }
 
-  bool get storageIdle =>
+  bool get _mediaIdle =>
       !_shuttingDown &&
       !busy &&
       !recording &&
@@ -107,8 +118,447 @@ extension StudioStorage on WorkspaceController {
       !finalizingCapture &&
       !preparingMedia &&
       _fileShareWork == null &&
-      exportPhase == null &&
-      !jobs.any((j) => !j.terminal);
+      exportPhase == null;
+
+  bool get storageIdle => _mediaIdle && !jobs.any((j) => !j.terminal);
+
+  Future<Map<String, int>> cacheBreakdown() async {
+    if (Platform.isWindows) {
+      // Never scan the user's Documents directory or an external capture drive.
+      return measureStudioFolders({'Library/Application Support': support});
+    }
+    final docs = await getApplicationDocumentsDirectory();
+    // Only iOS app-container roots. Library already includes Application Support.
+    return measureStudioFolders({
+      'Documents': docs,
+      'Library': support.parent,
+      'tmp': Directory(p.join(docs.parent.path, 'tmp')),
+    });
+  }
+
+  String? get cleanupBlocker {
+    if (_shuttingDown || loading || connections == null) {
+      return 'Studio is starting up.';
+    }
+    if (clearingDownloads) return 'Checking storage…';
+    if (recording || finalizingCapture) {
+      return 'Finish recording and saving first.';
+    }
+    if (discordVoice.active || discordVoice.saving) {
+      return 'Finish saving Discord voices first.';
+    }
+    if (streamingBusy || broadcastHealth.active) return 'Stop streaming first.';
+    if (exportPhase != null || _fileShareWork != null) {
+      return 'Finish preparing or exporting the video first.';
+    }
+    if (busy) return 'Studio is busy. Try again in a moment.';
+    return null;
+  }
+
+  bool get canCleanMedia => cleanupBlocker == null;
+
+  Future<void> _connectForCleanup() async {
+    if (!canCleanMedia) throw StateError(cleanupBlocker!);
+    final accounts = connections!;
+    if (accounts.telegram?.ready != true &&
+        database?.readSetting('connected.telegram') == true) {
+      await accounts.connectTelegram();
+      for (
+        var i = 0;
+        i < 40 &&
+            accounts.telegram?.ready != true &&
+            identical(accounts, connections);
+        i++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+      }
+    }
+    if (!canCleanMedia ||
+        !identical(accounts, connections) ||
+        accounts.telegram?.ready != true) {
+      throw StateError(
+        cleanupBlocker ??
+            'Open Telegram in Studio settings and reconnect, then try again.',
+      );
+    }
+  }
+
+  Future<int> clearTelegramMedia({int? retainBytes}) async {
+    await _connectForCleanup();
+    final account = connections!.telegram!;
+    // The partial download directory is also managed by TDLib. Do not
+    // reclaim it during transfers or while a download could be resumed.
+    final tempSafe = !jobs.any(
+      (j) =>
+          j.direction == TransferDirection.download && !j.terminal ||
+          {
+            TransferStatus.uploading,
+            TransferStatus.preparing,
+            TransferStatus.verifying,
+          }.contains(j.status),
+    );
+    _clearing[this] = true;
+    notifyListeners();
+    try {
+      final stats = await account.request('optimizeStorage', {
+        'size': retainBytes ?? 0,
+        'ttl': retainBytes == null ? 0 : 2147483647,
+        'count': retainBytes == null ? 0 : 2147483647,
+        'immunity_delay': 60,
+        'chat_ids': <int>[],
+        'exclude_chat_ids': <int>[],
+        'file_types': [
+          {'@type': 'fileTypeVideo'},
+          {'@type': 'fileTypeDocument'},
+          if (tempSafe && retainBytes == null) {'@type': 'fileTypeUnknown'},
+        ],
+        'return_deleted_file_statistics': true,
+        'chat_limit': 0,
+      }, const Duration(minutes: 2));
+      return (stats['size'] as int?) ?? 0;
+    } finally {
+      _clearing[this] = null;
+      _usageRevision[this] = storageRevision + 1;
+      if (!_shuttingDown) notifyListeners();
+    }
+  }
+
+  // Raw recovery copies require confirmation, including during imports.
+  Future<int> clearBackedUpCaptures({
+    bool keepPlayable = false,
+    int? needed,
+    Future<bool> Function()? stopWhen,
+    bool Function()? active,
+    required Future<bool> Function(int count, int bytes) confirm,
+  }) async {
+    if (cleanupProgress.value != null) {
+      throw StateError('Cleanup is already running.');
+    }
+    cleanupProgress.value = ('Connecting to Telegram…', null);
+    try {
+      await _connectForCleanup();
+      return await _clearVerified(
+        confirm,
+        keepPlayable,
+        needed,
+        stopWhen,
+        active,
+      );
+    } finally {
+      cleanupProgress.value = null;
+    }
+  }
+
+  Future<int> _clearVerified(
+    Future<bool> Function(int, int) confirm,
+    bool keepPlayable,
+    int? needed,
+    Future<bool> Function()? stopWhen,
+    bool Function()? active,
+  ) async {
+    void report(String text, [double? value]) {
+      cleanupProgress.value = (text, value);
+    }
+
+    report('Checking saved parts…');
+    final w = workspace;
+    if (!canCleanMedia || w == null || w.storageProviderId != 'telegram') {
+      throw StateError(
+        'Finish recording and refresh your Telegram gallery first.',
+      );
+    }
+    final account = connections!.telegram!;
+    final db = database!;
+    final desktop = Platform.isWindows;
+    final root = desktop
+        ? recordingRoot
+        : Directory(p.join(support.path, 'Capture'));
+    if (desktop && needed != null && !p.isWithin(support.path, root.path)) {
+      return 0;
+    }
+    bool current() =>
+        (active?.call() ?? true) &&
+        (!desktop ||
+            (storageIdle && p.equals(root.path, recordingRoot.path))) &&
+        _mediaIdle &&
+        !discordVoice.active &&
+        !discordVoice.saving &&
+        identical(account, connections?.telegram) &&
+        account.ready &&
+        identical(db, database) &&
+        workspace?.id == w.id &&
+        workspace?.storageDestinationId == w.storageDestinationId &&
+        workspace?.storageProviderId == 'telegram';
+    Future<void> online() async {
+      if (!current() ||
+          !StudioStoragePolicy.telegramReady(
+            await account.request('getCurrentState'),
+          ) ||
+          !current()) {
+        throw StateError('Reconnect Telegram and try again.');
+      }
+    }
+
+    bool safe(String id) =>
+        current() &&
+        !jobs.any(
+          (j) =>
+              j.status != TransferStatus.completed &&
+              j.status != TransferStatus.cancelled &&
+              (j.remoteKey.startsWith('$id/') ||
+                  p.basename(p.dirname(j.localPath)).toLowerCase() ==
+                      id.toLowerCase()),
+        );
+    _clearing[this] = true;
+    notifyListeners();
+    try {
+      // Relaunch can replay segmentReady for every closed iPad fragment.
+      // Queue the request behind those checks without disabling the cache.
+      var initial = _pendingMediaWork;
+      for (var i = 0; preparingMedia && i < 600; i++) {
+        if (_pendingMediaWork > initial) initial = _pendingMediaWork;
+        report(
+          'Checking saved parts · $_pendingMediaWork remaining',
+          1 - _pendingMediaWork / initial,
+        );
+        if (_shuttingDown ||
+            recording ||
+            !identical(account, connections?.telegram)) {
+          return 0;
+        }
+        await Future<void>.delayed(const Duration(seconds: 1));
+      }
+      if (preparingMedia) {
+        throw StateError(
+          'Studio is still checking video files. Please try again shortly.',
+        );
+      }
+      await online();
+      report("Checking uploads in Telegram…");
+      final scan = await RemoteRecordingIndex(_providerFor(w)).scan();
+      if (!current() || !scan.destinationAvailable || scan.truncated) {
+        throw StateError(
+          'Couldn’t verify your Telegram gallery. Please refresh it.',
+        );
+      }
+      final candidates = <String, List<LocalMediaFile>>{};
+      var scanned = 0;
+      var planned = 0;
+      final ordered = scan.recordings.toList();
+      bool cleared(String id) =>
+          db.readSetting(
+            'recoveryRemoved.${sha256.convert(utf8.encode(id))}',
+          ) ==
+          true;
+      if (needed != null) {
+        ordered.sort(
+          (a, b) => cleared(a.id) == cleared(b.id)
+              ? a.startUtc.compareTo(b.startUtc)
+              : cleared(a.id)
+              ? -1
+              : 1,
+        );
+      }
+      for (final remote in ordered) {
+        if (!current() || needed != null && planned >= needed) break;
+        scanned++;
+        final id = remote.id;
+        if (!safe(id)) continue;
+        final local = db.recording(id);
+        if (local == null ||
+            local.workspaceId != w.id ||
+            localCopyRemoved(id) ||
+            local.deviceId == null ||
+            local.deviceId != identity?.deviceId ||
+            local.deviceId != remote.deviceId ||
+            local.creatorId != remote.creatorId ||
+            !local.captureComplete ||
+            !db.recordingMediaComplete(id) ||
+            db.readSetting(
+                  'captureIncident.${sha256.convert(utf8.encode(id))}',
+                ) !=
+                null) {
+          continue;
+        }
+        final parts = db.segments(id);
+        if (!verifiedUpload(
+          remote: remote,
+          parts: parts,
+          jobs: jobs,
+          provider: w.id,
+        )) {
+          continue;
+        }
+        final marker = 'recoveryRemoved.${sha256.convert(utf8.encode(id))}';
+        final alreadyCleared = db.readSetting(marker) == true;
+        if (alreadyCleared && keepPlayable) continue;
+        final files = <LocalMediaFile>[];
+        if (desktop) {
+          final originals = obsRecoveryFiles(
+            root,
+            db.readSetting('originals.${sha256.convert(utf8.encode(id))}'),
+            parts.length,
+          );
+          if (originals == null) continue;
+          if (!alreadyCleared) files.addAll(originals);
+        }
+        var checked = 0;
+        try {
+          for (final s in parts) {
+            final path = _managedSandboxPaths?.forIO(s.path) ?? s.path;
+            if (p.dirname(p.dirname(path)) != root.path ||
+                p.basename(p.dirname(path)).toLowerCase() != id.toLowerCase() ||
+                await File(path).length() != s.sizeBytes) {
+              break;
+            }
+            final source = desktop ? null : await recoveryCopy(path, s);
+            if (!desktop &&
+                source == null &&
+                (!alreadyCleared ||
+                    await FileSystemEntity.type(
+                          p.setExtension(path, '.fragmented.mp4'),
+                          followLinks: false,
+                        ) !=
+                        FileSystemEntityType.notFound)) {
+              break;
+            }
+            report(
+              'Checking recording $scanned of ${scan.recordings.length} · part ${checked + 1} of ${parts.length}',
+              (scanned - 1 + checked / parts.length) / scan.recordings.length,
+            );
+            if (source != null) {
+              final originalStat = await source.stat();
+              files.add(
+                LocalMediaFile(
+                  path: source.path,
+                  sizeBytes: originalStat.size,
+                  sha256: await cleanupDigest(source),
+                ),
+              );
+            }
+            checked++;
+            files.add(
+              LocalMediaFile(
+                path: path,
+                retain: keepPlayable,
+                verifiedStat: await uploadedPartSnapshot(
+                  part: s,
+                  path: path,
+                  provider: w.id,
+                  jobs: jobs,
+                ),
+                sizeBytes: s.sizeBytes,
+                sha256: s.sha256,
+              ),
+            );
+          }
+        } on FileSystemException {
+          continue;
+        } on FormatException {
+          continue;
+        }
+        if (checked == parts.length && files.isNotEmpty && safe(id)) {
+          candidates[id] = files;
+          planned += files.fold<int>(0, (n, f) => n + f.sizeBytes);
+        }
+      }
+      if (candidates.isEmpty || !current()) return 0;
+      final bytes = candidates.values
+          .expand((f) => f)
+          .where((f) => !f.retain)
+          .fold<int>(0, (n, f) => n + f.sizeBytes);
+      report("Ready to free space", 1);
+      if (stopWhen != null && await stopWhen()) return 0;
+      final raw = candidates.values
+          .expand((f) => f)
+          .any(
+            (f) =>
+                f.kind == LocalMediaFileKind.recordedOriginal ||
+                f.path.endsWith('.fragmented.mp4'),
+          );
+      if ((needed == null || raw) && !await confirm(candidates.length, bytes)) {
+        return 0;
+      }
+      await online();
+      report("Rechecking Telegram before removal…");
+      final fresh = await RemoteRecordingIndex(_providerFor(w)).scan();
+      if (!current() || !fresh.destinationAvailable || fresh.truncated) {
+        return 0;
+      }
+      final remover = LocalMediaRemoval(
+        recordingsRoot: root,
+        protectedRoots: [
+          for (final other in db.workspaces)
+            if (other.destinationPath != null)
+              Directory(other.destinationPath!),
+        ],
+      );
+      var freed = 0;
+      var index = 0;
+      for (final entry in candidates.entries) {
+        if (stopWhen != null && await stopWhen()) break;
+        index++;
+        var checks = 0;
+        final total = entry.value.length * 2;
+        void onCheck() {
+          report(
+            'Verifying recording $index of ${candidates.length} · check ${checks + 1} of $total',
+            (index - 1 + checks / total) / candidates.length,
+          );
+          checks++;
+        }
+
+        final id = entry.key;
+        if (!safe(id)) continue;
+        final remote = fresh.recordings.where((r) => r.id == id).singleOrNull;
+        if (remote == null ||
+            remote.deviceId != identity?.deviceId ||
+            remote.creatorId != db.recording(id)?.creatorId ||
+            !verifiedUpload(
+              remote: remote,
+              parts: db.segments(id),
+              jobs: jobs,
+              provider: w.id,
+            )) {
+          continue;
+        }
+        final plan = await remover.validate(
+          recordingId: id,
+          files: entry.value,
+          onCheck: onCheck,
+        );
+        if (!plan.canRemove || plan.missingPaths.isNotEmpty || !safe(id)) {
+          continue;
+        }
+        if (!StudioStoragePolicy.telegramReady(
+              await account.request('getCurrentState'),
+            ) ||
+            !safe(id)) {
+          break;
+        }
+        final result = await remover.remove(
+          plan,
+          stillSafe: () => safe(id),
+          onCheck: onCheck,
+        );
+        if (!result.completed || result.missingPaths.isNotEmpty) {
+          throw StateError(
+            'Cleanup stopped. Some files changed or could not be removed. Check your gallery.',
+          );
+        }
+        db.writeSetting(
+          '${keepPlayable ? 'recoveryRemoved' : 'removed'}.${sha256.convert(utf8.encode(id))}',
+          true,
+        );
+        freed += plan.bytes;
+      }
+      return freed;
+    } finally {
+      _clearing[this] = null;
+      _usageRevision[this] = storageRevision + 1;
+      if (!_shuttingDown) notifyListeners();
+    }
+  }
 
   Future<void> saveRecentDownloads({
     required Future<bool> Function(int count, int bytes) confirm,
@@ -197,6 +647,8 @@ extension StudioStorage on WorkspaceController {
   Future<int> clearRecordingCache({
     bool manual = true,
     List<RemoteRecording>? live,
+    Future<bool> Function()? enough,
+    bool Function()? active,
   }) async {
     if (clearingDownloads) {
       if (manual) {
@@ -207,7 +659,12 @@ extension StudioStorage on WorkspaceController {
     _clearing[this] = true;
     try {
       if (manual) notifyListeners();
-      return await _clearCheckedCache(manual: manual, live: live);
+      return await _clearCheckedCache(
+        manual: manual,
+        live: live,
+        enough: enough,
+        active: active,
+      );
     } finally {
       _clearing[this] = null;
       if (manual && !_shuttingDown) notifyListeners();
@@ -217,6 +674,8 @@ extension StudioStorage on WorkspaceController {
   Future<int> _clearCheckedCache({
     required bool manual,
     List<RemoteRecording>? live,
+    Future<bool> Function()? enough,
+    bool Function()? active,
   }) async {
     final selected = workspace;
     if (live != null && (manual || !identical(live, remoteRecordings))) {
@@ -242,10 +701,11 @@ extension StudioStorage on WorkspaceController {
       return 0;
     }
     final policy = storagePolicy;
-    if (!manual && !policy.automatic) return 0;
+    if (!manual && !policy.automatic && enough == null) return 0;
     final directory = recordingRoot.path;
     final account = connections!.telegram!;
     bool current() =>
+        (active?.call() ?? true) &&
         storageIdle &&
         !sharedIndexOffline &&
         recordingRoot.path == directory &&
@@ -256,6 +716,7 @@ extension StudioStorage on WorkspaceController {
         account.ready &&
         workspace?.id == selected.id &&
         workspace?.storageDestinationId == selected.storageDestinationId;
+    var sharedFreed = 0;
     // A complete provider listing is required, never a restored library snapshot.
     if (live == null) {
       final result = await RemoteRecordingIndex(_providerFor(selected)).scan();
@@ -267,8 +728,21 @@ extension StudioStorage on WorkspaceController {
         );
       }
       live = result.recordings;
+      if (enough != null &&
+          current() &&
+          StudioStoragePolicy.telegramReady(
+            await account.request('getCurrentState'),
+          )) {
+        sharedFreed = await _releaseSharedDownloads(
+          result.sharedFiles,
+          selected.id,
+          current,
+          enough,
+        );
+        if (await enough()) return sharedFreed;
+      }
     }
-    if (!current()) return 0;
+    if (!current()) return sharedFreed;
     final byPath = <String, TransferJob>{};
     final protect = <String>{};
     for (final job in jobs) {
@@ -311,6 +785,12 @@ extension StudioStorage on WorkspaceController {
       final copies = <LocalMediaFile>[];
       for (final s in parts) {
         final path = resolveLocalMediaPath(s.path);
+        // Imports are staged under support. Clearing another drive cannot help.
+        if (enough != null &&
+            Platform.isWindows &&
+            !p.isWithin(support.path, p.normalize(path))) {
+          break;
+        }
         final job = byPath[path];
         final part = indexed[s.id];
         if (job == null ||
@@ -338,16 +818,16 @@ extension StudioStorage on WorkspaceController {
         files[id] = copies;
       }
     }
-    if (candidates.isEmpty) return 0;
+    if (candidates.isEmpty) return sharedFreed;
     final used = await indexedMediaBytes();
-    if (!current()) return 0;
+    if (!current()) return sharedFreed;
     final chosen = policy.select(
       replaceable: candidates,
       now: DateTime.now().toUtc(),
       totalBytes: used,
-      clearAll: manual,
+      clearAll: manual || enough != null,
     );
-    if (chosen.isEmpty || !current()) return 0;
+    if (chosen.isEmpty || !current()) return sharedFreed;
     // A signed-in TDLib account can still serve a cached history offline.
     // Check the native connection only when actual removals are planned.
     final state = await account.request('getCurrentState');
@@ -357,7 +837,7 @@ extension StudioStorage on WorkspaceController {
           'Wait for Telegram to reconnect. No downloads were cleared.',
         );
       }
-      return 0;
+      return sharedFreed;
     }
     final remover = LocalMediaRemoval(
       recordingsRoot: recordingRoot,
@@ -366,13 +846,15 @@ extension StudioStorage on WorkspaceController {
           if (w.destinationPath != null) Directory(w.destinationPath!),
       ],
     );
-    var freed = 0;
+    var freed = sharedFreed;
     for (final id in chosen) {
+      if (enough != null && await enough()) break;
       if (!current()) break;
       final plan = await remover.validate(recordingId: id, files: files[id]!);
       if (!plan.canRemove || plan.missingPaths.isNotEmpty || !current()) {
         continue;
       }
+      if (enough != null && await enough()) break;
       final removed = await remover.remove(plan, stillSafe: current);
       if (_shuttingDown) break;
       if (removed.completed && removed.missingPaths.isEmpty) {
@@ -389,4 +871,73 @@ extension StudioStorage on WorkspaceController {
     }
     return freed;
   }
+}
+
+// Logical file sizes. Never traverse links or include the installed bundle.
+Future<Map<String, int>> measureStudioFolders(
+  Map<String, Directory> roots,
+) async {
+  final totals = <String, int>{};
+  for (final root in roots.entries) {
+    if (await FileSystemEntity.type(root.value.path, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      continue;
+    }
+    await for (final file
+        in root.value
+            .list(recursive: true, followLinks: false)
+            .handleError(
+              (Object e) {},
+              test: (e) => e is FileSystemException,
+            )) {
+      if (file is! File) continue;
+      final path =
+          '${root.key}/${p.split(p.relative(file.path, from: root.value.path)).join('/')}';
+      final category = switch (path) {
+        _ when path.startsWith('Library/Application Support/recordings/') =>
+          'Recordings and downloads',
+        _ when path.startsWith('Library/Application Support/stream-imports/') =>
+          'Stream downloads',
+        _ when path.startsWith('Library/Application Support/shared-media/') =>
+          'Prepared uploads',
+        _ when path.startsWith('Library/Application Support/thumbnails-v2/') =>
+          'Thumbnails',
+        _ when path.startsWith('Library/Application Support/Capture/') =>
+          path.endsWith('.fragmented.mp4')
+              ? 'Recording recovery copies'
+              : path.endsWith('.mp4') && !path.contains('.pending-')
+              ? 'Recordings'
+              : 'Capture data and unfinished parts',
+        _
+            when path.startsWith('Documents/Exports/') &&
+                p.basename(path).contains('.mp4.sb-') =>
+          'Export working files',
+        _ when path.startsWith('Documents/Exports/') => 'Exports',
+        _
+            when path.startsWith('Documents/Discord Voice/') &&
+                p.basename(path).startsWith('Speaker-') =>
+          'Individual speakers',
+        _ when path.startsWith('Documents/Discord Voice/') => 'Discord voices',
+        _ when path.startsWith('Library/Application Support/shared-files/') =>
+          'Shared files',
+        _
+            when path.startsWith(
+              'Library/Application Support/telegram-account/files/',
+            ) =>
+          'Telegram cache',
+        _ when path.startsWith('Library/Application Support/preview-outbox/') =>
+          'Previews',
+        _ when path.startsWith('tmp/') || path.startsWith('Library/Caches/') =>
+          'Temporary files',
+        _ => 'Other app data',
+      };
+      final stat = await file.stat();
+      if (stat.type == FileSystemEntityType.file) {
+        totals[category] = (totals[category] ?? 0) + stat.size;
+      }
+    }
+  }
+  return Map.fromEntries(
+    totals.entries.toList()..sort((a, b) => b.value.compareTo(a.value)),
+  );
 }

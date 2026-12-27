@@ -18,8 +18,12 @@ final class TransferQueue {
     this.baseRetryDelay = const Duration(seconds: 2),
     this.maximumPendingJobs = 512,
     this.localPathForIO,
+    this.automaticUploadLimit,
     int? bytesPerSecond,
   }) {
+    _automaticUploads.configure(
+      bytesPerSecond == null ? automaticUploadLimit : null,
+    );
     _userBytesPerSecond = bytesPerSecond;
     _bandwidth.configure(bytesPerSecond);
     if (maximumPendingJobs < 1 || maximumPendingJobs > 100000) {
@@ -43,6 +47,8 @@ final class TransferQueue {
   final int maximumAttempts;
   final Duration baseRetryDelay;
   final int maximumPendingJobs;
+  final int? automaticUploadLimit;
+  final _automaticUploads = TransferBandwidthLimiter();
   final TransferBandwidthLimiter _bandwidth = TransferBandwidthLimiter();
   int? _userBytesPerSecond;
   int? _networkBytesPerSecond;
@@ -246,12 +252,16 @@ final class TransferQueue {
     // Active providers consult their token at each checkpoint. A new rate
     // must not cancel and re-send the current Telegram part.
     _bandwidth.configure(limit);
+    _automaticUploads.configure(
+      _userBytesPerSecond == null ? automaticUploadLimit : null,
+    );
     if (holdReason != null) _interruptForPolicy();
     _pump();
     _emit();
   }
 
   void _interruptForPolicy({bool networkUnavailable = false}) {
+    _automaticUploads.resetReservations();
     _bandwidth.resetReservations();
     for (final entry in _active.entries) {
       final job = database.get(entry.key)!;
@@ -402,10 +412,35 @@ final class TransferQueue {
     _pump();
   }
 
+  String? _playbackDownload;
+  String? get playbackDownload => _playbackDownload;
+
+  // Only the current playback request may borrow one extra worker. All
+  // holds, throttling, backoff and verification still apply.
+  Future<void> awaitPlaybackDownload(String id) async {
+    if (database.get(id)?.direction != TransferDirection.download) {
+      throw ArgumentError('Playback requires a download');
+    }
+    _playbackDownload = id;
+    try {
+      _pump();
+      _emit();
+      await awaitCompleted([id]);
+    } finally {
+      if (_playbackDownload == id) _playbackDownload = null;
+    }
+  }
+
+  DateTime? _storageRetry;
   void _pump() {
     _retryTimer?.cancel();
     if (_closed || holdReason != null) return;
     final now = DateTime.now().toUtc();
+    final retry = _storageRetry;
+    if (retry != null && retry.isAfter(now)) {
+      _retryTimer = Timer(retry.difference(now), _pump);
+      return;
+    }
     DateTime? next;
     for (final job in database.pendingJobs(limit: maximumPendingJobs)) {
       if (_active.containsKey(job.id)) continue;
@@ -421,13 +456,26 @@ final class TransferQueue {
           next = job.nextAttemptUtc;
         continue;
       }
-      if (_active.length >= concurrency) continue;
+      if (_active.length >= concurrency &&
+          (job.id != _playbackDownload ||
+              _active.length >= min(3, concurrency + 1)))
+        continue;
+      TransferBandwidthLimiter limiter() {
+        final cap = _automaticUploads.bytesPerSecond;
+        if (job.direction == TransferDirection.upload &&
+            cap != null &&
+            (bytesPerSecond == null || cap < bytesPerSecond!))
+          return _automaticUploads;
+        return _bandwidth;
+      }
+
       late final CancellationToken token;
       token = CancellationToken(
-        beforeBytes: (bytes) => _bandwidth.acquire(bytes, token),
-        bytesPerSecond: () => bytesPerSecond == null
-            ? null
-            : max(1, bytesPerSecond! ~/ concurrency),
+        beforeBytes: (bytes) => limiter().acquire(bytes, token),
+        bytesPerSecond: () {
+          final rate = limiter().bytesPerSecond;
+          return rate == null ? null : max(1, rate ~/ concurrency);
+        },
       );
       _active[job.id] = token;
       late final Future<void> worker;
@@ -492,6 +540,7 @@ final class TransferQueue {
       var speed = 0.0;
       int? observedBytes;
       var lastEmittedMicros = -200000;
+      (int, int)? emitted;
       var verifying = false;
       void progress(TransferProgress value) {
         if (token.isCancelled) return;
@@ -527,6 +576,9 @@ final class TransferQueue {
         if (elapsed - lastEmittedMicros < 200000 &&
             verifying == allBytesTransferred)
           return;
+        final sampleKey = (value.transferredBytes, value.totalBytes);
+        if (sampleKey == emitted) return;
+        emitted = sampleKey;
         lastEmittedMicros = elapsed;
         if (verifying && !allBytesTransferred) {
           database.setStatus(job.id, transferring);
@@ -536,7 +588,7 @@ final class TransferQueue {
           database.setStatus(job.id, TransferStatus.verifying);
         }
         verifying = allBytesTransferred;
-        _emit();
+        _emit(progressId: job.id);
       }
 
       final movedUpload =
@@ -581,6 +633,11 @@ final class TransferQueue {
     } on TransferCancellation {
       // pause, cancel, suspend and close already committed the desired state.
     } on ProviderFailure catch (error) {
+      // The next job needs the same staging space. Avoid failing the whole
+      // queue while the user frees storage.
+      if (error.storageFull && !token.isCancelled) {
+        _storageRetry = DateTime.now().toUtc().add(const Duration(minutes: 1));
+      }
       if (!token.isCancelled)
         _fail(
           job,
@@ -659,8 +716,21 @@ final class TransferQueue {
     if (_closed) throw StateError('Transfer queue is closed');
   }
 
-  void _emit() {
-    if (!_closed) _changes.add(database.list());
+  List<TransferJob>? _lastSnapshot;
+  void _emit({String? progressId}) {
+    if (_closed) return;
+    final previous = _lastSnapshot;
+    // Only the active row changes on a byte tick. Avoid re-parsing every
+    // completed recording's JSON and Telegram receipt on the UI isolate.
+    final index = progressId == null || previous == null
+        ? -1
+        : previous.indexWhere((j) => j.id == progressId);
+    final changed = index < 0 ? null : database.get(progressId!);
+    final snapshot = changed == null
+        ? database.list()
+        : (List<TransferJob>.of(previous!)..[index] = changed);
+    _lastSnapshot = List.unmodifiable(snapshot);
+    _changes.add(_lastSnapshot!);
   }
 
   /// Does not own/close database. Await before closing database or process exit.

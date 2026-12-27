@@ -21,10 +21,12 @@ class TransferProgressDetails extends StatefulWidget {
   const TransferProgressDetails({
     super.key,
     required this.job,
+    this.compact = false,
     required this.progressAge,
   });
 
   final TransferJob job;
+  final bool compact;
   final Duration? Function() progressAge;
 
   @override
@@ -52,7 +54,7 @@ class _TransferProgressDetailsState extends State<TransferProgressDetails> {
   }
 
   void _updateTicker() {
-    if (_moving) {
+    if (_moving || (widget.compact && widget.job.nextAttemptUtc != null)) {
       _ticker ??= Timer.periodic(const Duration(seconds: 1), (_) {
         setState(() {});
       });
@@ -115,6 +117,36 @@ class _TransferProgressDetailsState extends State<TransferProgressDetails> {
         'Studio will try again automatically',
       _ => null,
     };
+    if (widget.compact) {
+      final retry = job.nextAttemptUtc;
+      if (retry != null && !_moving && !checking) {
+        final seconds = retry.difference(DateTime.now().toUtc()).inSeconds;
+        return Text(
+          seconds > 0 ? 'Retrying in ${_seconds(seconds)}' : 'Ready to retry',
+        );
+      }
+      final starting = job.transferredBytes == 0;
+      final detail = checking
+          ? activity
+          : starting
+          ? (uploading ? 'Preparing upload…' : 'Connecting…')
+          : estimate != null
+          ? _estimate(estimate)
+          : activity;
+      return Padding(
+        padding: const EdgeInsets.only(top: 4, bottom: 6),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              [if (!starting && percent != null) percent, ?detail].join(' · '),
+            ),
+            const SizedBox(height: 5),
+            LinearProgressIndicator(value: starting ? null : fraction),
+          ],
+        ),
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [

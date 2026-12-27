@@ -49,6 +49,7 @@ final class TestTdHost implements TdJsonTransport {
   List<Map<String, Object?>> sponsored = [];
   bool failIndexSendOnce = false, pauseFinalAcknowledgement = false;
   bool reuseGeneratedFiles = false, failNextDocumentSend = false;
+  bool missFinalFileUpdate = false;
   bool withholdUploadPayload = false;
   bool staleDownloadResponses = false;
   Future<void>? releaseWholeDownload;
@@ -379,7 +380,8 @@ final class TestTdHost implements TdJsonTransport {
                 ? cloud.bytes[id]!.length - 1
                 : cloud.bytes[id]!.length,
           );
-          update({'@type': 'updateFile', 'file': files[id]});
+          if (!missFinalFileUpdate)
+            update({'@type': 'updateFile', 'file': files[id]});
         }
         return {'@type': 'ok'};
       case 'sendMessage':

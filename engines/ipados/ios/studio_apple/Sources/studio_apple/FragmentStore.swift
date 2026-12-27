@@ -213,14 +213,17 @@ final class FragmentStore: NSObject, AVAssetWriterDelegate {
     // rather than stretching the audio. Only a confirmed stop can have this
     // short silent tail. Never relax joins or start times.
     static func coversAudio(start: Double, end: Double, expected: Double, finalPart: Bool,
-                            exported: Bool = false) -> Bool {
+                            exported: Bool = false, firstPart: Bool = false) -> Bool {
         let precision = 2.0 / 48_000
         // AVAssetExportPresetPassthrough can round an AAC edit down by one
         // 600 Hz movie tick. Allow that only on a validated source's export.
         let rounding = exported ? 1.0 / 600 + precision : precision
         let allowance = finalPart ? min(0.500, expected * 0.1) + rounding : rounding
+        // USB audio can begin a few milliseconds after the first picture.
+        // Keep the original time offset. Later joins still require full coverage.
+        let lead = firstPart ? min(0.005, expected * 0.1) : precision
         return start.isFinite && end.isFinite && expected.isFinite && expected > 0 &&
-            start <= precision && end > start && end >= expected - allowance
+            start <= lead && end > start && end >= expected - allowance
     }
 
     static func prepareRecovered(directory: URL, event: @escaping ([String: Any]) -> Void) {
@@ -414,7 +417,8 @@ private actor SegmentFinalizer {
             if track.mediaType == .audio, job.requiresAudio,
                !FragmentStore.coversAudio(start: CMTimeSubtract(intersection.start, origin).seconds,
                     end: CMTimeSubtract(intersection.end, origin).seconds,
-                    expected: range.duration.seconds, finalPart: job.finalPart) {
+                    expected: range.duration.seconds, finalPart: job.finalPart,
+                    firstPart: job.sequence == 1 && job.start == 0) {
                 throw CaptureFailure.writer("The saved audio has not reached the video boundary; original footage was kept")
             }
             if intersection.duration > .zero {
@@ -462,7 +466,8 @@ private actor SegmentFinalizer {
                 let range = try await track.load(.timeRange)
                 guard range.start.seconds.isFinite, range.duration.seconds.isFinite,
                       FragmentStore.coversAudio(start: range.start.seconds, end: range.end.seconds,
-                          expected: expected, finalPart: job.finalPart, exported: true) else {
+                          expected: expected, finalPart: job.finalPart, exported: true,
+                          firstPart: job.sequence == 1 && job.start == 0) else {
                     throw CaptureFailure.writer("The completed MP4 has an incomplete audio timeline; original footage was kept")
                 }
             }

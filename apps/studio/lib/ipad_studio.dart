@@ -498,6 +498,20 @@ class _IpadRecordPageState extends State<_IpadRecordPage> {
             detail: 'Choose a destination',
             onTap: controlsLocked ? null : widget.chooseSharing,
           ),
+        if (sharingConfigured && autoShare)
+          SwitchListTile.adaptive(
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 20,
+              vertical: 4,
+            ),
+            secondary: _badge(Icons.schedule),
+            title: Text('Upload after recording', style: _controlTitle(theme)),
+            subtitle: const Text(
+              'Pause transfers while recording. Resume automatically when you stop.',
+            ),
+            value: m.waitUntilStopped,
+            onChanged: controlsLocked ? null : m.setWaitUntilStopped,
+          ),
       ] else if (active)
         _controlRow(
           icon: Icons.cloud_upload_outlined,
@@ -783,6 +797,7 @@ class _IpadRecordPageState extends State<_IpadRecordPage> {
   }
 
   String _uploadStatus(WorkspaceController model, bool autoShare) {
+    if (model.waitingForRecording) return 'Uploads resume when you stop';
     final uploads = model.jobs.where(
       (job) => job.direction == TransferDirection.upload,
     );

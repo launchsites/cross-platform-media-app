@@ -105,6 +105,12 @@ void main() {
         );
         try {
           await model.initialize();
+          expect(
+            usesTelegramStorage(
+              model.connections!.telegramProvider('test', -1234),
+            ),
+            isTrue,
+          );
           expect(model.error, isNull);
           await provider.entered.future.timeout(const Duration(seconds: 5));
           if (!firstScanPending) {
@@ -142,6 +148,35 @@ void main() {
           expect(model.identity!.participant.displayName, model.creatorName);
           expect(provider.checks, 2);
           expect(model.jobs, isEmpty);
+          // Cache maintenance can run independently of the download retention policy.
+          final normal = host.responseOverride;
+          Map<String, Object?>? cleanup;
+          host.responseOverride = (request) {
+            if (request['@type'] == 'optimizeStorage') {
+              cleanup = Map.of(request);
+              return {
+                '@type': 'storageStatistics',
+                'size': 3456,
+                'count': 1,
+                'by_chat': [],
+              };
+            }
+            return normal?.call(request);
+          };
+          expect(model.cleanupBlocker, isNull);
+          expect(await model.clearTelegramMedia(), 3456);
+          expect(model.clearingDownloads, isFalse);
+          expect((cleanup!['file_types'] as List).map((v) => v['@type']), [
+            'fileTypeVideo',
+            'fileTypeDocument',
+            'fileTypeUnknown',
+          ]);
+          expect(cleanup!['return_deleted_file_statistics'], isTrue);
+          host.responseOverride = normal;
+          model.exportPhase = 'Saving files';
+          expect(model.canCleanMedia, isFalse);
+          await expectLater(model.clearTelegramMedia(), throwsStateError);
+          model.exportPhase = null;
           expect(await sha256File(original), expected.sha256);
 
           // Check both the targeted and the bystander account. The alias

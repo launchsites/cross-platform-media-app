@@ -90,9 +90,15 @@ final class TelegramStorageProvider
       return await operation();
     } on TelegramException catch (e) {
       throw _failure(e);
-    } on FileSystemException {
-      throw const ProviderFailure(
-        'Telegram could not access the local file. Check storage and permissions.',
+    } on FileSystemException catch (e) {
+      final full = e.osError?.errorCode == (Platform.isWindows ? 112 : 28);
+      throw ProviderFailure(
+        full
+            ? 'Storage is full. Free some space to continue sharing. Original footage was kept.'
+            : 'Telegram could not access the local file. Check storage and permissions.',
+        retryable: true,
+        storageFull: full,
+        retryAfter: Duration(seconds: full ? 60 : 10),
       );
     }
   }
@@ -667,7 +673,25 @@ final class TelegramStorageProvider
       // Only this validated local plan authorizes a moved generic source;
       // matching remote details alone never establish local ownership.
       final previouslyBound = plan != null;
-      if (relocated && video == null && !segmentBound && !previouslyBound) {
+      if (relocated &&
+          video == null &&
+          !segmentBound &&
+          !previouslyBound &&
+          !verifiedHighlightBatch(
+            path: sourcePath,
+            key: key,
+            metadata: metadata,
+            digest: digest,
+            bytes: bytes,
+          ) &&
+          RecordingFinalManifest.verifiedCopy(
+                path: sourcePath,
+                key: key,
+                metadata: metadata,
+                digest: digest,
+                bytes: bytes,
+              ) ==
+              null) {
         throw const ProviderFailure(
           'Choose this moved local file again before sharing. Its original and saved publication evidence were kept.',
         );
@@ -994,6 +1018,7 @@ final class TelegramStorageProvider
     }
 
     final generated = Completer<void>();
+    var generatedBytes = 0;
     Object? generationError;
     int? fileId, pendingMessageId;
     final files = <int, Map<String, Object?>>{};
@@ -1024,6 +1049,7 @@ final class TelegramStorageProvider
             await cancellation.checkpoint(bytes: chunk.length);
             await handle.writeFrom(chunk);
             done += chunk.length;
+            generatedBytes = math.max(generatedBytes, done);
             if (pacedGeneration) {
               await handle.flush();
               await account.request('setFileGenerationProgress', {
@@ -1118,6 +1144,11 @@ final class TelegramStorageProvider
           'priority': 1,
         });
         fileId = _number(file['id']);
+        final idle = Stopwatch()..start();
+        var nextProbe = const Duration(seconds: 5);
+        var highWater = -1;
+        var prepared = 0;
+        var finishedPreparing = false;
         while (true) {
           cancellation.throwIfCancelled();
           if (DateTime.now().isAfter(deadline))
@@ -1155,8 +1186,46 @@ final class TelegramStorageProvider
           }
           final remote = _map(file['remote']);
           final uploaded = _number(remote['uploaded_size']).clamp(0, bytes);
+          if (uploaded > highWater ||
+              prepared < generatedBytes ||
+              finishedPreparing != generated.isCompleted) {
+            prepared = generatedBytes;
+            finishedPreparing = generated.isCompleted;
+            highWater = uploaded;
+            idle.reset();
+            nextProbe = const Duration(seconds: 5);
+          }
           progress(uploaded, bytes);
           if (generated.isCompleted && uploaded >= bytes) break;
+          // TDLib can miss an update while the app changes foreground state.
+          // Only retry before dispatch, never resend an unconfirmed message.
+          if (!generated.isCompleted &&
+              idle.elapsed >= const Duration(seconds: 60)) {
+            throw const ProviderFailure(
+              'Telegram stopped preparing the upload. Retrying.',
+              retryable: true,
+            );
+          }
+          if (generated.isCompleted && idle.elapsed >= nextProbe) {
+            final fresh = await account.request('getFile', {'file_id': fileId});
+            cancellation.throwIfCancelled();
+            if (fresh['@type'] != 'file' || fresh['id'] != fileId) {
+              throw _changedNativeFile;
+            }
+            if (identical(file, files[fileId]) || files[fileId] == null) {
+              files[fileId] = fresh;
+            }
+            if (idle.elapsed >= const Duration(seconds: 60) &&
+                _number(_map(files[fileId]!['remote'])['uploaded_size']) <=
+                    highWater) {
+              throw const ProviderFailure(
+                'Telegram upload stalled. Retrying.',
+                retryable: true,
+              );
+            }
+            nextProbe = idle.elapsed + const Duration(seconds: 15);
+            continue;
+          }
           await Future.any([
             Future<void>.delayed(const Duration(milliseconds: 50)),
             cancellation.whenCancelled,

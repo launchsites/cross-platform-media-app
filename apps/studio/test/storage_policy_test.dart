@@ -5,6 +5,78 @@ import 'package:studio_app/storage_policy.dart';
 import 'package:studio_app/local_media_removal.dart';
 
 void main() {
+  test('resumed tracks budget only remaining bytes plus join space', () {
+    expect(replayWorkingBytes(300, 1000, join: true), 1700);
+    expect(replayWorkingBytes(300, 1000, join: false), 700);
+    expect(replayWorkingBytes(300, 0, join: true), 256000000);
+  });
+  test('ample space or unavailable readings never evict', () async {
+    for (final free in <int?>[null, 100, 999]) {
+      expect(
+        await reclaimForReplay(
+          requiredBytes: 100,
+          capacity: () async => free,
+          active: () => true,
+          stages: [(_) async => fail('no cleanup needed')],
+        ),
+        0,
+      );
+    }
+  });
+  test(
+    'eviction uses measured deficit and stops before newer copies',
+    () async {
+      var free = 10;
+      final deficits = <int>[];
+      expect(
+        await reclaimForReplay(
+          requiredBytes: 100,
+          capacity: () async => free,
+          active: () => true,
+          stages: [
+            (n) async {
+              deficits.add(n);
+              free += 35;
+            },
+            (n) async {
+              deficits.add(n);
+              free += 60;
+            },
+            (_) async => fail('enough space already'),
+          ],
+        ),
+        0,
+      );
+      expect(deficits, [90, 55]);
+    },
+  );
+  test(
+    'shortfall and cancellation keep protected items out of cleanup',
+    () async {
+      var active = true;
+      expect(
+        await reclaimForReplay(
+          requiredBytes: 100,
+          capacity: () async => 25,
+          active: () => active,
+          stages: [(_) async {}],
+        ),
+        75,
+      );
+      await reclaimForReplay(
+        requiredBytes: 100,
+        capacity: () async => 25,
+        active: () => active,
+        stages: [
+          (_) async {
+            active = false;
+          },
+          (_) async => fail('cancelled'),
+        ],
+      );
+    },
+  );
+
   test(
     'recent downloads respect existing footage, scratch space and whole recordings',
     () {

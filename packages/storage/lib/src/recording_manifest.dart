@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 import 'provider.dart';
@@ -182,6 +183,36 @@ final class RecordingFinalManifest {
       captureComplete: json['captureComplete'] as bool,
       finalEndOffsetUs: manifestInt(json['finalEndOffsetUs']),
     );
+  }
+
+  // The queue stores the exact JSON written by enqueueUpload. A new
+  // sandbox root is safe only if the generated file still matches that copy.
+  static RecordingFinalManifest? verifiedCopy({
+    required String path,
+    required String key,
+    required Map<String, Object?> metadata,
+    required String digest,
+    required int bytes,
+  }) {
+    if (metadata['kind'] != 'recordingManifest' ||
+        bytes > 256 * 1024 ||
+        p.basename(path) != 'Shared Recording Manifest.json')
+      return null;
+    try {
+      final manifest = RecordingFinalManifest.fromJson(metadata);
+      if (!manifest.captureComplete ||
+          !manifest.contiguous ||
+          p.basename(p.dirname(path)) != manifest.id ||
+          key != '${manifest.id}/Recording Manifest.json')
+        return null;
+      final expected = utf8.encode(jsonEncode(manifest.toJson()));
+      return expected.length == bytes &&
+              sha256.convert(expected).toString() == digest
+          ? manifest
+          : null;
+    } on FormatException {
+      return null;
+    }
   }
 
   /// Writes only generated metadata, then queues an ordinary JSON manifest.

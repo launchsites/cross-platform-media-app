@@ -701,6 +701,10 @@ class _TelegramOpening {
   }
 }
 
+bool usesTelegramStorage(StorageProvider provider) =>
+    provider is TelegramStorageProvider ||
+    provider is _ConnectedTelegramProvider;
+
 /// Keeps durable jobs attached to their configured account while it reconnects.
 class _ConnectedTelegramProvider
     implements StorageProvider, RelocatedUploadProvider {

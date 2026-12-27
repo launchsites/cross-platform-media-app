@@ -94,6 +94,18 @@ void main() {
         ),
         throwsA(isA<ImportFailure>()),
       );
+      await expectLater(
+        second.download(
+          link,
+          (_) {},
+          read: (_, n, id) => rest(n, id, tag),
+          reserveBytes: (needed) async {
+            expect(needed, bytes.length - half);
+            throw const ImportFailure('Need space');
+          },
+        ),
+        throwsA(isA<ImportFailure>()),
+      );
       final file = await second.download(
         link,
         (_) {},

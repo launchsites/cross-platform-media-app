@@ -6,6 +6,7 @@ import 'dart:isolate';
 import 'package:ffi/ffi.dart';
 import 'package:path/path.dart' as p;
 
+import 'storage_policy.dart';
 import 'stream_import_service.dart'
     show ReplayLink, ImportProgress, ImportFailure;
 
@@ -44,8 +45,9 @@ class EmbeddedReplay {
   Future<DateTime?> download(
     ReplayLink link,
     File output,
-    void Function(ImportProgress) emit,
-  ) async {
+    void Function(ImportProgress) emit, {
+    Future<void> Function(int, void Function())? reserveBytes,
+  }) async {
     const failure = ImportFailure(
       'We couldn’t download this replay. Try Studio on Windows or choose a saved MP4.',
     );
@@ -66,8 +68,40 @@ class EmbeddedReplay {
       throw const ImportFailure('Finish the current replay first.');
     }
     _stop = stop;
+    Future<void>? checking;
+    Object? spaceError;
+    var pausedForSpace = false;
+    var lastCount = -1;
+    var largestTrack = 0;
+    var previousTrack = 0;
     final poll = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      if (checking != null || spaceError != null || pausedForSpace) return;
       final count = progress(0);
+      final total = progress(1);
+      if (reserveBytes != null &&
+          count > 0 &&
+          total != -2 &&
+          (lastCount < 0 ||
+              count < lastCount ||
+              count - lastCount >= 128000000)) {
+        if (count < lastCount) previousTrack = largestTrack;
+        lastCount = count;
+        if (total > largestTrack) largestTrack = total;
+        final need =
+            replayWorkingBytes(count, total, join: true) + previousTrack;
+        checking =
+            reserveBytes(need, () {
+                  pausedForSpace = true;
+                  stop();
+                })
+                .catchError((Object error) {
+                  spaceError = error;
+                  stop();
+                })
+                .whenComplete(() {
+                  checking = null;
+                });
+      }
       if (progress(1) == -2) {
         emit(
           ImportProgress(
@@ -85,6 +119,10 @@ class EmbeddedReplay {
     });
     try {
       final value = await Isolate.run(() => _worker(url, path));
+      poll.cancel();
+      await checking;
+      if (spaceError != null) throw spaceError!;
+      if (value == -1 && pausedForSpace) throw const ReplaySpacePause();
       if (value == -1) {
         throw const ImportFailure(
           'Download paused. Use the same link to continue.',
@@ -106,4 +144,8 @@ class EmbeddedReplay {
       _stop = null;
     }
   }
+}
+
+final class ReplaySpacePause implements Exception {
+  const ReplaySpacePause();
 }

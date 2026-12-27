@@ -1,3 +1,4 @@
+use std::time::{Duration, Instant};
 use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
 use std::{collections::HashMap, fs::File, io::BufWriter, path::PathBuf};
 const RATE: u32 = 48000;
@@ -27,6 +28,8 @@ pub struct Audio {
     folder: PathBuf,
     tracks: HashMap<u64, Track>,
     frames: usize,
+    peak: u16,
+    window: Instant,
 }
 
 impl Audio {
@@ -35,6 +38,21 @@ impl Audio {
             folder,
             tracks: HashMap::new(),
             frames: 0,
+            peak: 0,
+            window: Instant::now(),
+        }
+    }
+
+    // Share only the loudest recorded sample since the last display poll.
+    // Expire stale windows if the UI paused or voice ticks stopped.
+    pub fn take_peak(&mut self) -> u16 {
+        let fresh = self.window.elapsed() < Duration::from_millis(250);
+        self.window = Instant::now();
+        let peak = std::mem::take(&mut self.peak);
+        if fresh {
+            peak
+        } else {
+            0
         }
     }
 
@@ -99,11 +117,16 @@ impl Audio {
                 },
             );
         }
+        if self.window.elapsed() >= Duration::from_millis(250) {
+            self.take_peak();
+        }
+        let mut peak = 0;
         for (user, t) in &mut self.tracks {
             let data = samples.get(user).copied().unwrap_or_default();
             for i in 0..FRAME {
                 let v = data.get(i).copied().unwrap_or(0);
                 t.out.write_sample(v)?;
+                peak = peak.max(v.unsigned_abs());
                 if v.unsigned_abs() > 200 {
                     t.energy += (v as f64).powi(2);
                     t.count += 1;
@@ -113,6 +136,7 @@ impl Audio {
                 t.out.flush()?;
             }
         }
+        self.peak = self.peak.max(peak);
         self.frames += FRAME;
         Ok(())
     }
@@ -163,6 +187,28 @@ impl Audio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn meter_tracks_recorded_pcm_and_expires_without_ticks() {
+        let dir = std::env::temp_dir().join(format!("voice-meter-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut audio = Audio::new(dir.clone());
+        assert_eq!(audio.take_peak(), 0);
+        let mut signal = [0i16; FRAME];
+        signal[7] = i16::MIN;
+        audio.tick(&HashMap::from([(1, &signal[..])])).unwrap();
+        audio.tick(&HashMap::new()).unwrap();
+        assert_eq!(audio.take_peak(), 32768);
+        assert_eq!(audio.take_peak(), 0);
+        signal[7] = 1400;
+        audio.tick(&HashMap::from([(1, &signal[..])])).unwrap();
+        audio.window -= Duration::from_secs(1);
+        assert_eq!(audio.take_peak(), 0);
+        audio.tick(&HashMap::from([(1, &signal[..])])).unwrap();
+        assert_eq!(audio.take_peak(), 1400);
+        drop(audio);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn balances_quiet_and_loud_speakers_and_limits_overlapping_peaks() {

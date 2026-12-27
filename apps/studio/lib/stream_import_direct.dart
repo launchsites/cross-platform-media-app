@@ -113,6 +113,7 @@ class DirectReplay {
     String text,
     void Function(ImportProgress) notify, {
     ReadReplay? read,
+    Future<void> Function(int)? reserveBytes,
   }) async {
     final uri = directReplayUrl(text);
     final token = sha256.convert(utf8.encode(uri.toString())).toString();
@@ -179,6 +180,8 @@ class DirectReplay {
         );
       }
       final total = offset + response.length;
+      if (reserveBytes != null) await reserveBytes(response.length);
+      if (_paused) throw paused;
       final sink = await partial.open(
         mode: offset == 0 ? FileMode.writeOnly : FileMode.writeOnlyAppend,
       );
@@ -231,7 +234,7 @@ class DirectReplay {
       return await partial.rename(output.path);
     } catch (e) {
       if (_paused) throw paused;
-      if (e is ImportFailure) rethrow;
+      if (e is ImportFailure || e is StateError) rethrow;
       throw const ImportFailure(
         'Download interrupted. Check storage and your connection, then try the same link again.',
       );

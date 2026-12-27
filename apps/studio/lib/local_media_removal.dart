@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:crypto/crypto.dart';
+import 'cleanup_digest.dart';
 import 'package:path/path.dart' as p;
 
 enum LocalMediaFileKind { prepared, recordedOriginal }
@@ -14,7 +14,13 @@ final class LocalMediaFile {
     required this.sizeBytes,
     required this.sha256,
     this.kind = LocalMediaFileKind.prepared,
+    this.verifiedStat,
+    this.retain = false,
   });
+  // Bound to this cleanup attempt only, never read from remote metadata.
+  final FileStat? verifiedStat;
+  // Validate retained playback files with the batch but never unlink them.
+  final bool retain;
   final String path, sha256;
   final int sizeBytes;
   final LocalMediaFileKind kind;
@@ -44,8 +50,10 @@ final class LocalMediaRemovalPlan {
   final List<LocalMediaRemovalRefusal> refusals;
   final List<String> missingPaths;
   bool get canRemove => refusals.isEmpty;
-  int get fileCount => _validated.length;
-  int get bytes => _validated.fold(0, (sum, item) => sum + item.file.sizeBytes);
+  int get fileCount => _validated.where((item) => !item.file.retain).length;
+  int get bytes => _validated
+      .where((item) => !item.file.retain)
+      .fold(0, (sum, item) => sum + item.file.sizeBytes);
 }
 
 final class LocalMediaRemovalResult {
@@ -89,6 +97,7 @@ final class LocalMediaRemoval {
   Future<LocalMediaRemovalPlan> validate({
     required String recordingId,
     required List<LocalMediaFile> files,
+    void Function()? onCheck,
   }) async {
     if (!_uuid.hasMatch(recordingId) || files.length > 10000) {
       throw ArgumentError(
@@ -155,6 +164,7 @@ final class LocalMediaRemoval {
         if (previous != null) {
           if (previous.sizeBytes != file.sizeBytes ||
               previous.sha256 != file.sha256 ||
+              previous.retain != file.retain ||
               previous.kind != file.kind) {
             throw const FormatException(
               'Conflicting entries refer to the same local file.',
@@ -186,10 +196,12 @@ final class LocalMediaRemoval {
           missing.add(file.path);
           continue;
         }
+        onCheck?.call();
         final before = await File(canonical).stat();
         if (before.size != file.sizeBytes ||
-            (await sha256.bind(File(canonical).openRead()).first).toString() !=
-                file.sha256) {
+            (file.verifiedStat != null
+                ? !_sameStat(file.verifiedStat!, before)
+                : await cleanupDigest(File(canonical)) != file.sha256)) {
           throw const FormatException(
             'This file differs from its indexed recording. It was preserved.',
           );
@@ -229,6 +241,7 @@ final class LocalMediaRemoval {
   Future<LocalMediaRemovalResult> remove(
     LocalMediaRemovalPlan plan, {
     bool Function()? stillSafe,
+    void Function()? onCheck,
   }) async {
     if (!identical(plan._owner, this)) {
       throw ArgumentError(
@@ -245,7 +258,21 @@ final class LocalMediaRemoval {
     final checked = await validate(
       recordingId: plan.recordingId,
       files: plan.files,
+      onCheck: onCheck,
     );
+    if (checked.missingPaths.isNotEmpty &&
+        plan.files.any((file) => file.retain)) {
+      return LocalMediaRemovalResult(
+        removedPaths: const [],
+        refusals: [
+          LocalMediaRemovalRefusal(
+            checked.missingPaths.first,
+            'The recording changed. Recovery copies were kept.',
+          ),
+        ],
+        missingPaths: checked.missingPaths,
+      );
+    }
     if (!checked.canRemove) {
       return LocalMediaRemovalResult(
         removedPaths: const [],
@@ -256,6 +283,7 @@ final class LocalMediaRemoval {
     final removed = <String>[];
     final refusals = <LocalMediaRemovalRefusal>[];
     for (final file in checked._validated) {
+      if (file.file.retain) continue;
       try {
         if (stillSafe?.call() == false ||
             !_unchangedAncestors(file.root, file.parts) ||

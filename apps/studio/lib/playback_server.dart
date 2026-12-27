@@ -17,7 +17,9 @@ typedef PlaybackRead =
 /// A single player's private, temporary endpoint. The native decoder decides
 /// which bytes it needs, including the MP4 index and the keyframe after a seek.
 final class PlaybackServer {
-  PlaybackServer._(this._http, this._sizes, this._read);
+  PlaybackServer._(this._http, this._sizes, this._read, this._wav);
+  final bool _wav;
+  String get _extension => _wav ? "wav" : "mp4";
   final HttpServer _http;
   final List<int> _sizes;
   final PlaybackRead _read;
@@ -33,14 +35,18 @@ final class PlaybackServer {
   var _token = CancellationToken();
   bool _closed = false;
   String get _host => '127.0.0.1:${_http.port}';
-  String url(int part) => 'http://$_host/$_key/$part.mp4';
+  String url(int part) => 'http://$_host/$_key/$part.$_extension';
 
-  static Future<PlaybackServer> open(List<int> sizes, PlaybackRead read) async {
+  static Future<PlaybackServer> open(
+    List<int> sizes,
+    PlaybackRead read, {
+    bool wav = false,
+  }) async {
     if (sizes.isEmpty || sizes.any((s) => s <= 0)) {
       throw ArgumentError('Invalid media sizes');
     }
     final http = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    final server = PlaybackServer._(http, List.unmodifiable(sizes), read);
+    final server = PlaybackServer._(http, List.unmodifiable(sizes), read, wav);
     http.listen(server._serve, onError: (Object _) {});
     return server;
   }
@@ -138,7 +144,7 @@ final class PlaybackServer {
           part == null ||
           part < 0 ||
           part >= _sizes.length ||
-          req.uri.toString() != '/$_key/$part.mp4') {
+          req.uri.toString() != '/$_key/$part.$_extension') {
         res.statusCode = 404;
         return;
       }
@@ -161,7 +167,7 @@ final class PlaybackServer {
         res.statusCode = 206;
         res.headers.set('content-range', 'bytes $first-$last/$size');
       }
-      res.headers.set('content-type', 'video/mp4');
+      res.headers.set('content-type', _wav ? 'audio/wav' : 'video/mp4');
       res.contentLength = last - first + 1;
       if (req.method == 'HEAD') return;
       final token = _token;

@@ -246,6 +246,7 @@ class _GalleryCard extends StatelessWidget {
     required this.actionLabel,
     required this.actionIcon,
     required this.onActivate,
+    this.onPlay,
     this.duration,
     this.loadLocalThumbnail,
     this.localThumbnailKey,
@@ -265,7 +266,7 @@ class _GalleryCard extends StatelessWidget {
   final ValueChanged<bool> onSelected;
   final String actionLabel;
   final IconData actionIcon;
-  final VoidCallback? onActivate;
+  final VoidCallback? onActivate, onPlay;
 
   @override
   Widget build(BuildContext context) {
@@ -304,13 +305,17 @@ class _GalleryCard extends StatelessWidget {
                     fallback: _fallback(scheme, creatorColor),
                   ),
                   Semantics(
-                    label: ipad ? actionLabel : null,
+                    label: onPlay != null
+                        ? 'Play recording'
+                        : ipad
+                        ? actionLabel
+                        : null,
                     child: Material(
                       type: MaterialType.transparency,
                       child: InkWell(
-                        excludeFromSemantics: !ipad,
-                        canRequestFocus: ipad,
-                        onTap: onActivate,
+                        excludeFromSemantics: !ipad && onPlay == null,
+                        canRequestFocus: ipad || onPlay != null,
+                        onTap: onPlay ?? onActivate,
                       ),
                     ),
                   ),
@@ -406,6 +411,12 @@ class _GalleryCard extends StatelessWidget {
                         ),
                       ),
                     ),
+                    if (onPlay != null)
+                      IconButton(
+                        tooltip: actionLabel,
+                        icon: Icon(actionIcon),
+                        onPressed: onActivate,
+                      ),
                     if (remote)
                       Icon(
                         Icons.cloud_download_outlined,

@@ -132,6 +132,7 @@ extension SharedVoiceMixes on WorkspaceController {
     Set<String>? recordingIds,
     bool previewOnly = false,
     bool includeRemote = false,
+    bool playback = false,
   }) async {
     final w = workspace;
     if (w == null || discordVoice.saving) return [];
@@ -169,16 +170,22 @@ extension SharedVoiceMixes on WorkspaceController {
       }
     }
     final files = sharedFiles.where((f) => f.providerId == w.id).toList();
+    final generation = _voiceGeneration;
     final voices = await momentVoices(
       ranges,
       current,
       shared: files,
       previewOnly: previewOnly,
+      streamVoice: playback && !previewOnly && w.storageProviderId == 'telegram'
+          ? (file) => _streamVoice(file, generation)
+          : null,
       download: (file) async {
         if (_shuttingDown || workspace?.id != w.id) {
           throw StateError('Gallery changed.');
         }
-        final path = await downloadSharedFile(file);
+        final path = playback
+            ? await _fetchSharedFile(file, playback: true)
+            : await downloadSharedFile(file);
         final directory = p.join(
           support.path,
           'shared-files',

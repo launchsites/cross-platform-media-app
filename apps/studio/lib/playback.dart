@@ -70,6 +70,7 @@ class PlaybackTimeline {
 class PlaybackPage extends StatefulWidget {
   final String title;
   final VoiceLoader? voices;
+  final Widget? voiceProgress;
   final Future<void> Function(Uint8List png)? saveCover;
   final Duration? from, until;
   final List<PlaybackPart> parts;
@@ -89,6 +90,7 @@ class PlaybackPage extends StatefulWidget {
     super.key,
     required this.title,
     this.voices,
+    this.voiceProgress,
     this.saveCover,
     this.from,
     this.until,
@@ -159,7 +161,7 @@ class _PlaybackPageState extends State<PlaybackPage>
           !_dragging &&
           error == null &&
           value != null &&
-          value.isPlaying &&
+          (value.isPlaying || _voices?.held == true) &&
           !value.isBuffering &&
           !value.hasError &&
           !value.isCompleted,
@@ -598,7 +600,8 @@ class _PlaybackPageState extends State<PlaybackPage>
       if (!current()) return;
       PlaybackTrace.mark(play ? 'play' : 'paused');
       _waitingForMotion = play ? position : null;
-      if (play) await player.play();
+      final waitForVoice = play && _voices?.enabled == true;
+      if (play && !waitForVoice) await player.play();
       if (!current()) return;
       controller = player;
       pending =
@@ -609,6 +612,7 @@ class _PlaybackPageState extends State<PlaybackPage>
       player.addListener(_changed);
       changing = false;
       _syncVoice();
+      if (waitForVoice) _voices!.playIntent();
       if (_speed != 1) unawaited(_applySpeed(player));
     } catch (_) {
       fail(
@@ -810,7 +814,8 @@ class _PlaybackPageState extends State<PlaybackPage>
     if (changing || controller == null || error != null) return;
     _stopBoost();
     final (next, offset) = timeline.locate(_clamp(position));
-    final playing = controller?.value.isPlaying ?? false;
+    final playing =
+        controller?.value.isPlaying == true || _voices?.held == true;
     PlaybackTrace.mark(playing ? 'seek' : 'seek-paused', next);
     widget.onSeekTarget?.call(next, offset);
     if (next == index) {
@@ -826,6 +831,7 @@ class _PlaybackPageState extends State<PlaybackPage>
       setState(() => _seeking = true);
       _syncVoice();
       try {
+        if (playing && _voices?.enabled == true) await player.pause();
         await player.seekTo(offset).timeout(const Duration(seconds: 15));
         if (!mounted || request != _seekGeneration) return;
         PlaybackTrace.mark('seek-ready');
@@ -840,6 +846,9 @@ class _PlaybackPageState extends State<PlaybackPage>
         if (mounted && request == _seekGeneration) {
           setState(() => _seeking = false);
           _syncVoice();
+          if (playing && error == null && _voices?.enabled == true) {
+            _voices!.playIntent();
+          }
         }
       }
     }
@@ -851,6 +860,17 @@ class _PlaybackPageState extends State<PlaybackPage>
     if (position >= _until) {
       await _restart(true);
       return;
+    }
+    final voice = _voices;
+    if (voice != null && voice.enabled) {
+      if (voice.held) {
+        voice.pauseIntent();
+        return;
+      }
+      if (!controller!.value.isPlaying) {
+        voice.playIntent();
+        return;
+      }
     }
     final currentGeneration = generation;
     setState(() => _toggling = true);
@@ -934,7 +954,7 @@ class _PlaybackPageState extends State<PlaybackPage>
               child: Semantics(
                 toggled: voices.enabled,
                 child: TextButton.icon(
-                  onPressed: voices.loading ? null : voices.toggle,
+                  onPressed: voices.toggle,
                   icon: voices.loading
                       ? const SizedBox.square(
                           dimension: 18,
@@ -947,7 +967,11 @@ class _PlaybackPageState extends State<PlaybackPage>
                               ? Icons.record_voice_over
                               : Icons.voice_over_off,
                         ),
-                  label: Text(voices.failed ? 'Retry voices' : 'Voices'),
+                  label: Text(
+                    voices.loading || voices.failed
+                        ? 'Turn off voices'
+                        : 'Voices',
+                  ),
                 ),
               ),
             ),
@@ -1025,15 +1049,25 @@ class _PlaybackPageState extends State<PlaybackPage>
                 children: [
                   if (available &&
                       (voices.loading || voices.failed || voices.partial)) ...[
-                    Text(
-                      voices.failed
-                          ? 'Voices unavailable. Game audio only.'
-                          : voices.loading
-                          ? 'Loading voices…'
-                          : 'Voices available in marked sections',
-                      style: Theme.of(context).textTheme.bodySmall,
-                      textAlign: TextAlign.center,
-                    ),
+                    if (voices.failed)
+                      TextButton(
+                        onPressed: voices.retry,
+                        child: const Text('Retry voices'),
+                      )
+                    else if (voices.loading && voices.remainingSeconds != null)
+                      Text(
+                        'Loading voices… About ${voices.remainingSeconds}s left',
+                      )
+                    else if (voices.loading && widget.voiceProgress != null)
+                      widget.voiceProgress!
+                    else
+                      Text(
+                        voices.loading
+                            ? 'Loading voices…'
+                            : 'Voices available in marked sections',
+                        style: Theme.of(context).textTheme.bodySmall,
+                        textAlign: TextAlign.center,
+                      ),
                     if (voices.partial && !voices.failed)
                       Padding(
                         padding: const EdgeInsets.fromLTRB(24, 6, 24, 0),
@@ -1113,7 +1147,8 @@ class _PlaybackPageState extends State<PlaybackPage>
                         IconButton(
                           tooltip: error != null
                               ? 'Try playback again'
-                              : player?.value.isPlaying == true
+                              : (player?.value.isPlaying == true ||
+                                    voices?.held == true)
                               ? 'Pause'
                               : 'Play',
                           onPressed: changing || _toggling
@@ -1130,7 +1165,8 @@ class _PlaybackPageState extends State<PlaybackPage>
                           icon: Icon(
                             error != null
                                 ? Icons.refresh
-                                : player?.value.isPlaying == true
+                                : (player?.value.isPlaying == true ||
+                                      voices?.held == true)
                                 ? Icons.pause
                                 : Icons.play_arrow,
                           ),

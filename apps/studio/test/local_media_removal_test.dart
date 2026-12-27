@@ -44,6 +44,57 @@ void main() {
     await root.delete(recursive: true);
   });
 
+  for (final missing in [false, true]) {
+    test(
+      'recovery cleanup keeps playable media and requires it to remain present (missing=$missing)',
+      () async {
+        final source = await indexed('Part001.fragmented.mp4');
+        final play = await indexed('Part001.mp4');
+        final plan = await removal.validate(
+          recordingId: id,
+          files: [
+            source,
+            LocalMediaFile(
+              path: play.path,
+              sizeBytes: play.sizeBytes,
+              sha256: play.sha256,
+              retain: true,
+            ),
+          ],
+        );
+        expect(plan.bytes, source.sizeBytes);
+        expect(plan.fileCount, 1);
+        if (missing) await File(play.path).delete();
+        final result = await removal.remove(plan);
+        expect(result.completed, !missing);
+        expect(await File(source.path).exists(), missing);
+        expect(await File(play.path).exists(), !missing);
+      },
+    );
+  }
+  test(
+    'changed file after receipt verification is protected even at equal size',
+    () async {
+      final item = await indexed('Part001.mp4');
+      final f = File(item.path);
+      final plan = await removal.validate(
+        recordingId: id,
+        files: [
+          LocalMediaFile(
+            path: item.path,
+            sizeBytes: item.sizeBytes,
+            sha256: item.sha256,
+            verifiedStat: await f.stat(),
+          ),
+        ],
+      );
+      expect(plan.canRemove, isTrue);
+      await f.writeAsBytes([4, 3, 2, 1]);
+      await f.setLastModified(DateTime.utc(2019));
+      expect((await removal.remove(plan)).completed, isFalse);
+      expect(await f.exists(), isTrue);
+    },
+  );
   test(
     'explicit indexed MP4 and journaled original are removed without scanning other footage',
     () async {

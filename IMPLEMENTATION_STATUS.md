@@ -1,5 +1,47 @@
 # Implementation status
 
+## Windows feature alignment (2026-12-27)
+
+Windows uses the shared Discord channel selection, reconnection, voice levels, voice playback, Telegram pacing and transfer queue. The meter needs a rebuilt studio_voice.dll with studio_voice_peak. Closed local parts can supply low-resolution frames for highlights and seeking. Windows does not sample an in-progress OBS file. Online recordings retain the existing preview archive path.
+
+Windows estimates replay download and merge space using a metadata-only yt-dlp pass. Unknown sizes can still run out of space. Preparation checks actual size before splitting. Storage reports the Studio support directory separately from indexed recordings, which can overlap. Verified cleanup requires a complete OBS journal under the selected recording root and confirmation before removing originals. The iPad capture journal remains platform-specific.
+
+On macOS, analysis passed for the app, storage, database, Telegram, media and Windows engine. The six suites passed 440, 111, 57, 152, 59 and 98 tests respectively, with nine skips overall. The app run included synthetic FFmpeg seek frames. Windows-native compilation, live Discord, actual gaming capture, account-backed cleanup and editor imports need separate target verification.
+
+## Idle transfers (2026-12-26)
+
+Recording pressure holds now expire on stop, including when no later health event arrives. Idle storage, thermal and CPU samples cannot assert a capture hold. The queue still honours foreground, network, authentication, explicit per-item pauses and storage exhaustion. The recording preference, disk reserve, thermal and CPU holds have separate labels. The accelerated two-hour local recording test exercised idle and active pressure, network loss, a missing destination and restart. It passed alongside 25 transfer and UI tests. This does not measure physical thermal performance.
+
+## Transfers, storage and first-part audio (2026-12-26)
+
+The iPad storage view now inventories Documents, Library and tmp once each, excludes links and the app bundle, and reports logical file sizes. Files can change while counting. iPadOS can account for allocated storage differently. The total is an estimate, not a guarantee of reclaimable space.
+
+Telegram shows active work, the next eligible transfer and an expandable queue. Timed retries wait behind ready work. The preparation watchdog measures generated and uploaded bytes before dispatch. Large checksums run on worker isolates. Physical scroll frame rates are unmeasured.
+
+A first part beginning at zero may have up to 5 ms of leading silence, capped at 10% of its duration. Other joins retain the original tolerance. A real 300.002 s fragment passed AVFoundation remux and duration checks on the Mac. The iOS Release build succeeded, static analysis was clean and 188 Flutter and Dart checks passed across the main run and an added queue layout test. The in-place iPad update preserved all previous segment digests and transfer keys. The interrupted recording reached 8 of 8 indexed parts and queued its last video and manifest. Upload completion remains unverified.
+
+## Telegram upload recovery and pacing (2026-12-26)
+
+The foreground queue recognises the reconnecting Telegram provider. Automatic limits new upload generation to 500,000 bytes/s and honours tighter live budgets. Explicit limits still apply. This is app-side pacing. Cached retries and other clients can burst. Storage exhaustion delays the queue for one minute. Restoration checks generated manifest and highlight bytes against queued metadata, with workspace and destination checks before automatic retry. Unknown moved files remain blocked.
+
+The signed iPad build passed source analysis and 50 focused tests. On a paired physical iPad, the wireless update preserved all 74 indexed segment digests, 97 transfer keys and the voice filename list. All 15 failed jobs returned to the queue. Two manifests completed and a retried video advanced past 23 MB. One interrupted capture still had six of eight segments indexed. Full upload completion and gameplay latency remain unverified.
+
+## Manual iPad storage cleanup (2026-12-26)
+
+Settings separates TDLib media cache cleanup from removing fully uploaded iPad captures. The latter requires explicit confirmation, online checks, complete manifests, matching upload receipts, validated local files and closed recovery journals. Unrelated queued uploads do not block it. Automatic cache expiry still excludes original captures.
+
+64 targeted Flutter tests passed. On iPad, Telegram reported 10.51 GB removed from its local cache while Studio rechecked saved video parts. The local capture removal action waits for those checks. End-to-end capture deletion still requires verification.
+
+## Live Discord meter (2026-12-26)
+
+The native build adds a five-bar peak history on Record and in Discord settings. It samples recorded voice PCM every 80 ms. Flat bars indicate quiet or missing audio. The meter requires rebuilding the native voice library and relinking the app. The Mac native check, four mixer tests and 43 targeted Flutter tests passed. The meter symbol was verified in the linked iPad binary. Live meter behaviour is pending device observation.
+
+## Discord voice recovery (2026-12-26)
+
+Game capture can retry a disconnected voice session after 5, 10, 20 and 40 seconds. A changed participant set blocks automatic rejoin. A resumed mix keeps the original game clock and preserves source WAVs. The local diagnostic log records event types and elapsed times without message content, account IDs or credentials.
+
+The four targeted Flutter suites passed 42 tests, including simulated gateway and driver drops, cancellation, membership changes and PCM recovery. A signed iPad build installed over Wi-Fi. A sustained live call through a real disconnect and Windows hardware testing remain unverified.
+
 ## Closed OBS recording recovery (2026-12-23)
 
 Studio checks a saved part against its committed digest before reuse. When an expected MP4 has no committed digest, Studio remuxes the closed MKV in a new staging directory and validates the complete result before publication. A conflicting file is retained beside the repaired part with an unverified suffix. An indexed part can only be rebuilt with the same digest. The original MKV is preserved.
@@ -245,3 +287,15 @@ See [TESTING.md](TESTING.md), [hardware validation](docs/HARDWARE_VALIDATION.md)
 ## Private Windows packaging
 
 Windows can load a local distributor registration beside the packaged TDLib library when neither Telegram build setting is defined. Keep this file out of source control and public artifacts. Anyone with the private installer can extract the application registration. User sign-in is still required.
+
+### Uploaded recording cleanup
+Storage shows connection, gallery scan, recording and part verification, confirmation and recheck progress. Content checks for removal run in a worker using Apple CommonCrypto when available with a portable SHA-256 fallback. The explicit confirmation, journal, remote receipt, file identity, integrity and active-transfer checks remain in force. Targeted storage and removal tests passed (21), including digest comparisons across buffer boundaries on macOS. Device cleanup throughput remains unmeasured.
+
+### Replayed uploads
+For completed iPad segments, Studio checks the workspace, device, timing, path, transfer receipt, size and local timestamps before skipping duplicate publication work. Cleanup still requires a fresh remote check, user confirmation, separate recovery-file validation and a final file-state check. The storage tests passed (23) and the signed update launched on the physical iPad with all prior segment and transfer keys retained. End-to-end cleanup latency has not been measured on the device.
+
+### iPad storage for editing
+The recording target includes iPad recovery siblings and forecasts both files. Uploaded-media cleanup offers explicit recovery-only removal, preserving offline video, or removal of both copies. Recovery-only removal validates retained files as part of the batch and leaves the playback index intact. Storage separates individual speaker tracks and export working files. Physical space reclaimed depends on filesystem sharing and has not been measured for this change.
+
+### Space-aware replay imports on iPad
+Studio checks available capacity as replay tracks download, before a direct MP4 body is written, and before staging the final upload. The working estimate includes a 256 MB margin. Unknown sizes use incremental checks. On pressure it asks TDLib to trim replaceable media, checks downloaded shared files and recordings against live Telegram data, then considers fully published local recordings. It rechecks available capacity between tiers and files. Removing irreplaceable raw recovery files still requires explicit confirmation. No Photos-library access or automatic deletion of exports, individual speaker tracks or unsent originals was added. Analysis and 39 targeted tests passed, including shortfall, cancellation, resume and receipt checks. Physical low-storage and end-to-end automatic resume remain unverified.

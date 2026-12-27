@@ -214,8 +214,15 @@ void main() {
       ], expectedCount: 2);
     });
     await openGallery(tester);
-    await details(tester, 'local');
-    await tester.tap(find.text('Play recording'));
+    await tester.tap(
+      find
+          .descendant(
+            of: find.byKey(const ValueKey('library-local-local')),
+            matching: find.bySemanticsLabel('Play recording'),
+          )
+          .first,
+    );
+    expect(find.text('Timing adjustment in seconds'), findsNothing);
     await tester.pump();
     final prepare = tester
         .widget<PlaybackPage>(find.byType(PlaybackPage, skipOffstage: false))

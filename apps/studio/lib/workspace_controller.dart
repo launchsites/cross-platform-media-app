@@ -1,3 +1,5 @@
+import 'cleanup_digest.dart';
+import 'upload_cleanup.dart';
 import 'playback_trace.dart';
 import 'playback_server.dart';
 import 'dart:async';
@@ -56,6 +58,7 @@ part 'file_share_recovery.dart';
 part 'gift_library.dart';
 part 'scrub_delivery.dart';
 part 'storage_cache.dart';
+part 'replay_space.dart';
 part 'moments_controller.dart';
 part 'moment_voice_share.dart';
 
@@ -244,7 +247,76 @@ class WorkspaceController extends ChangeNotifier {
   CancellationToken? _scrubUpload;
   ScrubSession? _scrubPlayer;
   ScrubSession? get scrubPlayer => _scrubPlayer;
+  int _voiceGeneration = 0;
+  final _voiceServers = <PlaybackServer>[];
+  void closeVoiceStreams() {
+    _voiceGeneration++;
+    for (final server in _voiceServers) {
+      unawaited(server.close());
+    }
+    _voiceServers.clear();
+  }
+
+  Future<String> _streamVoice(RemoteFile file, int generation) async {
+    final w = workspace;
+    final account = connections?.telegram;
+    if (w == null ||
+        w.id != file.providerId ||
+        account == null ||
+        !account.ready) {
+      throw StateError('Reconnect Telegram to play voices.');
+    }
+    final cached = _viewProvider;
+    final provider =
+        cached != null &&
+            identical(cached.account, account) &&
+            cached.id == w.id &&
+            cached.chatId.toString() == w.storageDestinationId
+        ? cached
+        : _galleryProvider(w);
+    if (provider is! TelegramStorageProvider) {
+      throw StateError('Refresh Gallery.');
+    }
+    void check() {
+      if (generation != _voiceGeneration ||
+          _shuttingDown ||
+          !identical(connections?.telegram, account) ||
+          !account.ready ||
+          workspace?.id != w.id ||
+          workspace?.storageProviderId != 'telegram' ||
+          workspace?.storageDestinationId != w.storageDestinationId) {
+        throw StateError('The active library changed.');
+      }
+    }
+
+    check();
+    final server = await PlaybackServer.open([file.bytes], (
+      part,
+      offset,
+      count,
+      token,
+    ) async {
+      check();
+      final data = await _galleryBytes(provider, file, offset, count, token);
+      check();
+      if (offset == 0 &&
+          !validVoiceHeader(Uint8List.sublistView(data, 0, 44), file.bytes)) {
+        throw const FormatException('Invalid Studio voice file');
+      }
+      return data;
+    }, wav: true);
+    try {
+      check();
+      _voiceServers.add(server);
+      return server.url(0);
+    } catch (_) {
+      await server.close();
+      rethrow;
+    }
+  }
+
   void closeScrubPlayer() {
+    closeVoiceStreams();
     _scrubPlayer?.close();
     _scrubPlayer = null;
     _schedulePreviews();
@@ -403,9 +475,7 @@ class WorkspaceController extends ChangeNotifier {
     final queue = transfers;
     if (_shuttingDown || queue == null) return;
     final health = broadcastHealth;
-    if (!queue.providers.values.any(
-      (provider) => provider is TelegramStorageProvider,
-    )) {
+    if (!queue.providers.values.any(usesTelegramStorage)) {
       queue.setNetworkPolicy(
         streaming: health.active,
         congested: health.active && (health.congestion ?? 0) >= .2,
@@ -435,14 +505,39 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   bool get sharingPausedForCapture => _pressureReasons.isNotEmpty;
+  String? get captureHoldLabel {
+    if (waitingForRecording) return 'Waiting for recording to finish';
+    if (_pressureReasons.contains('disk')) {
+      return 'Keeping space free for recording';
+    }
+    if (_pressureReasons.contains('thermal')) {
+      return 'Recording device needs to cool down';
+    }
+    if (_pressureReasons.contains('cpu')) {
+      return 'Giving recording priority while the device is busy';
+    }
+    return null;
+  }
+
   void _capturePressure(String reason, bool active) {
-    final changed = active
-        ? _pressureReasons.add(reason)
-        : _pressureReasons.remove(reason);
-    if (!changed || transfers == null) return;
+    // The recording reserve protects the capture writer. Applying it to idle
+    // uploads can prevent the very uploads needed to reclaim storage.
+    // A pre-start gameplay hold must survive until the engine acknowledges.
+    final held = sharingPausedForCapture;
+    if (reason == 'gameplay' && !active && !recording) {
+      if (!held) return;
+      _pressureReasons.clear();
+    } else {
+      if (reason != 'gameplay' && !recording) return;
+      final changed = active
+          ? _pressureReasons.add(reason)
+          : _pressureReasons.remove(reason);
+      if (!changed) return;
+    }
+    if (transfers == null || _shuttingDown) return;
     if (_pressureReasons.isEmpty) {
       transfers!.start();
-    } else {
+    } else if (!held) {
       transfers!.suspend();
     }
     notifyListeners();
@@ -649,7 +744,9 @@ class WorkspaceController extends ChangeNotifier {
       recorder?.state.recording == true ||
       {CapturePhase.recording, CapturePhase.stopping}.contains(phase);
   String get _recordingStartedNotice => workspace?.autoShare == true
-      ? 'Recording. Completed segments will be shared with ${workspace!.name}.'
+      ? waitUntilStopped
+            ? 'Recording. Uploads resume when you stop.'
+            : 'Recording. Completed segments will be shared with ${workspace!.name}.'
       : 'Recording on this device. Automatic sharing is off.';
 
   bool get noticeIsRecordingStart =>
@@ -1179,13 +1276,36 @@ class WorkspaceController extends ChangeNotifier {
       concurrency: 1,
       maximumPendingJobs: maximumPendingTransfers,
       localPathForIO: _managedSandboxPaths?.forIO,
+      automaticUploadLimit: providers.values.any(usesTelegramStorage)
+          ? 500000
+          : null,
       bytesPerSecond: database!.readSetting('uploadBytesPerSecond') as int?,
     );
     _paceSharing();
     _sharingSnapshot = transfers!.jobs;
     _transferEvents = transfers!.changes.listen((jobs) {
-      _notePreviewJobs(_sharingSnapshot, jobs);
+      final previous = _sharingSnapshot;
       _sharingSnapshot = jobs;
+      // Byte ticks update the visible progress row directly. Reconcile
+      // imports, previews and gallery state on actual queue transitions.
+      if (previous.length == jobs.length &&
+          jobs.indexed.every((entry) {
+            final before = previous[entry.$1], after = entry.$2;
+            return before.id == after.id &&
+                before.status == after.status &&
+                before.attempts == after.attempts &&
+                before.error == after.error &&
+                before.nextAttemptUtc == after.nextAttemptUtc;
+          }) &&
+          jobs.any(
+            (job) =>
+                job.status == TransferStatus.uploading ||
+                job.status == TransferStatus.downloading,
+          )) {
+        if (_editingDownloadJobIds.isNotEmpty) notifyListeners();
+        return;
+      }
+      _notePreviewJobs(previous, jobs);
       _schedulePreviews();
       if (Platform.isIOS) {
         AppleRecordingEngine.setTransferActivity(
@@ -1458,6 +1578,64 @@ class WorkspaceController extends ChangeNotifier {
     }
   }
 
+  Future<void> _retryMovedManifest(
+    WorkspaceRecord owner,
+    TransferJob job,
+  ) async {
+    final marker = 'repairedManifestPath.${job.id}';
+    if (database!.readSetting(marker) == true || !sharingConfigured(owner)) {
+      return;
+    }
+    final file = File(job.localPath);
+    try {
+      if (await FileSystemEntity.type(file.path, followLinks: false) !=
+              FileSystemEntityType.file ||
+          await file.length() > 256 * 1024) {
+        return;
+      }
+      final manifest = RecordingFinalManifest.verifiedCopy(
+        path: file.path,
+        key: job.remoteKey,
+        metadata: job.metadata,
+        digest: await sha256File(file),
+        bytes: await file.length(),
+      );
+      if (manifest == null ||
+          job.id != 'manifest-${manifest.id}' ||
+          _shuttingDown) {
+        return;
+      }
+      final id = manifest.id;
+      final snapshot = database!.readSetting('sharing.$id');
+      if (database!.recording(id)?.workspaceId != owner.id ||
+          !database!.recordingMediaComplete(id) ||
+          snapshot is! Map ||
+          snapshot['autoShare'] != true ||
+          snapshot['storageProviderId'] != owner.storageProviderId ||
+          snapshot['storageDestinationId'] != owner.storageDestinationId ||
+          snapshot['destinationPath'] != owner.destinationPath ||
+          transferDatabase!.get(job.id)?.status != TransferStatus.failed) {
+        return;
+      }
+      final parts = database!.segments(id);
+      if (parts.length != manifest.expectedSegments.length) return;
+      for (var i = 0; i < parts.length; i++) {
+        if (jsonEncode(
+              ExpectedRemoteSegment.fromJson(parts[i].toJson()).toJson(),
+            ) !=
+            jsonEncode(manifest.expectedSegments[i].toJson())) {
+          return;
+        }
+      }
+      transfers!.resume(job.id);
+      database!.writeSetting(marker, true);
+    } on FileSystemException {
+      return;
+    } on FormatException {
+      return;
+    }
+  }
+
   // After restoring a channel or repairing a sandbox path, retry a failed
   // file read if the local recording still matches the queued upload.
   Future<void> _retryRestoredSegments(
@@ -1469,19 +1647,61 @@ class WorkspaceController extends ChangeNotifier {
           transferDatabase!.pendingCount >= maximumPendingTransfers) {
         return;
       }
+      if (job.providerId == owner.id &&
+          job.direction == TransferDirection.upload &&
+          job.status == TransferStatus.failed &&
+          job.error?.startsWith('Choose this moved local file again') == true) {
+        if (job.metadata['kind'] == 'recordingManifest') {
+          await _retryMovedManifest(owner, job);
+        } else if (job.metadata['studioClips'] is Map &&
+            sharingConfigured(owner)) {
+          final digest = sha256
+              .convert(utf8.encode(jsonEncode(job.metadata['studioClips'])))
+              .toString();
+          final marker = 'repairedClips.$digest';
+          if (job.localPath != _clipPath(digest) ||
+              database!.readSetting(marker) == true) {
+            continue;
+          }
+          try {
+            final f = File(job.localPath);
+            if (verifiedHighlightBatch(
+                  path: f.path,
+                  key: job.remoteKey,
+                  metadata: job.metadata,
+                  digest: digest,
+                  bytes: await f.length(),
+                ) &&
+                await sha256File(f) == digest &&
+                !_shuttingDown &&
+                transferDatabase!.get(job.id)?.status ==
+                    TransferStatus.failed) {
+              transfers!.resume(job.id);
+              database!.writeSetting(marker, true);
+            }
+          } on FileSystemException {
+            continue;
+          }
+        }
+        continue;
+      }
       final segment = job.metadata['segment'];
       if (job.providerId != owner.id ||
           job.direction != TransferDirection.upload ||
           job.status != TransferStatus.failed ||
-          job.error !=
-              'The file or sharing drive is unavailable. Check the drive and available space.' ||
+          !const {
+            'The file or sharing drive is unavailable. Check the drive and available space.',
+            'Telegram could not access the local file. Check storage and permissions.',
+          }.contains(job.error) ||
           segment is! Map ||
           segment['recordingId'] is! String) {
         continue;
       }
       final marker = 'repairedUploadPath.${job.id}';
+      final telegramReadFailure =
+          job.error?.startsWith('Telegram could not access') == true;
       if (!restoredOwner &&
-          (job.storedLocalPath == job.localPath ||
+          ((!telegramReadFailure && job.storedLocalPath == job.localPath) ||
               database!.readSetting(marker) == true)) {
         continue;
       }
@@ -1493,6 +1713,7 @@ class WorkspaceController extends ChangeNotifier {
           .firstOrNull;
       if (part == null ||
           part.path != job.localPath ||
+          part.sizeBytes != segment['sizeBytes'] ||
           part.sha256 != segment['sha256']) {
         continue;
       }
@@ -2319,6 +2540,9 @@ class WorkspaceController extends ChangeNotifier {
     if (voiceTrial && phase == CapturePhase.disconnected) {
       discordVoice.gameStopped();
     }
+    if (!busy && !recording && sharingPausedForCapture) {
+      _syncGameplayHold();
+    }
     if (recorder == null || busy || phase == CapturePhase.disconnected) return;
     try {
       recorder!.state = await recorder!.engine.snapshot();
@@ -2898,6 +3122,37 @@ class WorkspaceController extends ChangeNotifier {
     int end,
   ) async {
     final file = File(path);
+    // iPad recovery replays closed fragments at launch. A completed upload
+    // already has a validated segment and receipt. Do not publish it again.
+    if (Platform.isIOS && activeRecordingId != id) {
+      final saved = database!.recording(id);
+      if (saved != null &&
+          saved.captureComplete &&
+          saved.videoCodec != 'unknown' &&
+          saved.deviceId != null &&
+          saved.deviceId == identity?.deviceId &&
+          saved.workspaceId == workspace?.id &&
+          workspace?.storageProviderId == 'telegram') {
+        final part = database!
+            .segments(id)
+            .where((s) => s.sequence == sequence)
+            .singleOrNull;
+        if (part != null &&
+            part.id == '$id-$sequence' &&
+            part.startOffsetUs == start &&
+            part.endOffsetUs == end &&
+            (_managedSandboxPaths?.forIO(part.path) ?? part.path) == path &&
+            await uploadedPartSnapshot(
+                  part: part,
+                  path: path,
+                  provider: saved.workspaceId,
+                  jobs: jobs,
+                ) !=
+                null) {
+          return;
+        }
+      }
+    }
     if (Platform.isIOS && database!.recording(id)?.videoCodec == 'unknown') {
       final media = await AppleRecordingEngine.validateFile(path);
       final descriptions = media['audioTracks'];
@@ -2912,7 +3167,7 @@ class WorkspaceController extends ChangeNotifier {
             : null,
       );
     }
-    final digest = (await sha256.bind(file.openRead()).first).toString();
+    final digest = await cleanupDigest(file);
     final segment = SegmentRecord(
       id: '$id-$sequence',
       recordingId: id,
@@ -3744,7 +3999,12 @@ class WorkspaceController extends ChangeNotifier {
     return name;
   }
 
-  Future<String> downloadSharedFile(RemoteFile file) async {
+  Future<String> downloadSharedFile(RemoteFile file) => _fetchSharedFile(file);
+
+  Future<String> _fetchSharedFile(
+    RemoteFile file, {
+    bool playback = false,
+  }) async {
     final w = workspace!;
     RemoteRecordingIndex.parseSharedFile(file, providerId: w.id);
     final keyHash = sha256.convert(utf8.encode(file.key)).toString();
@@ -3799,7 +4059,11 @@ class WorkspaceController extends ChangeNotifier {
           destinationPath: target,
           expectedFile: file,
         );
-    await transfers!.awaitCompleted([job.id]);
+    if (playback) {
+      await transfers!.awaitPlaybackDownload(job.id);
+    } else {
+      await transfers!.awaitCompleted([job.id]);
+    }
     await reconcileDownloads();
     return job.localPath;
   }
@@ -5316,6 +5580,9 @@ class WorkspaceController extends ChangeNotifier {
     if (e is StateError) return e.message;
     if (e is FormatException) return e.message;
     if (e is FileSystemException) {
+      if (Platform.isIOS && e.osError?.errorCode == 28) {
+        return 'Your iPad is full. Free space in Settings → General → iPad Storage, then try again. Keep Studio installed to protect unfinished uploads.';
+      }
       return 'The file or folder could not be accessed. Check the drive, available space and permissions. Existing footage has been kept.';
     }
     return e.toString().replaceFirst(

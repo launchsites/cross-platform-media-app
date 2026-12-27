@@ -1,3 +1,4 @@
+import 'package:studio_app/voice_recovery.dart';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/services.dart';
@@ -66,6 +67,23 @@ void main() {
     ).writeAsBytes(bytes.buffer.asUint8List());
   }
 
+  test(
+    'reconnected mix preserves game time, silence and original takes',
+    () async {
+      final a = await write('one', [1, 2]);
+      final b = await write('piece', [0, 0, 0, 3]);
+      final child = await b.parent.rename(p.join(a.parent.path, 'Resume-test'));
+      await joinVoiceTakes(a.parent, child, 1500000);
+      final mix = await localVoiceForSharing(records.first, documents: docs);
+      final data = await mix.readAsBytes();
+      expect(
+        [for (int i = 44; i < data.length; i += 48000) data[i]],
+        [1, 2, 0, 3],
+      );
+      expect(await a.length(), 96044);
+      expect(await File(p.join(child.path, 'Voices.wav')).length(), 192044);
+    },
+  );
   for (final suffix in [
     'aZ0B9x',
     '0',
@@ -170,6 +188,18 @@ void main() {
         },
       );
       expect(requests, isEmpty);
+      final playback = await momentVoices(
+        [Span(start + 500000, start + 2000000)],
+        [records.last],
+        documents: docs,
+        shared: [mix(sum, records.last)],
+        streamVoice: (f) async => 'http://127.0.0.1:1234/token/0.wav',
+        download: (_) async => fail('Playback fetched the whole WAV'),
+      );
+      expect(playback.first['offsetUs'], 500000);
+      expect(playback.first['durationUs'], 1000000);
+      expect(playback.first['path'], endsWith('.wav'));
+      expect(playback.last['path'], isNull);
       expect(coverage.map((row) => row['path']), [null, 'available', null]);
       expect(coverage.map((row) => row['durationUs']), [
         1000000,

@@ -20,7 +20,7 @@ Widget _highlightButton(
       context: context,
       builder: (_) => HighlightPicker(
         elapsed: elapsed,
-        preview: Platform.isIOS
+        preview: Platform.isIOS || Platform.isWindows
             ? (time, current) => m.highlightPreview(id, time, current)
             : null,
       ),
@@ -496,6 +496,19 @@ extension _MomentsUI on _WorkspaceShellState {
                       context,
                       support: m.support,
                       workspaceId: workspace.id,
+                      makeRoom: !Platform.isIOS && !Platform.isWindows
+                          ? null
+                          : (bytes, status, active) => m.makeReplayRoom(
+                              bytes: bytes,
+                              status: status,
+                              active: () =>
+                                  mounted &&
+                                  active() &&
+                                  workspace.id == m.workspace?.id &&
+                                  workspace.storageDestinationId ==
+                                      m.workspace?.storageDestinationId,
+                              approveOriginals: _approveReplayCleanup,
+                            ),
                       ffmpegPath: Platform.isWindows ? m.ffmpegPath : null,
                       publish: (item) async {
                         if (workspace.id != m.workspace?.id ||
@@ -519,6 +532,26 @@ extension _MomentsUI on _WorkspaceShellState {
                             'That video is already in this gallery.',
                           );
                         }
+                        if (Platform.isIOS || Platform.isWindows) {
+                          final bytes = await File(item.path).length();
+                          await m.makeReplayRoom(
+                            bytes:
+                                bytes *
+                                (Platform.isWindows ||
+                                        p.isWithin(m.support.path, item.path)
+                                    ? 1
+                                    : 2),
+                            status: (message) {
+                              if (mounted) m.notice = message;
+                            },
+                            active: () =>
+                                mounted &&
+                                workspace.id == m.workspace?.id &&
+                                workspace.storageDestinationId ==
+                                    m.workspace?.storageDestinationId,
+                            approveOriginals: _approveReplayCleanup,
+                          );
+                        }
                         await m.shareReplay(item);
                       },
                     );
@@ -532,6 +565,11 @@ extension _MomentsUI on _WorkspaceShellState {
           ),
       ],
     ),
+  );
+  Future<bool> _approveReplayCleanup(int count, int bytes) => _confirmSpace(
+    'Free up ${_bytes(bytes)} for this import?',
+    'Studio checked $count uploaded recordings in Telegram. Removing local copies also removes their raw recovery files permanently. You can download the finished videos again. Photos and unsent footage stay safe.',
+    'Free up space',
   );
   Future<void> _watchMoment(Moment clip) async {
     if (_galleryPlayerOpen) return;

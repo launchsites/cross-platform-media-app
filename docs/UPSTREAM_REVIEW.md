@@ -276,3 +276,11 @@ Setup diagnostics use the [Inno Setup ExecAndLogOutput signature](https://jrsoft
 
 ### Windows private bootstrap
 [GitHub release asset links](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases) provide the fixed latest/download path. Bind the artifact to a local RSA-3072 public key with [RSA.VerifyData](https://learn.microsoft.com/en-us/dotnet/api/system.security.cryptography.rsa.verifydata) and SHA-256 PKCS#1 signatures. Publisher test tooling uses the OpenSSL CLI. The NSIS 3.13 launcher and private setup are separate from the pinned Inno distribution.
+
+### Discord gateway and voice reconnection (2026-12-26)
+
+Reviewed [Gateway](https://docs.discord.com/developers/events/gateway) and [Voice connections](https://docs.discord.com/developers/topics/voice-connections). Studio spaces fresh IDENTIFY attempts within the application by 5.1 seconds. A retry establishes a fresh gateway session, verifies the original channel and participant set, announces recording again and requests new voice credentials. It never treats a cached channel label as authority to record.
+
+### Studio storage cleanup (2026-12-26)
+
+Reviewed TDLib's [storage API](https://core.telegram.org/tdlib/docs/classtd_1_1td__api_1_1optimize_storage.html) and the vendored build source in FileType.cpp, FileStatsWorker.cpp and FileGcWorker.cpp. Studio requests video and document cache collection via optimizeStorage. fileTypeUnknown maps to temporary files in this version. Studio skips that category during active transfers or pending downloads. The request excludes thumbnail types and uses a one-minute immunity period.

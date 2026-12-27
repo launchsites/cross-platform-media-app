@@ -68,6 +68,17 @@ class DiscordApi {
     }
   }
 
+  // A discovery probe and a real call each use IDENTIFY. Serialize them
+  // across API instances without retaining tokens.
+  static final _ticks = Stopwatch()..start();
+  static int _next = 0;
+  Future<void> beforeIdentify() async {
+    final delay = _next - _ticks.elapsedMilliseconds;
+    if (delay > 0) await Future<void>.delayed(Duration(milliseconds: delay));
+    if (_next > _ticks.elapsedMilliseconds) return beforeIdentify();
+    _next = _ticks.elapsedMilliseconds + 5100;
+  }
+
   Future<WebSocket> openGateway() =>
       WebSocket.connect('wss://gateway.discord.gg/?v=10&encoding=json');
 
@@ -237,7 +248,46 @@ class DiscordCall {
   final void Function(String) onLost;
   final _ready = Completer<Json>();
   WebSocket? _socket;
-  Timer? _heartbeat;
+  Timer? _heartbeat, _discovery;
+  final _pendingGuilds = <String>{};
+  final _matches = <String, VoiceRoom>{};
+  final choices = <String, String>{};
+  String? preferredChannel, _unavailable;
+  bool discoverOnly = false, _decided = false;
+
+  void _decide() {
+    if (_decided || closed || _ready.isCompleted) return;
+    _decided = true;
+    _discovery?.cancel();
+    if (_matches.isEmpty) {
+      _fail(
+        _unavailable ??
+            'Join a voice channel with the bot owner’s account, then retry.',
+      );
+      return;
+    }
+    if (discoverOnly) {
+      _ready.complete(<String, dynamic>{});
+      return;
+    }
+    final selected = preferredChannel == null
+        ? (_matches.length == 1 ? _matches.values.single : null)
+        : _matches[preferredChannel];
+    if (selected == null) {
+      _fail('Choose your current call in Studio and retry.');
+      return;
+    }
+    room = selected;
+    try {
+      checkRoom(selected);
+      unawaited(_announce());
+    } on VoiceFailure catch (e) {
+      _fail(e.message);
+    }
+  }
+
+  String? get onlyCall =>
+      _matches.length == 1 ? choices[_matches.keys.single] : null;
   VoiceRoom? room;
   String? _bot, _owner, _session, _endpoint, _voiceToken, _post;
   bool closed = false, _ack = true, _requested = false;
@@ -245,6 +295,13 @@ class DiscordCall {
 
   void _send(int op, Object? d) {
     _socket?.add(jsonEncode({'op': op, 'd': d}));
+  }
+
+  String lastEvent = 'connecting';
+  bool transient = false;
+  void _lost(String reason) {
+    transient = true;
+    _fail(reason);
   }
 
   void _fail(String reason) {
@@ -278,8 +335,17 @@ class DiscordCall {
           _fail('Discord sent an unexpected update.');
         }
       },
-      onDone: () => _fail('Discord disconnected.'),
-      onError: (_) => _fail('Discord connection lost.'),
+      onDone: () {
+        lastEvent = 'close ${socket.closeCode}';
+        if ({4004, 4010, 4011, 4012, 4013, 4014}.contains(socket.closeCode)) {
+          _fail(
+            'Discord rejected this bot connection. Check the bot settings.',
+          );
+        } else {
+          _lost('Discord disconnected.');
+        }
+      },
+      onError: (_) => _lost('Discord connection lost.'),
     );
     return _ready.future.timeout(const Duration(seconds: 25));
   }
@@ -287,6 +353,7 @@ class DiscordCall {
   void _event(Json frame) {
     _sequence = frame['s'] as int? ?? _sequence;
     final op = frame['op'];
+    lastEvent = 'op ${op is int ? op : -1}';
     if (op == 11) {
       _ack = true;
       return;
@@ -296,7 +363,7 @@ class DiscordCall {
       return;
     }
     if (op == 7 || op == 9) {
-      _fail('Discord session ended.');
+      _lost('Discord session ended.');
       return;
     }
     if (op == 10) {
@@ -304,46 +371,133 @@ class DiscordCall {
       _heartbeat?.cancel();
       _heartbeat = Timer.periodic(Duration(milliseconds: interval), (t) {
         if (!_ack) {
-          _fail('Discord connection lost.');
+          lastEvent = 'missing heartbeat ack';
+          _lost('Discord connection lost.');
           return;
         }
         _ack = false;
         try {
           _send(1, _sequence);
         } catch (_) {
-          _fail('Discord connection lost.');
+          _lost('Discord connection lost.');
         }
       });
+      unawaited(_identify());
+      return;
+    }
+    if (op != 0) return;
+    _dispatch(frame);
+  }
+
+  Future<void> _identify() async {
+    try {
+      await api.beforeIdentify();
+      if (closed || _ready.isCompleted) return;
       _send(2, {
         'token': api._secret,
         'intents': 129,
         'properties': {'os': 'ios', 'browser': 'Studio', 'device': 'Studio'},
       });
-      return;
+    } catch (_) {
+      _lost('Discord connection lost.');
     }
-    if (op != 0) return;
+  }
+
+  void _dispatch(Json frame) {
     final d = frame['d'] as Json;
     final event = frame['t'];
+    if (event is String && RegExp(r'^[A-Z_]{1,48}$').hasMatch(event)) {
+      lastEvent = event;
+    }
     if (event == 'READY') {
-      if (d['user']['id'] != _bot || (d['guilds'] as List).length != 1) {
-        throw const VoiceFailure(
-          'Add your personal bot to one private Discord server.',
-        );
+      if (d['user']['id'] != _bot) {
+        throw const VoiceFailure('Check your personal bot.');
       }
+      _pendingGuilds.addAll(
+        (d['guilds'] as List).cast<Json>().map((g) => g['id'] as String),
+      );
+      if (_pendingGuilds.isEmpty) {
+        throw const VoiceFailure('Add your bot to your Discord server.');
+      }
+      _discovery = Timer(const Duration(seconds: 5), _decide);
       return;
     }
     if (event == 'GUILD_CREATE') {
-      if (room != null) {
-        throw const VoiceFailure('The bot must belong to only one server.');
+      if (_decided) {
+        if (d['id'] == room?.guild) {
+          throw const VoiceFailure(
+            'Discord refreshed your server. Retry voices.',
+          );
+        }
+        return;
       }
-      room = VoiceRoom.select(d, _owner!, _bot!);
-      checkRoom(room!);
-      unawaited(_announce());
+      if (!_pendingGuilds.remove(d['id'])) return;
+      if (d['unavailable'] != true) {
+        if (discoverOnly) {
+          final members = (d['members'] as List? ?? []).cast<Json>();
+          final owner = members
+              .where((m) => m['user']?['id'] == _owner)
+              .firstOrNull;
+          final self = members
+              .where((m) => m['user']?['id'] == _bot)
+              .firstOrNull;
+          if (self != null && owner != null) {
+            for (final channel in (d['channels'] as List? ?? []).cast<Json>()) {
+              if (channel['type'] == 2 &&
+                  VoiceRoom.canJoin(d, channel, owner, _owner!) &&
+                  VoiceRoom.canJoin(d, channel, self, _bot!, post: true)) {
+                choices[channel['id'] as String] =
+                    "${d['name'] ?? 'Discord'} · ${channel['name']} (join on phone)";
+              }
+            }
+          }
+        }
+        final states = (d['voice_states'] as List? ?? []).cast<Json>();
+        if (states.any(
+          (v) => v['user_id'] == _owner && v['channel_id'] is String,
+        )) {
+          try {
+            // Keep the owner's channel visible even when a second bot
+            // session or a temporary permission problem prevents joining.
+            final ownerChannel = states.firstWhere(
+              (v) => v['user_id'] == _owner,
+            )['channel_id'];
+            for (final c in (d['channels'] as List? ?? []).cast<Json>()) {
+              if (c['id'] == ownerChannel && c['type'] == 2) {
+                choices[ownerChannel as String] =
+                    "${d['name'] ?? 'Discord'} · ${c['name']} (unavailable)";
+              }
+            }
+            final selected = VoiceRoom.select(d, _owner!, _bot!);
+            _matches[selected.channel] = selected;
+            choices[selected.channel] =
+                "${d['name'] ?? 'Discord'} · ${selected.name} (${selected.members.length})";
+          } on VoiceFailure catch (e) {
+            _unavailable = e.message;
+          }
+        }
+      }
+      if (_pendingGuilds.isEmpty) _decide();
       return;
+    }
+    if (!_decided &&
+        _matches.values.any(
+          (r) => r.guild == (event == 'GUILD_DELETE' ? d['id'] : d['guild_id']),
+        ) &&
+        {
+          'VOICE_STATE_UPDATE',
+          'GUILD_DELETE',
+          'CHANNEL_DELETE',
+          'CHANNEL_UPDATE',
+          'GUILD_ROLE_UPDATE',
+          'GUILD_ROLE_DELETE',
+          'GUILD_MEMBER_UPDATE',
+        }.contains(event)) {
+      throw const VoiceFailure('Your call changed. Check it and retry.');
     }
     final r = room;
     if (r == null) return;
-    if (event == 'GUILD_DELETE' ||
+    if ((event == 'GUILD_DELETE' && d['id'] == r.guild) ||
         (event == 'CHANNEL_DELETE' && d['id'] == r.channel)) {
       throw const VoiceFailure('Discord channel unavailable.');
     }
@@ -370,10 +524,20 @@ class DiscordCall {
       }
     }
     if (event == 'VOICE_SERVER_UPDATE' && _requested) {
-      if (_ready.isCompleted || d['endpoint'] == null) {
-        throw const VoiceFailure('Discord changed voice servers.');
+      final endpoint = (d['endpoint'] as String?)?.replaceFirst(
+        RegExp(r':443$'),
+        '',
+      );
+      if (_ready.isCompleted || endpoint == null) {
+        if (endpoint != null &&
+            endpoint == _endpoint &&
+            d['token'] == _voiceToken) {
+          return;
+        }
+        _lost('Discord changed voice servers.');
+        return;
       }
-      _endpoint = (d['endpoint'] as String).replaceFirst(RegExp(r':443$'), '');
+      _endpoint = endpoint;
       _voiceToken = d['token'] as String;
     }
     if (_endpoint != null && _session != null && !_ready.isCompleted) {
@@ -389,7 +553,19 @@ class DiscordCall {
     }
   }
 
-  void checkRoom(VoiceRoom selected) {}
+  VoiceRoom? reconnectRoom;
+  void checkRoom(VoiceRoom selected) {
+    final previous = reconnectRoom;
+    if (previous != null &&
+        (previous.guild != selected.guild ||
+            previous.channel != selected.channel ||
+            previous.members.length != selected.members.length ||
+            !previous.members.containsAll(selected.members))) {
+      throw const VoiceFailure(
+        'The call changed. Check who’s there before retrying.',
+      );
+    }
+  }
 
   Future<void> _announce() async {
     final r = room!;
@@ -435,6 +611,7 @@ class DiscordCall {
   void close() {
     if (closed) return;
     closed = true;
+    _discovery?.cancel();
     _heartbeat?.cancel();
     if (_requested) {
       try {
@@ -446,7 +623,7 @@ class DiscordCall {
         });
       } catch (_) {}
     }
-    unawaited(_socket?.close());
+    unawaited(_socket?.close(WebSocketStatus.normalClosure));
     if (!_ready.isCompleted && _socket != null) {
       _ready.completeError(const VoiceFailure('Cancelled'));
     }

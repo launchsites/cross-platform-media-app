@@ -379,7 +379,16 @@ void main() {
 
       await tester.tap(tab('Settings'));
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('Appearance'));
+      await tester.scrollUntilVisible(
+        find.text('Appearance'),
+        300,
+        scrollable: find
+            .descendant(
+              of: find.byKey(const ValueKey('workspace-settings')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
       await tester.tap(find.text('Appearance'));
       await tester.pumpAndSettle();
       final seasonal = find.widgetWithText(SwitchListTile, 'December accents');

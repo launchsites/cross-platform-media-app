@@ -106,6 +106,12 @@ class _TimelineEngine implements RecordingEngine {
     return expectedHash;
   }
 
+  void lowSpaceAndHeat() {
+    _events.add(EngineEvent('storage', {'availableBytes': 2200000000}));
+    _events.add(EngineEvent('thermalState', {'value': 2}));
+    cpuPressure(true);
+  }
+
   void cpuPressure(bool active) {
     _events.add(EngineEvent('captureHealth', {'cpuPercent': active ? 95 : 15}));
   }
@@ -253,6 +259,9 @@ void main() {
       watchQueue();
       model.setBandwidthLimit(256 * 1024);
       model.setWaitUntilStopped(true);
+      engine.lowSpaceAndHeat();
+      expect(model.transfers!.holdReason, isNull);
+      expect(model.captureHoldLabel, isNull);
       await model.start();
       expect(model.waitingForRecording, isTrue);
       expect(model.transfers!.holdReason, TransferHoldReason.userPaused);
@@ -389,8 +398,13 @@ void main() {
 
       model.transfers!.setNetworkAvailable(false);
       await captureUntil(_partCount);
+      engine.lowSpaceAndHeat();
+      expect(model.captureHoldLabel, 'Keeping space free for recording');
       model.setWaitUntilStopped(true);
       await model.stop();
+      expect(model.captureHoldLabel, isNull);
+      engine.lowSpaceAndHeat();
+      expect(model.sharingPausedForCapture, isFalse);
       expect(model.waitingForRecording, isFalse);
       expect(model.transfers!.holdReason, TransferHoldReason.noNetwork);
       await _until(

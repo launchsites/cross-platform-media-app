@@ -118,6 +118,44 @@ Future<void> generateScrubPack(
   }
 }
 
+/// Decode one small frame from a closed local part without creating a
+/// persistent thumbnail per seek. The caller serializes requests.
+Future<Uint8List?> desktopPreviewFrame(
+  String tool,
+  File source,
+  Duration at,
+  bool Function() current,
+) async {
+  if (!current() ||
+      at.isNegative ||
+      !source.isAbsolute ||
+      !p.isAbsolute(tool)) {
+    return null;
+  }
+  try {
+    if (await FileSystemEntity.type(source.path, followLinks: false) !=
+            FileSystemEntityType.file ||
+        !current()) {
+      return null;
+    }
+    final timer = Stopwatch()..start();
+    Uint8List? result;
+    await _encode(
+      tool,
+      source.path,
+      1,
+      () => !current() || timer.elapsed > const Duration(seconds: 4),
+      (_, bytes) => result = bytes,
+      at: at,
+    );
+    return current() ? result : null;
+  } on Exception {
+    return null;
+  } on StateError {
+    return null;
+  }
+}
+
 // Restrict input to local movie containers. One decoder thread, one encoder
 // thread and a single frame in the pipe keep optional work small.
 Future<void> _encode(
@@ -125,8 +163,9 @@ Future<void> _encode(
   String path,
   int seconds,
   bool Function() stop,
-  void Function(int, Uint8List) add,
-) async {
+  void Function(int, Uint8List) add, {
+  Duration? at,
+}) async {
   final job = await Process.start(tool, [
     '-nostdin',
     '-hide_banner',
@@ -140,6 +179,10 @@ Future<void> _encode(
     'file',
     '-f',
     'mov',
+    if (at != null) ...[
+      '-ss',
+      (at.inMicroseconds / 1000000).toStringAsFixed(6),
+    ],
     '-i',
     path,
     '-map',
@@ -148,7 +191,10 @@ Future<void> _encode(
     '-sn',
     '-dn',
     '-vf',
-    'fps=1:start_time=0:round=up,scale=192:108:force_original_aspect_ratio=decrease:force_divisible_by=2',
+    if (at != null)
+      'scale=192:108:force_original_aspect_ratio=decrease:force_divisible_by=2'
+    else
+      'fps=1:start_time=0:round=up,scale=192:108:force_original_aspect_ratio=decrease:force_divisible_by=2',
     '-frames:v',
     '$seconds',
     '-threads',

@@ -140,7 +140,11 @@ String downloadProblem(String line) {
   return 'The download stopped. Try the same link to resume, or choose a saved MP4.';
 }
 
-List<String> replayArguments(ReplayLink link, String ffmpeg) => [
+List<String> replayArguments(
+  ReplayLink link,
+  String ffmpeg, {
+  bool estimate = false,
+}) => [
   '--ignore-config',
   '--no-plugin-dirs',
   '--no-remote-components',
@@ -168,22 +172,42 @@ List<String> replayArguments(ReplayLink link, String ffmpeg) => [
   'mp4',
   '--remux-video',
   'mp4',
-  '--no-simulate',
-  '--newline',
-  '--progress',
-  '--progress-delta',
-  '0.5',
-  '--progress-template',
-  'download:studio|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.eta)s',
-  '--print',
-  'before_dl:date|%(release_timestamp)s|%(timestamp)s',
-  '--print',
-  'after_move:ready|%(ext)s',
+  if (estimate) ...[
+    '--simulate',
+    '--print',
+    'size|%(filesize)s|%(filesize_approx)s',
+  ] else ...[
+    '--no-simulate',
+    '--newline',
+    '--progress',
+    '--progress-delta',
+    '0.5',
+    '--progress-template',
+    'download:studio|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.eta)s',
+    '--print',
+    'before_dl:date|%(release_timestamp)s|%(timestamp)s',
+    '--print',
+    'after_move:ready|%(ext)s',
+  ],
   '-o',
   'Replay.%(ext)s',
   '--',
   link.url,
 ];
+
+// Leave space for both downloaded tracks and the merged file. Ignore
+// invalid estimates and recheck actual size before preparing upload parts.
+int? replayWorkingBytes(String line, int retained) {
+  final fields = line.split('|');
+  if (fields.length != 3 || fields.first != 'size') return null;
+  for (final field in fields.skip(1)) {
+    final size = num.tryParse(field);
+    if (size == null || !size.isFinite || size <= 0 || size > 1e12) continue;
+    final bytes = size.ceil();
+    return 2 * bytes - retained.clamp(0, bytes);
+  }
+  return null;
+}
 
 class StreamImportService {
   StreamImportService(Directory support, String workspaceId)
@@ -203,8 +227,9 @@ class StreamImportService {
   Future<DateTime?> download(
     ReplayLink link,
     String ffmpeg,
-    void Function(ImportProgress) progress,
-  ) async {
+    void Function(ImportProgress) progress, {
+    Future<void> Function(int)? reserveBytes,
+  }) async {
     _cancelled = false;
     const missing = ImportFailure(
       'The stream downloader isn’t installed. Choose a saved MP4 instead.',
@@ -219,6 +244,47 @@ class StreamImportService {
     final dir = _folder(link);
     await dir.create(recursive: true);
     if (_cancelled) throw const ImportFailure('Download paused.');
+    if (reserveBytes != null && !await replay(link).exists()) {
+      progress(const ImportProgress('Checking space for the replay…'));
+      var retained = 0;
+      await for (final file in dir.list(followLinks: false)) {
+        if (file is File &&
+            RegExp(
+              r'^Replay(?:[.]f[\w-]+)?[.](mp4|m4a)([.]part)?$',
+            ).hasMatch(p.basename(file.path))) {
+          retained += await file.length();
+        }
+      }
+      if (_cancelled) throw const ImportFailure('Download paused.');
+      final probe = _running = await Process.start(
+        exe.path,
+        replayArguments(link, ffmpeg, estimate: true),
+        workingDirectory: dir.path,
+        runInShell: false,
+      );
+      if (_cancelled) probe.kill();
+      final timer = Timer(const Duration(seconds: 35), () => probe.kill());
+      int? needed;
+      try {
+        await probe.stdin.close();
+        await Future.wait<void>([
+          probe.stderr.drain<void>(),
+          probe.stdout
+              .transform(const Utf8Decoder(allowMalformed: true))
+              .transform(const LineSplitter())
+              .forEach((line) {
+                needed ??= replayWorkingBytes(line, retained);
+              }),
+        ]);
+        if (await probe.exitCode != 0) needed = null;
+      } finally {
+        timer.cancel();
+        _running = null;
+      }
+      if (_cancelled) throw const ImportFailure('Download paused.');
+      await reserveBytes(needed ?? 1);
+      if (_cancelled) throw const ImportFailure('Download paused.');
+    }
     final process = _running = await Process.start(
       exe.path,
       replayArguments(link, ffmpeg),

@@ -3,6 +3,7 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 import 'src/manifest_read.dart';
 import 'package:studio_core/studio_core.dart';
@@ -1101,7 +1102,9 @@ final class StudioDatabase {
     if (before.type != FileSystemEntityType.file ||
         before.size != value.sizeBytes)
       throw StateError('Segment is missing or has changed.');
-    final digest = await sha256.bind(file.openRead()).first;
+    final digest = before.size >= 2 * 1024 * 1024
+        ? await _largeDigest(file.path)
+        : await sha256.bind(file.openRead()).first;
     final after = await file.stat();
     if (after.size != before.size ||
         after.modified != before.modified ||
@@ -1886,3 +1889,6 @@ final class StudioDatabase {
     }
   }
 }
+
+Future<Digest> _largeDigest(String path) =>
+    Isolate.run(() => sha256.bind(File(path).openRead()).first);
