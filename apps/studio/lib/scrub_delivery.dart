@@ -58,7 +58,14 @@ extension _ScrubDelivery on WorkspaceController {
 
   void _schedulePreviews() {
     if (!_previewPlatform || _shuttingDown) return;
-    if (!_canPreparePreviews) {
+    // Settings changes also update pacing before the first gallery is linked.
+    // No delivery can run without a Telegram destination and queued media.
+    if (!_canPreparePreviews ||
+        workspace?.storageProviderId != 'telegram' ||
+        workspace?.storageDestinationId == null ||
+        _sharingSnapshot.isEmpty) {
+      _scrubTimer?.cancel();
+      _scrubTimer = null;
       _scrubUpload?.cancel();
       return;
     }
