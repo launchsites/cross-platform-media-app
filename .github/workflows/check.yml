@@ -25,8 +25,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Rust toolchain installation failed.' }
           cargo +1.95.0 test --locked --lib
           if ($LASTEXITCODE -ne 0) { throw 'Voice checks failed.' }
-          cargo +1.95.0 rustc --locked --release --lib --crate-type cdylib --target x86_64-pc-windows-msvc
-          if ($LASTEXITCODE -ne 0 -or !(Test-Path target/x86_64-pc-windows-msvc/release/studio_voice.dll)) { throw 'Voice build failed.' }
+          ../../scripts/build-voice-windows.ps1 -Destination $env:RUNNER_TEMP
+          $dll = Join-Path $env:RUNNER_TEMP 'studio_voice.dll'
+          $handle = [System.Runtime.InteropServices.NativeLibrary]::Load($dll)
+          try {
+            foreach ($symbol in 'studio_voice_start','studio_voice_stop_at','studio_voice_state','studio_voice_peak') {
+              $null = [System.Runtime.InteropServices.NativeLibrary]::GetExport($handle, $symbol)
+            }
+          } finally { [System.Runtime.InteropServices.NativeLibrary]::Free($handle) }
 
   windows-update:
     runs-on: windows-2022

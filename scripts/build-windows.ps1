@@ -166,14 +166,7 @@ try {
   if (!(Test-Path -LiteralPath $release -PathType Container)) { throw 'Flutter did not produce the expected Windows release directory.' }
   Copy-Item -Path (Join-Path $release '*') -Destination $stage -Recurse
   if ($DiscordVoice) {
-    $voice = Join-Path $repo 'engines\discord_voice'
-    $voiceTarget = Join-Path $voice 'target'
-    Invoke-Checked (Get-Command cargo -ErrorAction Stop).Source @(
-      '+1.95.0','rustc','--locked','--release','--lib','--crate-type','cdylib',
-      '--target','x86_64-pc-windows-msvc','--target-dir',$voiceTarget,
-      '--manifest-path',(Join-Path $voice 'Cargo.toml')
-    )
-    Copy-Item -LiteralPath (Join-Path $voiceTarget 'x86_64-pc-windows-msvc\release\studio_voice.dll') -Destination $stage
+    & (Join-Path $PSScriptRoot 'build-voice-windows.ps1') -Destination $stage
   }
   # App-local Microsoft C++ runtime avoids requiring an administrative runtime
   # installer on the user's machine. Supply the licensed VS redistributable CRT
