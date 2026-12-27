@@ -6,7 +6,7 @@ Windows uses the shared Discord channel selection, reconnection, voice levels, v
 
 Windows estimates replay download and merge space using a metadata-only yt-dlp pass. Unknown sizes can still run out of space. Preparation checks actual size before splitting. Storage reports the Studio support directory separately from indexed recordings, which can overlap. Verified cleanup requires a complete OBS journal under the selected recording root and confirmation before removing originals. The iPad capture journal remains platform-specific.
 
-On macOS, analysis passed for the app, storage, database, Telegram, media and Windows engine. The six suites passed 440, 111, 57, 152, 59 and 98 tests respectively, with nine skips overall. The app run included synthetic FFmpeg seek frames. Windows-native compilation, live Discord, actual gaming capture, account-backed cleanup and editor imports need separate target verification.
+On macOS, analysis passed for the app, storage, database, Telegram, media and Windows engine. The six suites passed 440, 112, 57, 152, 59 and 98 tests respectively, with nine skips overall. The app run included synthetic FFmpeg seek frames. Windows installer qualification exposed an equal-timestamp queue ordering failure. Both the list and workers now use insertion order for ties. The storage suite includes a regression for tied and mixed-precision timestamps. Windows-native compilation, live Discord, actual gaming capture, account-backed cleanup and editor imports need separate target verification.
 
 ## Idle transfers (2026-12-26)
 

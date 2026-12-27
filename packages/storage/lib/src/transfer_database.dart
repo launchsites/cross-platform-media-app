@@ -261,8 +261,12 @@ final class TransferDatabase {
     return rows.isEmpty ? null : _read(rows.first);
   }
 
+  // Windows can give a batch the same clock tick. Preserve insertion order
+  // for ties, and compare ISO fractions without the trailing Z (3 or 6 digits).
+  static const _order = "rtrim(created_utc,'Z'),rowid";
+
   List<TransferJob> list() => _database
-      .select('SELECT * FROM transfer_jobs ORDER BY created_utc,id')
+      .select('SELECT * FROM transfer_jobs ORDER BY $_order')
       .map(_read)
       .toList(growable: false);
 
@@ -278,7 +282,7 @@ final class TransferDatabase {
     if (limit < 1 || limit > 100000) throw ArgumentError.value(limit, 'limit');
     return _database
         .select(
-          "SELECT * FROM transfer_jobs WHERE status NOT IN ('completed','failed','cancelled') ORDER BY created_utc,id LIMIT ?",
+          "SELECT * FROM transfer_jobs WHERE status NOT IN ('completed','failed','cancelled') ORDER BY $_order LIMIT ?",
           [limit],
         )
         .map(_read)

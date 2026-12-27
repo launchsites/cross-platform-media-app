@@ -75,6 +75,30 @@ void main() {
   );
 
   test(
+    'transfer list and worker preserve insertion order within one clock tick',
+    () {
+      final q = createQueue();
+      for (final id in ['z', 'b', 'a']) {
+        enqueue(q, id: id);
+      }
+      final raw = sqlite3.open('${directory.path}/queue.sqlite');
+      try {
+        raw.execute(
+          "UPDATE transfer_jobs SET created_utc='2026-01-01T00:00:00.123Z'",
+        );
+        expect(database.list().map((j) => j.id), ['z', 'b', 'a']);
+        expect(database.pendingJobs(limit: 2).map((j) => j.id), ['z', 'b']);
+        raw.execute(
+          "UPDATE transfer_jobs SET created_utc='2026-01-01T00:00:00.123001Z' WHERE id='z'",
+        );
+        expect(database.pendingJobs().map((j) => j.id), ['b', 'a', 'z']);
+      } finally {
+        raw.close();
+      }
+    },
+  );
+
+  test(
     'playback can pass a busy queue but respects pause and the worker bound',
     () async {
       final blocking = BlockingProvider(provider);
